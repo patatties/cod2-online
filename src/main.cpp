@@ -48,6 +48,7 @@ static void modInit() {
     mod_version::install();
     mod_commands::install();
     mod_steam::install();
+    mod_sensitivity::install();
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 

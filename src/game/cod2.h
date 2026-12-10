@@ -37,6 +37,7 @@ constexpr uintptr_t FN_UI_FEEDERITEMTEXT  = 0x00537600;  // const char* (float f
 constexpr uintptr_t FN_UI_FEEDERSELECTION = 0x00537B00;  // void (float feederID) cdecl, eax = index
 constexpr uintptr_t FN_MENUS_FINDBYNAME   = 0x0053AC30;  // menuDef_t* (UiContext* dc, const char* name) cdecl
 constexpr uintptr_t FN_MENUS_OPEN         = 0x0053E4E0;  // void (UiContext* dc, menuDef_t* menu) cdecl (what "open <menu>" calls)
+constexpr uintptr_t FN_MENU_CLOSE         = 0x0053ACD0;  // void (menuDef_t* menu @ eax, UiContext* dc @ esi) (what "close <menu>" calls; runs onClose)
 
 // ---------------------------------------------------------------- client / commands
 constexpr uintptr_t VAR_CLIENT_STATE   = 0x00609FE0;  // int connstate: 0 disconnected ... 8 active (in game)
@@ -108,6 +109,7 @@ dvar_t* Dvar_RegisterString(const char* name, const char* value, uint16_t flags)
 void    Dvar_SetString(dvar_t* dvar, const char* value);                       // 0x00438CA0
 void    Dvar_SetInt(dvar_t* dvar, int value);                                  // 0x00438BF0
 void    Dvar_SetBool(dvar_t* dvar, bool value);                                // 0x00438B90
+void    Dvar_SetFloat(dvar_t* dvar, float value);                              // 0x00438C10
 
 bool isMainThread();
 bool isDedicated();  // false until the dedicated dvar exists

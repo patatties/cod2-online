@@ -76,6 +76,11 @@ void Dvar_SetBool(dvar_t* dvar, bool value) {
     ((Fn)0x00438B90)(dvar, value ? 1 : 0);
 }
 
+void Dvar_SetFloat(dvar_t* dvar, float value) {
+    typedef void(__cdecl * Fn)(dvar_t*, float);
+    ((Fn)0x00438C10)(dvar, value);
+}
+
 bool isMainThread() {
     DWORD id = *(volatile DWORD*)VAR_MAIN_THREAD_ID;
     return id == 0 || id == GetCurrentThreadId();

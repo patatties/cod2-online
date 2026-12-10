@@ -6,7 +6,7 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 | Asset | Content |
 |---|---|
 | `manifest.json` | format, version, package name/size/SHA-256, file list (path, size, SHA-256) |
-| `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `patches\joinserver.menu.patch` (menu patch, applied on the user's machine) |
+| `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `patches\*.patch` (menu patches: `joinserver.menu.patch`, `options_look.menu.patch`; applied on the user's machine) |
 
 Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (3.4 GB, game inside).
 Never an iwd or a (stock or edited) menu: those are Activision-derived; the launcher builds `zz_cod2online.iwd` itself.

@@ -1,0 +1,48 @@
+# CoD2 Online patch for the stock CoD2 1.3 ui/options_look.menu (applied on the user's machine by the launcher,
+# launcher\menupatch.h). Holds only our lines; stock lines are referenced by number + hash, never copied.
+cod2o-menupatch 1
+file ui/options_look.menu
+stock-sha256 7381ce5ee7499680a295fe7e59f62fcf5e07bb1ad9f8c8ec599d3d370e1b8fe5
+result-sha256 97166ba091a10bac63940e9c0cba32c3d0df0eaab7f1a19f1f6f745ef0fbd6d2
+@@ 16 0 b496a3ba
++		uiScript cod2oSensSync		// CoD2 Online: fill the typed sensitivity field
+@@ 21 0 67cda82d
++	onClose
++	{
++		uiScript cod2oSensCommit	// CoD2 Online: clamp/apply a typed sensitivity
++	}
+@@ 224 0 7a2dbcea
++		// CoD2 Online: hidden when the mod DLL provides the typed field below (stock in singleplayer)
++		dvarTest "cod2o_sens_edit"
++		hideDvar { "1" }
+@@ 232 0 01ba4719
++	// CoD2 Online: the same value text (font, colour, place), but clickable: type an exact sensitivity (1 to 30, 2 decimals).
++	// Edits ui_cod2o_sens; the mod DLL (src/mod/sensitivity.cpp) keeps it in sync with "sensitivity"
++	// both ways (slider <-> field) and clamps the typed value. Shown only when the DLL is active.
++	itemDef 
++	{
++		name cod2o_sensitivity_edit
++		text ""
++		group grpControls
++		type ITEM_TYPE_EDITFIELD		// a DECIMALFIELD does not draw a string dvar
++		dvar "ui_cod2o_sens"
++		maxChars 5
++		rect 276 105 49 12		// starts right of the slider bar (ends at x 274), so the slider keeps all its clicks
++		origin OPTIONS_ITEM_ORIGIN
++		textstyle	OPTIONS_ITEM_TEXT_STYLE
++		textalign	OPTIONS_ITEM_ALIGN
++		textalignx	-2		// text at the same pixel as the stock value (measured in a 640x480 screenshot)
++		textaligny	OPTIONS_ITEM_ALIGN_Y
++		textscale	OPTIONS_CONTROL_TXTSCALE
++		style		WINDOW_STYLE_FILLED
++		backcolor	OPTIONS_CONTROL_BACKCOLOR
++		forecolor	OPTIONS_CONTROL_FORECOLOR
++		visible 1
++		dvarTest "cod2o_sens_edit"
++		showDvar { "1" }
++		mouseEnter { play "mouse_over"; }
++		mouseExit { uiScript cod2oSensCommit }
++		leaveFocus { uiScript cod2oSensCommit }
++		action { play "mouse_click"; }
++	}
++

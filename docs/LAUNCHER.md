@@ -58,7 +58,7 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
 ## Menus (Steam tab): generated on the user's machine
 Neither git nor a release (nor the private exe) carries an Activision-derived menu: our edits ship as `patches\*.patch` (from `assets\patches`,
 payload or mod update). After extraction/overlay/Steam seeding, inside the extract mutex, `GenerateMenus` (`launcher\menupatch.h`):
-- reads each patch's target (`ui_mp/joinserver.menu`) from the stock iwds: run dir `main\*.iwd` (private payload, or hard links), or the Steam
+- reads each patch's target (`ui_mp/joinserver.menu`, `ui/options_look.menu`) from the stock iwds: run dir `main\*.iwd` (private payload, or hard links), or the Steam
   install's `main\` in the fs_cdpath fallback; all `*.iwd` except `zz_cod2online.iwd`, sorted by name case-insensitively, last one holding the
   file wins (as in the game). Own zip reader + inflate (no libraries, no downloads); CRC-checked.
 - checks the stock SHA-256 from the patch, applies the hunks (each with an 8-hex anchor hash of its stock context), checks the result SHA-256;
@@ -98,6 +98,6 @@ pack.exe default excludes also drop `players\` (profiles), `mods\` (third-party 
   installer detection never elevates the 3.4 GB 32-bit exe; pack.exe's icon update keeps it. An elevated launcher is logged as a warning.
 ## Tests (background only; see CLAUDE.md)
 `tests\run_background_test.ps1` cases `launcher` and `update` (dummy game + fake Steam folder: links, cdpath fallback, env, rename, Steam folder unchanged, menu generation with fake zip iwds + a synthetic patch;
-real Steam install --verify-only incl. the generated joinserver.menu hash), `-FullExe` (full exe --verify-only into a scratch cache: generated menu, icon resource).
+real Steam install --verify-only incl. the hash of every generated menu), `-FullExe` (full exe --verify-only into a scratch cache: generated menu, icon resource).
 Packer/extractor tested with fake stage (random + compressible + empty + unicode names + excluded files), corruption repair, deleted-file restore, old-cache cleanup,
 dummy exe start with arg passthrough (exit code propagated), mod-only and no-payload modes, plus one full-size pack/extract/verify. `build\launcher\CoD2MP_s.exe` is the dummy game.

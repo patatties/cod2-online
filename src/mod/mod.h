@@ -14,6 +14,7 @@ namespace mod_version    { void install(); }
 namespace mod_renderer   { void install(); void selfTest(const char* gameDir); }
 namespace mod_commands   { void install(); }
 namespace mod_steam      { void install(); }
+namespace mod_sensitivity { void install(); }
 
 // True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are
 // logged and answered automatically instead of blocking an invisible desktop.

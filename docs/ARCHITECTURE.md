@@ -56,7 +56,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -89,6 +89,9 @@ Menu files call engine scripts with `uiScript <name> [args]`. `UI_RunMenuScript`
 (`0x00534D60`, `char** args` in ecx) is reached from one call at `0x0053BDF2`, which is
 redirected to a dispatcher: if `<name>` is registered the handler runs (it receives the
 cursor after the name and must consume its own arguments), otherwise the original function.
+The menu parser stores every script token quoted (`"uiScript" "steamRefresh" ;`): the dispatcher strips
+the quotes, and handlers that read arguments must expect quoted tokens too (fixed 2026-12-10: before that
+no registered handler was ever reached).
 
 ```cpp
 hooks::addMenuScript("steamRefreshLobbies", [](char** args) { /* ... */ return true; });
@@ -98,7 +101,14 @@ For the "Steam" tab of the server browser: the edited `ui_mp/joinserver.menu` is
 user's machine from the stock file in their own iwds plus our patch (`assets/patches/joinserver.menu.patch`,
 applied by the launcher into `main\zz_cod2online.iwd`; docs\STEAM.md "Menu", docs\LAUNCHER.md "Menus").
 The tab buttons call `uiScript steam*` handlers and the list is served through UI feeder 64.
-`game/menu.*` shows how loaded menus/items are found (`background_version_display` in
+
+Typed mouse sensitivity (Options > Look): `assets/patches/options_look.menu.patch` (`ui/options_look.menu`) hides the
+stock value text next to the slider and puts an edit field in its place (same font, colour and pixel position), bound
+to `ui_cod2o_sens`; `src/mod/sensitivity.cpp` syncs it with `sensitivity` every frame and clamps typed values to the
+slider range 1..30 (2 decimals) via `uiScript cod2oSensCommit` / `cod2oSensSync`. Gated by the ROM dvar
+`cod2o_sens_edit` (`dvarTest` + `showDvar`/`hideDvar`), so singleplayer (DLL inactive, same `main\` iwds) keeps the
+stock text. Test aid: console command `cod2o_menu open|close <menu>` (`Menus_Open` `0x0053E4E0`, `Menu_Close`
+`0x0053ACD0`, menu in eax, UI context in esi).`game/menu.*` shows how loaded menus/items are found (`background_version_display` in
 `mod/version.cpp`) if items must be changed at runtime.
 
 ### Patching

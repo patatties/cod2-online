@@ -62,15 +62,24 @@ int __cdecl hook_LoadGfx() {
 
 // ---- UI_RunMenuScript(char** args @ ecx)
 // Peeks the next token; if a module registered it, the module handles it, otherwise the
-// original function runs. Tokenisation follows the engine: skip whitespace, read up to the
-// next whitespace (quoted tokens are not used for script names).
+// original function runs. Tokenisation follows the engine: skip whitespace, then a quoted
+// token or a run up to the next whitespace. The menu parser stores every script token quoted
+// (`"uiScript" "steamRefresh" ;`, seen 2026-12-10), so the quotes must be stripped here.
 bool __cdecl dispatchMenuScript(char** args) {
     if (!args || !*args || g_menuScripts.empty()) return false;
     const char* p = *args;
     while (*p && (unsigned char)*p <= ' ') p++;
     const char* start = p;
-    while (*p && (unsigned char)*p > ' ' && *p != ';') p++;
-    size_t len = (size_t)(p - start);
+    size_t len;
+    if (*p == '"') {
+        start = ++p;
+        while (*p && *p != '"') p++;
+        len = (size_t)(p - start);
+        if (*p == '"') p++;
+    } else {
+        while (*p && (unsigned char)*p > ' ' && *p != ';') p++;
+        len = (size_t)(p - start);
+    }
     if (!len) return false;
     for (MenuScript& s : g_menuScripts) {
         if (s.name.size() == len && _strnicmp(s.name.c_str(), start, len) == 0) {

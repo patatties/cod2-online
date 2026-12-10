@@ -33,7 +33,7 @@ if not exist "%OUT%" mkdir "%OUT%"
 set "CFLAGS=/nologo /c /std:c++17 /W3 /EHsc /O2 /MT /Zi /GS /DWIN32 /D_WINDOWS /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /D_WINSOCK_DEPRECATED_NO_WARNINGS /DCOD2O_VERSION=\"%VERSION%\""
 if /i "%1"=="debug" set "CFLAGS=/nologo /c /std:c++17 /W3 /EHsc /Od /MTd /Zi /DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /D_WINSOCK_DEPRECATED_NO_WARNINGS /DCOD2O_VERSION=\"%VERSION%-debug\""
 
-set SOURCES=src\main.cpp src\proxy\proxy.cpp src\core\log.cpp src\core\patch.cpp src\core\detour.cpp src\core\paths.cpp src\game\cod2.cpp src\game\hooks.cpp src\game\menu.cpp src\mod\fixes.cpp src\mod\homepath.cpp src\mod\punkbuster.cpp src\mod\renderer.cpp src\mod\version.cpp src\mod\commands.cpp src\mod\steam.cpp
+set SOURCES=src\main.cpp src\proxy\proxy.cpp src\core\log.cpp src\core\patch.cpp src\core\detour.cpp src\core\paths.cpp src\game\cod2.cpp src\game\hooks.cpp src\game\menu.cpp src\mod\fixes.cpp src\mod\homepath.cpp src\mod\punkbuster.cpp src\mod\renderer.cpp src\mod\version.cpp src\mod\commands.cpp src\mod\steam.cpp src\mod\sensitivity.cpp
 
 cl %CFLAGS% /Fo%OUT%\ /Fd%OUT%\vc.pdb %SOURCES% || exit /b 1
 

@@ -27,6 +27,10 @@ static uintptr_t g_gfx = 0;
 // class/title/styles as the original, plus: borderless window when windowed at monitor
 // resolution, and saved positions outside every monitor are moved to the primary monitor.
 static bool __cdecl createWindow(gfx::WindowParms* p) {
+    // The stock R_SetWndParms (gfx+0x12C50) always sets fullscreen = 1, whatever r_fullscreen says. The same parms
+    // (esi) then go to the device creation, so setting the flag here also makes the D3D device windowed.
+    dvar_t* fs = Dvar_FindVar("r_fullscreen");
+    if (fs && fs->type == 0 /* bool */ && !fs->current.boolean) p->fullscreen = 0;
     DWORD exStyle, style;
     if (p->fullscreen) {
         Com_Printf("Attempting %i x %i fullscreen with 32 bpp at %i hz\n", p->width, p->height, p->hz);

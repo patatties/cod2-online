@@ -20,7 +20,7 @@
   inside a job object: no visible window, no focus stealing, no input; on timeout the job
   (only the processes started here and their children) is terminated. Client runs windowed
   (r_fullscreen 0), mouse off (in_mouse 0), all sound off (snd_enable2D/3D/Stream 0,
-  snd_volume 0; the miles\ provider folder is not copied into the test folder).
+  snd_volume 0; miles\ providers copied, the engine crashes without them, see Prepare-TestGame).
   COD2ONLINE_HEADLESS=1 makes the DLL log and answer engine message boxes.
 
   Cases (offline = no Steam client needed):
@@ -40,7 +40,11 @@
     client     test layout, main menu: DLL markers, version text, homepath redirect, Steam
                init online, Steam tab menu loaded, screenshot + config in home, nothing
                written to the game folder.
-    dedicated  dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
+    sensitivity Options > Look typed sensitivity field: menu opened via cod2o_menu, typing simulated
+               through the field's dvar (live apply, clamp to 1..30 on close), config + screenshot.
+               The window is shown (not activated, ~5 s) because screenshotJpeg cannot capture a
+               minimized window.
+    dedicated dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
     packed     the public launcher layout on the real Steam install (cache + hard links): game
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
     steamonline steamtest --online: lobby create/list/join own lobby (Spacewar 480).
@@ -55,7 +59,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
@@ -114,7 +118,7 @@ public static class HiddenLauncher {
 
     // Runs exe on a fresh invisible desktop inside a kill-on-close job (children included);
     // returns "exit:<code>" or "timeout" (job terminated: only processes started here).
-    public static string Run(string exe, string args, string cwd, string desktopName, int timeoutMs, out int pid) {
+    public static string Run(string exe, string args, string cwd, string desktopName, int timeoutMs, short showCmd, out int pid) {
         pid = 0;
         IntPtr desk = IntPtr.Zero;
         if (string.IsNullOrEmpty(desktopName)) desktopName = null;   // PowerShell passes $null as ""
@@ -130,7 +134,7 @@ public static class HiddenLauncher {
             STARTUPINFO si = new STARTUPINFO();
             si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
             si.lpDesktop = desktopName;
-            si.dwFlags = 1; si.wShowWindow = 7; // STARTF_USESHOWWINDOW, SW_SHOWMINNOACTIVE
+            si.dwFlags = 1; si.wShowWindow = showCmd; // STARTF_USESHOWWINDOW: 7 SW_SHOWMINNOACTIVE, 4 SW_SHOWNOACTIVATE
             PROCESS_INFORMATION pi;
             var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
             if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 /*CREATE_SUSPENDED*/, IntPtr.Zero, cwd, ref si, out pi))
@@ -161,6 +165,10 @@ function Prepare-TestGame {
     Copy-Item $dll (Join-Path $game "mss32.dll") -Force
     if (Test-Path "$modStage\steam_api.dll") { Copy-Item "$modStage\steam_api.dll" $game -Force }
     if (Test-Path "$modStage\main\zz_cod2online.iwd") { Copy-Item "$modStage\main\zz_cod2online.iwd" (Join-Path $game "main") -Force }
+    # The Miles providers (miles\): without them the main menu music stream fails to open and the engine's stream
+    # update reads a null alias (access violation at 0x44E7F8, exit 0xC0000005) right after the main menu opens.
+    # Sound stays off through the snd_* dvars ($common).
+    Copy-Item (Join-Path $GameDir "miles") $game -Recurse -Force
     foreach ($iwd in Get-ChildItem (Join-Path $GameDir "main") -Filter *.iwd) {
         $link = Join-Path $game "main\$($iwd.Name)"
         if (-not (Test-Path $link)) { New-Item -ItemType HardLink -Path $link -Target $iwd.FullName | Out-Null }
@@ -213,13 +221,13 @@ function Get-SteamClientDir {
     return $null
 }
 
-function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game) {
+function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Show = 7) {
     $desk = if ($Game -and $UserDesktop) { $null } else { "CoD2OnlineTest_$PID" }
     $saved = @{}
     foreach ($k in $envVars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $envVars[$k] }
     $procId = 0
     try {
-        $result = [HiddenLauncher]::Run($exe, $exeArgs, $cwd, $desk, $TimeoutSec * 1000, [ref]$procId)
+        $result = [HiddenLauncher]::Run($exe, $exeArgs, $cwd, $desk, $TimeoutSec * 1000, $Show, [ref]$procId)
     } finally {
         foreach ($k in $envVars.Keys) { if ($null -ne $saved[$k]) { Set-Item "Env:$k" $saved[$k] } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
     }
@@ -228,15 +236,19 @@ function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game) {
 }
 
 # Starts the game hidden with the given env vars; returns @{ Result; Log; Home; New }.
-function Invoke-Game($homeName, $gameArgs, $envVars) {
+function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7) {
     $game = Prepare-TestGame
     $home_ = Join-Path $TestRoot $homeName
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
+    if ($profileName) {   # an existing player profile: without one the main menu asks to create one first
+        New-Item -ItemType Directory -Force (Join-Path $home_ "main\players\$profileName") | Out-Null
+        [IO.File]::WriteAllText((Join-Path $home_ "main\players\active.txt"), $profileName)
+    }
     $before = Get-Snapshot $game
     $envVars["COD2ONLINE_HOME"] = $home_
     $sd = Get-SteamClientDir   # what the launcher adds for the Steam DRM (started directly here, without launcher)
     if ($sd) { $envVars["PATH"] = "$env:PATH;$sd" }
-    $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars -Game
+    $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars -Game -Show $Show
     $log = Join-Path $home_ "cod2online.log"
     $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
     return @{ Result = $result; Log = $text; Home = $home_; New = (Get-NewFiles $before (Get-Snapshot $game)) }
@@ -262,7 +274,7 @@ function Check-GameLog($r, [switch]$Client) {
 
 function Run-Case($name, $gameArgs, [scriptblock]$checks, [switch]$Client) {
     Write-Host "== $name"
-    $r = Invoke-Game "home" "$common $gameArgs" @{ COD2ONLINE_HEADLESS = "1" }
+    $r = Invoke-Game "home" "$common $gameArgs" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
     Check-GameLog $r -Client:$Client
     Check ($r.New.Count -eq 0) "nothing written into the game folder$(if ($r.New.Count) { ': ' + ($r.New -join ', ') })"
     & $checks $r
@@ -316,6 +328,15 @@ function Read-ZipEntry($path, $name) {   # bytes of one entry, or $null
     try { $e = $z.GetEntry($name); if (-not $e) { return $null }; $ms = New-Object IO.MemoryStream; $s = $e.Open(); $s.CopyTo($ms); $s.Dispose(); return ,$ms.ToArray() } finally { $z.Dispose() }
 }
 function Sha256Hex([byte[]]$b) { if ($null -eq $b) { return "" }; -join ([Security.Cryptography.SHA256]::Create().ComputeHash($b) | ForEach-Object { $_.ToString("x2") }) }
+# Every assets\patches\*.patch: its target in the generated iwd must equal the patch's result-sha256.
+function Check-MenuPatches($iwd, $what) {
+    foreach ($p in Get-ChildItem (Join-Path $repo "assets\patches") -Filter *.patch) {
+        $t = Get-Content $p.FullName -Raw
+        $file = ([regex]::Match($t, "(?m)^file (\S+)")).Groups[1].Value
+        $want = ([regex]::Match($t, "(?m)^result-sha256 ([0-9a-f]{64})")).Groups[1].Value
+        Check ($file -and $want -and (Sha256Hex (Read-ZipEntry $iwd $file)) -eq $want) "${what}: zz_cod2online.iwd generated, $file = patched result ($(if ($want) { $want.Substring(0, 12) })...)"
+    }
+}
 # Synthetic "stock" menu (not Activision content) + our edit, as a menu patch made by menutool: lets the launcher cases
 # test the runtime menu generation against the fake Steam folder.
 $fakeStockMenu = "menuDef`r`n{`r`n`tname fake`r`n`titemDef { name a }`r`n}`r`n"
@@ -421,8 +442,7 @@ if (Want "launcher") {
         Check ($res -eq "exit:0") "real Steam install: --verify-only OK"
         Check ($linked.Count -eq $iwds.Count) "real Steam install: $($linked.Count)/$($iwds.Count) iwds hard-linked"
         Check ((Get-FileHash "$rroot\mss32_orig.dll").Hash -eq (Get-FileHash (Join-Path $GameDir "mss32.dll")).Hash) "real Steam install: mss32_orig.dll = Steam mss32.dll"
-        $want = ([regex]::Match((Get-Content (Join-Path $repo "assets\patches\joinserver.menu.patch") -Raw), "(?m)^result-sha256 ([0-9a-f]{64})")).Groups[1].Value
-        Check ($want -and (Sha256Hex (Read-ZipEntry "$rroot\main\zz_cod2online.iwd" "ui_mp/joinserver.menu")) -eq $want) "real Steam install: zz_cod2online.iwd generated, joinserver.menu = patched result ($($want.Substring(0, 12))...)"
+        Check-MenuPatches "$rroot\main\zz_cod2online.iwd" "real Steam install"
         Remove-Item $rcache -Recurse -Force
         $diff = Get-NewFiles $steamBefore (Get-Snapshot $GameDir)
         Check ($diff.Count -eq 0) "Steam folder unchanged (also after deleting the cache)$(if ($diff.Count) { ': ' + ($diff -join ', ') })"
@@ -563,8 +583,8 @@ if ($FullExe) {
     Check ($res -eq "exit:0") "full exe: every file extracted and hash-verified"
     Check ((Get-FileHash "$froot\mss32_orig.dll").Hash -eq (Get-FileHash (Join-Path $GameDir "mss32.dll")).Hash) "full exe: mss32_orig.dll = Steam mss32.dll"
     Check ((Get-FileHash "$froot\mss32.dll").Hash -eq (Get-FileHash "$modStage\mss32.dll").Hash) "full exe: mss32.dll = our proxy"
-    $want = ([regex]::Match((Get-Content (Join-Path $repo "assets\patches\joinserver.menu.patch") -Raw), "(?m)^result-sha256 ([0-9a-f]{64})")).Groups[1].Value
-    Check ((Test-Path "$froot\steam_api.dll") -and (Sha256Hex (Read-ZipEntry "$froot\main\zz_cod2online.iwd" "ui_mp/joinserver.menu")) -eq $want) "full exe: steam_api.dll + zz_cod2online.iwd generated at start from the payload's stock iwds"
+    Check (Test-Path "$froot\steam_api.dll") "full exe: steam_api.dll in place"
+    Check-MenuPatches "$froot\main\zz_cod2online.iwd" "full exe (from the payload's stock iwds)"
     Add-Type -Namespace W32 -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string f, int i, IntPtr[] l, IntPtr[] s, uint n);' -ErrorAction SilentlyContinue
     Check ([W32.Shell]::ExtractIconExW($full, -1, $null, $null, 0) -gt 0) "full exe: has the game's icon (copied by pack.exe)"
     $bad = @(Get-ChildItem $froot -Recurse -Force | Where-Object { $_.Name -in "players", "mods", "steam_appid.txt", "servercache.dat" })
@@ -573,7 +593,7 @@ if ($FullExe) {
 }
 
 # ---------------------------------------------------------------- runtime cases (need Steam)
-$runtime = @("client", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
+$runtime = @("client", "sensitivity", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
 if ($runtime -and -not (Test-SteamRunning)) {
     $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
 } elseif (-not $UserDesktop) {
@@ -583,8 +603,8 @@ if ($runtime -and -not (Test-SteamRunning)) {
     # invisible desktop (WIN_DIRECTX_INIT_BODY), so the renderer cases need the user's desktop (-UserDesktop;
     # owner's decision: windowed, minimized/no-activate, silent, mouse off).
     $runtimeWhy = "needs -UserDesktop: Direct3D does not initialise on an invisible desktop"
-    foreach ($c in @($runtime | Where-Object { $_ -in @("client", "packed") })) { Skip "$c ($runtimeWhy)" }
-    $runtime = @($runtime | Where-Object { $_ -notin @("client", "packed") })
+    foreach ($c in @($runtime | Where-Object { $_ -in @("client", "sensitivity", "packed") })) { Skip "$c ($runtimeWhy)" }
+    $runtime = @($runtime | Where-Object { $_ -notin @("client", "sensitivity", "packed") })
     $runtimeWhy = $null
 }
 if ($runtimeWhy) {
@@ -594,18 +614,35 @@ if ($runtimeWhy) {
 }
 
 if ($runtime -contains "client") {
-    # "wait N" delays the following startup commands by N frames: menu first, then a
-    # screenshot, then a clean quit (which writes config_mp.cfg).
-    Run-Case "client (main menu, hidden desktop)" "+set r_fullscreen 0 +set r_mode 640x480 +wait 600 +screenshotJpeg +wait 100 +steam_status +quit" -Client {
+    # "wait N" delays the following startup commands by N frames: main menu first, then a
+    # clean quit (which writes config_mp.cfg into the test profile).
+    Run-Case "client (main menu, hidden desktop)" "+set r_fullscreen 0 +set r_mode 640x480 +wait 600 +wait 100 +steam_status +quit" -Client {
         param($r)
         Check ($r.Log -match "game window created: 640x480 windowed") "windowed renderer started"
         Check ($r.Result -like "exit:*") "game quit by itself (no hang)"
         Check ($r.Log -match "steam: shutting down") "Steam shut down on quit"
         $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
         Check ($cfg) "config_mp.cfg written to the home folder"
-        $shot = Get-ChildItem $r.Home -Recurse -Include *.jpg, *.tga -ErrorAction SilentlyContinue
-        Check ($shot) "screenshot written to the home folder$(if ($shot) { ': ' + $shot[0].FullName })"
+        # no screenshot here: the window is minimized and screenshotJpeg cannot capture it (see the sensitivity case)
     }
+}
+if ($runtime -contains "sensitivity") {
+    # Options > Look: the typed sensitivity field (assets\patches\options_look.menu.patch + src\mod\sensitivity.cpp).
+    # Typing is simulated by setting the field's dvar (no input is sent): in range -> applied live; out of range
+    # -> clamped when the menu closes (onClose). The window is shown without activation (screenshotJpeg reads the
+    # screen; a minimized window cannot be captured); the screenshot of the open menu stays in <TestRoot>\home-sens.
+    Write-Host "== sensitivity field (options_look menu)"
+    $r = Invoke-Game "home-sens" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 1 +set sensitivity 5 +wait 400 +cod2o_menu open options_look +wait 60 +set ui_cod2o_sens 12.34 +wait 30 +screenshotJpeg +wait 30 +set ui_cod2o_sens 45 +wait 30 +cod2o_menu close options_look +wait 30 +quit" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 4
+    Check ($r.Log -match "game window created: 640x480 windowed") "windowed renderer started"
+    Check ($r.Log -match "sensitivity: options menu opened, field shows 5") "menu opened: field shows the current sensitivity (onOpen uiScript)"
+    Check ($r.Log -match "sensitivity: set to 12\.34 \(typed\)") "typed 12.34 applied to sensitivity"
+    Check ($r.Log -notmatch "sensitivity: set to 45") "typed 45 (outside 1..30) not applied while typing"
+    Check ($r.Log -match "typed 45 is outside 1\.\.30, clamped" -and $r.Log -match "sensitivity: set to 30\.00 \(typed\)") "typed 45 clamped to 30 when the menu closed"
+    $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+    Check ($cfg -and (Get-Content $cfg[0].FullName -Raw) -match 'seta sensitivity "30"') "config_mp.cfg: sensitivity 30"
+    $shot = Get-ChildItem $r.Home -Recurse -Include *.jpg, *.tga -ErrorAction SilentlyContinue
+    Check ($shot) "screenshot of the open menu$(if ($shot) { ': ' + $shot[0].FullName })"
+    Show-Log $r.Log
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {

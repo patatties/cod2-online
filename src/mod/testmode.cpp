@@ -199,6 +199,50 @@ static void cmdScreenshot() {
     InterlockedExchange(&g_shotPending, 1);
 }
 
+// ================================================================ overlay simulation (COD2ONLINE_TEST_D3DWRAP=1)
+// The Steam overlay (gameoverlayrenderer.dll) is loaded by SteamAPI_Init, after the first renderer start. From the
+// next Direct3DCreate9 on (vid_restart) it hands the game its own IDirect3D9 wrapper, whose methods forward to the real
+// object: this = this->inner, then jump through the real vtable. Our display-mode hook crashed in exactly that setup
+// (0.1.2, resolution change). Whether the real overlay is injected depends on the Steam client's settings, so the
+// regression test builds the same wrapper here, also from the second Direct3DCreate9 on.
+struct D3DWrap {
+    void** vtbl;
+    IDirect3D9* inner;
+};
+
+#define COD2O_FWD(n)                       \
+    static __declspec(naked) void fwd##n() { \
+        __asm mov eax, [esp + 4]           \
+        __asm mov ecx, [eax + 4]           \
+        __asm mov [esp + 4], ecx           \
+        __asm mov eax, [ecx]               \
+        __asm jmp dword ptr [eax + 4 * n]  \
+    }
+COD2O_FWD(0) COD2O_FWD(1) COD2O_FWD(3) COD2O_FWD(4) COD2O_FWD(5) COD2O_FWD(6) COD2O_FWD(7) COD2O_FWD(8)
+COD2O_FWD(9) COD2O_FWD(10) COD2O_FWD(11) COD2O_FWD(12) COD2O_FWD(13) COD2O_FWD(14) COD2O_FWD(15) COD2O_FWD(16)
+#undef COD2O_FWD
+
+static ULONG STDMETHODCALLTYPE wrapRelease(D3DWrap* w) {
+    ULONG refs = w->inner->Release();
+    if (refs == 0) delete w;
+    return refs;
+}
+
+static void* g_wrapVtbl[17] = {(void*)fwd0,  (void*)fwd1,  (void*)wrapRelease, (void*)fwd3,  (void*)fwd4,  (void*)fwd5,
+                               (void*)fwd6,  (void*)fwd7,  (void*)fwd8,        (void*)fwd9,  (void*)fwd10, (void*)fwd11,
+                               (void*)fwd12, (void*)fwd13, (void*)fwd14,       (void*)fwd15, (void*)fwd16};
+
+IDirect3D9* wrapDirect3D(IDirect3D9* d3d) {
+    static int calls = 0;
+    char env[4];
+    if (!d3d || !active() || GetEnvironmentVariableA("COD2ONLINE_TEST_D3DWRAP", env, sizeof(env)) == 0 || env[0] != '1')
+        return d3d;
+    if (++calls < 2) return d3d;  // like the overlay: the first renderer start sees the real object
+    D3DWrap* w = new D3DWrap{g_wrapVtbl, d3d};
+    log_info("test mode: IDirect3D9 %p wrapped like the Steam overlay (%p)", (void*)d3d, (void*)w);
+    return (IDirect3D9*)w;
+}
+
 void install() {
     hooks::onClInit([] { Cmd_AddCommand("cod2o_screenshot", cmdScreenshot); });
     if (!active() || patch::dryRun()) return;

@@ -16,7 +16,8 @@ namespace mod_commands   { void install(); }
 namespace mod_steam      { void install(); }
 namespace mod_sensitivity { void install(); }
 namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
-namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); }
+struct IDirect3D9;
+namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 
 // True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are
 // logged and answered automatically instead of blocking an invisible desktop.

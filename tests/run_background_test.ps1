@@ -45,8 +45,9 @@
     widescreen high resolutions (src\mod\widescreen.cpp), offscreen windows of any size: first start
                without r_mode -> desktop mode + refresh, exact aspect ratio (auto) at 16:9 (r_mode
                2560x1440), 21:9 and 32:9 (r_customMode windows), Hor+ fov_x, aspect-independent zoom
-               sensitivity, cod2o_fovScale kept from the config; back-buffer screenshots (<home>\ws.bmp)
-               stay in <TestRoot>\home-ws*.
+               sensitivity, cod2o_fovScale kept from the config; resolution change 640x480 -> desktop mode
+               with vid_restart through a Steam-overlay-style IDirect3D9 wrapper (0.1.2 crash);
+               back-buffer screenshots (<home>\ws.bmp) stay in <TestRoot>\home-ws*.
     dedicated dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
     packed     the public launcher layout on the real Steam install (cache + hard links): game
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
@@ -685,6 +686,23 @@ if ($runtime -contains "widescreen") {
         Check ($shot -and $shot[0].Length -gt 54 + 4 * $c.W * $c.H - 1) "back-buffer screenshot $($c.W)x$($c.H)$(if ($shot) { ': ' + $shot[0].FullName })"
         Show-Log $r.Log
     }
+    # Regression (0.1.2): choosing the native resolution in Options > Graphics (= vid_restart) crashed to the desktop
+    # in gameoverlayrenderer.dll: from the second Direct3DCreate9 on the Steam overlay returns its own IDirect3D9
+    # wrapper, and the display-mode hook recursed through it. COD2ONLINE_TEST_D3DWRAP=1 builds the same wrapper
+    # (src\mod\testmode.cpp), so the case does not depend on the Steam client's overlay setting. Windowed/offscreen.
+    # "+r_mode X" (not "+set"): startup "+set"s are all applied before the renderer starts, the last would win.
+    $nativeMode = "$($desk.Width)x$($desk.Height)"
+    Write-Host "== widescreen: 640x480 -> $nativeMode with vid_restart, overlay-style IDirect3D9 wrapper"
+    $r = Invoke-Game "home-ws-restart" "$common +set r_fullscreen 0 +set r_mode 640x480 +wait 200 +r_mode $nativeMode +vid_restart $wsCmd" @{ COD2ONLINE_HEADLESS = "1"; COD2ONLINE_TEST_D3DWRAP = "1" } "cod2otest"
+    Check ($r.Log -match "game window created: 640x480 offscreen") "first renderer start at 640x480"
+    Check ($r.Log -match "IDirect3D9 \S+ wrapped like the Steam overlay") "second Direct3DCreate9 wrapped like the Steam overlay"
+    Check ([regex]::Matches($r.Log, "display modes \(adapter 0\)").Count -ge 2) "display modes enumerated again after vid_restart (through the wrapper)"
+    Check ($r.Log -match "game window created: $nativeMode offscreen") "vid_restart: offscreen window $nativeMode"
+    Check ($r.Log -match ("aspect ratio: $nativeMode -> {0:F4}" -f ($desk.Width / $desk.Height))) "exact aspect ratio after vid_restart"
+    Check ($r.Result -like "exit:*" -and $r.Log -match "cod2o_widescreen: $nativeMode") "game ran on and quit by itself (no crash)"
+    $shot = Get-ChildItem $r.Home -Filter ws.bmp -ErrorAction SilentlyContinue
+    Check ($shot -and $shot[0].Length -gt 54 + 4 * $desk.Width * $desk.Height - 1) "back-buffer screenshot $nativeMode$(if ($shot) { ': ' + $shot[0].FullName })"
+    Show-Log $r.Log
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {

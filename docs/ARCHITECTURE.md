@@ -187,4 +187,4 @@ See the header of `tests\run_background_test.ps1` for what runs where. Environme
 variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
-`COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp).
+`COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.

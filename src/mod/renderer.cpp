@@ -124,24 +124,58 @@ static Direct3DCreate9Fn g_direct3DCreate9 = NULL;
 
 typedef UINT(STDMETHODCALLTYPE* GetAdapterModeCountFn)(IDirect3D9*, UINT, D3DFORMAT);
 typedef HRESULT(STDMETHODCALLTYPE* EnumAdapterModesFn)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
-static GetAdapterModeCountFn g_getAdapterModeCount = NULL;
-static EnumAdapterModesFn g_enumAdapterModes = NULL;
+// Originals per patched vtable. More than one vtable gets patched when an overlay wraps IDirect3D9: the Steam
+// overlay (gameoverlayrenderer.dll, loaded by SteamAPI_Init after the first renderer start) returns its own wrapper
+// object from Direct3DCreate9 on the next vid_restart, whose methods forward to the real d3d9 object. Until 0.1.2 a
+// single pair of globals held "the" originals: the second patch overwrote them with the overlay's forwarders, the
+// forwarder called the (patched) real object, which re-entered our hook and called the forwarder again with the real
+// object - read as a wrapper -> access violation in gameoverlayrenderer.dll+0x756F9 on every resolution change
+// (vid_restart) with the Steam overlay on. Now each vtable keeps its own originals, and a call that re-enters the
+// hook (wrapper -> real object) goes straight to the original of that object.
+struct ModeHook {
+    void** vtable;
+    GetAdapterModeCountFn count;
+    EnumAdapterModesFn enumModes;
+};
+static ModeHook g_modeHooks[8];
+static int g_numModeHooks = 0;
+static int g_modeDepth = 0;  // > 0 while our hook runs: nested calls (wrapper -> real object) pass straight through
+
+static const ModeHook* findModeHook(IDirect3D9* d3d) {
+    void** vt = *(void***)d3d;
+    for (int i = 0; i < g_numModeHooks; i++)
+        if (g_modeHooks[i].vtable == vt) return &g_modeHooks[i];
+    // Unknown vtable with our pointers in it (e.g. a copy made by some other hook after we patched): use the
+    // originals of d3d9.dll's own table if we have them.
+    HMODULE d3d9 = GetModuleHandleA("d3d9.dll");
+    for (int i = 0; i < g_numModeHooks && d3d9; i++) {
+        HMODULE owner = NULL;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)g_modeHooks[i].vtable, &owner) && owner == d3d9)
+            return &g_modeHooks[i];
+    }
+    return NULL;
+}
 
 static std::vector<D3DDISPLAYMODE> g_modes;
 static UINT g_modesAdapter = ~0u;
 static D3DFORMAT g_modesFormat = D3DFMT_UNKNOWN;
 
-static void buildModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
+static void buildModes(IDirect3D9* d3d, const ModeHook* h, UINT adapter, D3DFORMAT fmt) {
     g_modes.clear();
     g_modesAdapter = adapter;
     g_modesFormat = fmt;
-    UINT n = g_getAdapterModeCount(d3d, adapter, fmt);
+    g_modeDepth++;
+    UINT n = h->count(d3d, adapter, fmt);
     std::vector<D3DDISPLAYMODE> all;
     for (UINT i = 0; i < n; i++) {
         D3DDISPLAYMODE m;
-        if (SUCCEEDED(g_enumAdapterModes(d3d, adapter, fmt, i, &m)) && m.Width >= 640 && m.Height >= 480)
+        if (SUCCEEDED(h->enumModes(d3d, adapter, fmt, i, &m)) && m.Width >= 640 && m.Height >= 480)
             all.push_back(m);
     }
+    D3DDISPLAYMODE desk = {};
+    d3d->GetAdapterDisplayMode(adapter, &desk);
+    g_modeDepth--;
     if (all.size() <= (size_t)gfx::MAX_DISPLAY_MODES) {
         g_modes = all;
         log_info("display modes (adapter %u): %u, no trimming needed", adapter, (unsigned)all.size());
@@ -149,8 +183,6 @@ static void buildModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
     }
 
     // 1) per resolution keep 60 Hz, the desktop rate and the highest rate
-    D3DDISPLAYMODE desk = {};
-    d3d->GetAdapterDisplayMode(adapter, &desk);
     std::vector<D3DDISPLAYMODE> kept;
     for (const D3DDISPLAYMODE& m : all) {
         UINT maxHz = 0;
@@ -174,38 +206,68 @@ static void buildModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
 }
 
 static UINT STDMETHODCALLTYPE hookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
-    buildModes(d3d, adapter, fmt);
+    const ModeHook* h = findModeHook(d3d);
+    if (!h) {  // cannot happen with the table above; never guess an original
+        log_error("display modes: unknown IDirect3D9 vtable %p, no modes", (void*)*(void***)d3d);
+        return 0;
+    }
+    if (g_modeDepth > 0) return h->count(d3d, adapter, fmt);  // wrapper -> real object: the real list
+    buildModes(d3d, h, adapter, fmt);
     return (UINT)g_modes.size();
 }
 
 static HRESULT STDMETHODCALLTYPE hookEnumAdapterModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt, UINT i,
                                                       D3DDISPLAYMODE* out) {
-    if (adapter != g_modesAdapter || fmt != g_modesFormat) buildModes(d3d, adapter, fmt);
+    const ModeHook* h = findModeHook(d3d);
+    if (!h) {
+        log_error("display modes: unknown IDirect3D9 vtable %p", (void*)*(void***)d3d);
+        return D3DERR_INVALIDCALL;
+    }
+    if (g_modeDepth > 0) return h->enumModes(d3d, adapter, fmt, i, out);
+    if (adapter != g_modesAdapter || fmt != g_modesFormat) buildModes(d3d, h, adapter, fmt);
     if (!out || i >= g_modes.size()) return D3DERR_INVALIDCALL;
     *out = g_modes[i];
     return D3D_OK;
 }
 
-// The two slots are patched in d3d9.dll's own vtable. A private copy of the table (17 IDirect3D9
-// methods) crashed: the object is really an IDirect3D9Ex and d3d9.dll calls its own methods past
-// slot 16 through the object's vtable (call to NULL in d3d9.dll, observed 2026-12-10, Windows 11).
+// The two slots are patched in the object's own vtable (d3d9.dll's, or an overlay's wrapper table). A private copy
+// of the table (17 IDirect3D9 methods) crashed: the object is really an IDirect3D9Ex and d3d9.dll calls its own
+// methods past slot 16 through the object's vtable (call to NULL in d3d9.dll, observed 2026-12-10, Windows 11).
+static void hookModeVtable(IDirect3D9* d3d) {
+    void** vt = *(void***)d3d;
+    if (vt[6] == (void*)hookGetAdapterModeCount && vt[7] == (void*)hookEnumAdapterModes) return;  // patched before
+    ModeHook* h = NULL;
+    for (int i = 0; i < g_numModeHooks && !h; i++)
+        if (g_modeHooks[i].vtable == vt) h = &g_modeHooks[i];  // same address again, e.g. d3d9.dll reloaded
+    if (!h && g_numModeHooks == _countof(g_modeHooks)) {
+        log_error("display modes: too many IDirect3D9 vtables, list not trimmed for %p", (void*)vt);
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(&vt[6], 2 * sizeof(void*), PAGE_READWRITE, &old)) {
+        log_error("display modes: IDirect3D9 vtable not writable (%lu), list not trimmed", GetLastError());
+        return;
+    }
+    if (!h) h = &g_modeHooks[g_numModeHooks++];
+    h->vtable = vt;
+    h->count = (GetAdapterModeCountFn)vt[6];
+    h->enumModes = (EnumAdapterModesFn)vt[7];
+    vt[6] = (void*)hookGetAdapterModeCount;
+    vt[7] = (void*)hookEnumAdapterModes;
+    VirtualProtect(&vt[6], 2 * sizeof(void*), old, &old);
+    HMODULE owner = NULL;
+    char name[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)vt, &owner))
+        GetModuleFileNameA(owner, name, sizeof(name));
+    const char* base = strrchr(name, '\\');
+    log_info("display modes: IDirect3D9 vtable %p (%s) hooked", (void*)vt, base ? base + 1 : name);
+}
+
 static IDirect3D9* WINAPI hookDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = g_direct3DCreate9(sdk);
-    if (d3d) {
-        void** vt = *(void***)d3d;
-        if (vt[6] != (void*)hookGetAdapterModeCount) {  // again after a d3d9.dll reload (vid_restart)
-            DWORD old;
-            if (VirtualProtect(&vt[6], 2 * sizeof(void*), PAGE_READWRITE, &old)) {
-                g_getAdapterModeCount = (GetAdapterModeCountFn)vt[6];
-                g_enumAdapterModes = (EnumAdapterModesFn)vt[7];
-                vt[6] = (void*)hookGetAdapterModeCount;
-                vt[7] = (void*)hookEnumAdapterModes;
-                VirtualProtect(&vt[6], 2 * sizeof(void*), old, &old);
-            } else {
-                log_error("display modes: d3d9 vtable not writable (%lu), list not trimmed", GetLastError());
-            }
-        }
-    }
+    d3d = mod_testmode::wrapDirect3D(d3d);  // tests only: simulates the Steam overlay's wrapper
+    if (d3d) hookModeVtable(d3d);
     return d3d;
 }
 

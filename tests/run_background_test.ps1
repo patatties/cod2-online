@@ -48,13 +48,17 @@
                sensitivity, cod2o_fovScale kept from the config; resolution change 640x480 -> desktop mode
                with vid_restart through a Steam-overlay-style IDirect3D9 wrapper (0.1.2 crash);
                back-buffer screenshots (<home>\ws.bmp) stay in <TestRoot>\home-ws*.
+    menucursor menu cursor = Windows cursor (src\mod\menucursor.cpp) at 640x480, 1920x1080 and 3440x1440 offscreen windows:
+               injected cursor positions (cod2o_testcursor, never the real cursor) mapped onto the UI cursor, 200 %
+               client/back-buffer ratio, clamp, cod2o_menuOsCursor 0; a click (K_MOUSE1 via Sys_QueEvent) on the typed
+               sensitivity field focuses it, typed 12.5 + Enter is saved. Commands run from <home>\main\cod2o_test.cfg.
     dedicated dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
     packed     the public launcher layout on the real Steam install (cache + hard links): game
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
     steamonline steamtest --online: lobby create/list/join own lobby (Spacewar 480).
   Without Steam those are reported SKIPPED (-RequireRuntime turns that into a fail).
   Game processes get the Steam client folder appended to PATH, as the launcher does: the Steam DRM of
-  CoD2MP_s.exe shows "Failed to find Steam" without it (any desktop). Direct3D does not start on an invisible desktop, so the renderer cases (client, sensitivity,
+  CoD2MP_s.exe shows "Failed to find Steam" without it (any desktop). Direct3D does not start on an invisible desktop, so the renderer cases (client, sensitivity, menucursor,
   widescreen, packed) run on the user's desktop in the DLL's background test mode (COD2ONLINE_TESTMODE=1,
   src\mod\testmode.cpp): the window is created beyond the right edge of all monitors as a non-activating tool
   window (no taskbar button), focus/capture/cursor calls are disabled, screenshots come from the back buffer
@@ -66,7 +70,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "widescreen", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "widescreen", "menucursor", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
@@ -245,10 +249,14 @@ function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Sh
 }
 
 # Starts the game hidden with the given env vars; returns @{ Result; Log; Home; New }.
-function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7, $profileConfig) {
+function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7, $profileConfig, $testCfg) {
     $game = Prepare-TestGame
     $home_ = Join-Path $TestRoot $homeName
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
+    if ($testCfg) {   # long command lists: the engine keeps only 32 startup "+" commands; "+exec cod2o_test.cfg" runs this
+        New-Item -ItemType Directory -Force (Join-Path $home_ "main") | Out-Null
+        [IO.File]::WriteAllText((Join-Path $home_ "main\cod2o_test.cfg"), $testCfg)
+    }
     if ($profileName) {   # an existing player profile: without one the main menu asks to create one first
         New-Item -ItemType Directory -Force (Join-Path $home_ "main\players\$profileName") | Out-Null
         [IO.File]::WriteAllText((Join-Path $home_ "main\players\active.txt"), $profileName)
@@ -604,7 +612,7 @@ if ($FullExe) {
 }
 
 # ---------------------------------------------------------------- runtime cases (need Steam)
-$runtime = @("client", "sensitivity", "widescreen", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
+$runtime = @("client", "sensitivity", "widescreen", "menucursor", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
 if ($runtime -and -not (Test-SteamRunning)) {
     $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
 }
@@ -703,6 +711,48 @@ if ($runtime -contains "widescreen") {
     $shot = Get-ChildItem $r.Home -Filter ws.bmp -ErrorAction SilentlyContinue
     Check ($shot -and $shot[0].Length -gt 54 + 4 * $desk.Width * $desk.Height - 1) "back-buffer screenshot $nativeMode$(if ($shot) { ': ' + $shot[0].FullName })"
     Show-Log $r.Log
+}
+if ($runtime -contains "menucursor") {
+    # Menu cursor follows the Windows cursor (src\mod\menucursor.cpp, docs\FIXES.md #19). The real cursor is never
+    # touched: cod2o_testcursor (test mode only) injects a client position and runs the same mapping the IN_MouseMove
+    # detour uses (a client size argument simulates a client area smaller than the back buffer, as with DPI
+    # virtualisation); clicks/typing are queued through the game's own Sys_QueEvent (cod2o_testkey/cod2o_testchar).
+    # Also the typed sensitivity field: a real click (K_MOUSE1 at the field) must focus it, then typing + Enter apply.
+    foreach ($c in @(@{ W = 640; H = 480; Args = "+set r_mode 640x480" },
+                     @{ W = 1920; H = 1080; Args = "+set r_mode 1920x1080" },
+                     @{ W = 3440; H = 1440; Args = "+set r_customMode 3440x1440" })) {
+        $W = $c.W; $H = $c.H
+        Write-Host "== menu cursor: window ${W}x${H}"
+        # The engine's cursor space covers the whole window (also the pillarbox bars): client x * 640 / W, y * 480 / H.
+        $pts = @(@(0, 0, 0, 0), @(($W - 1), ($H - 1), [Math]::Floor(($W - 1) * 640 / $W + 0.5), [Math]::Floor(($H - 1) * 480 / $H + 0.5)),
+                 @(($W / 2), ($H / 2), 320, 240), @(($W / 4), ($H / 4), 160, 120), @(($W * 3 / 4), ($H * 3 / 4), 480, 360),
+                 @(($W / 16), ($H / 2), 40, 240))   # left pillarbox bar on wide screens
+        $cfg = @()
+        foreach ($p in $pts) { $cfg += "cod2o_testcursor $($p[0]) $($p[1])" }
+        $cfg += "cod2o_testcursor $($W / 4) $($H / 4) $($W / 2) $($H / 2)"   # client area half the back buffer (200 % scaling with a DPI-unaware size)
+        $cfg += @("cod2o_testcursor $($W + 50) -20", "cod2o_testcursor $($W / 4) $($H / 4)", "wait 5", "cod2o_screenshot cursor", "wait 30",
+                  "cod2o_menu open options_look", "wait 60", "cod2o_testcursor item cod2o_sensitivity_edit", "wait 5",
+                  "cod2o_testkey 200 1", "wait 2", "cod2o_testkey 200 0", "wait 10",
+                  "cod2o_testchar #8", "cod2o_testchar #8", "cod2o_testchar #8", "wait 5", "cod2o_testchar 12.5", "wait 10",
+                  "cod2o_screenshot edit", "wait 10", "cod2o_testkey 13 1", "wait 2", "cod2o_testkey 13 0", "wait 20",
+                  "cod2o_menu close options_look", "wait 20", "set cod2o_menuOsCursor 0", "cod2o_testcursor 10 10", "wait 5", "quit")
+        $r = Invoke-Game "home-mc-${W}x${H}" "$common +set r_fullscreen 0 +set sensitivity 5 $($c.Args) +wait 300 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n")
+        Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+        foreach ($p in $pts) {
+            Check ($r.Log -match "cod2o_testcursor: client $($p[0]) $($p[1]) in ${W}x${H}, vid ${W}x${H} -> ui $($p[2]) $($p[3]), cursor $($p[2]) $($p[3])") "client $($p[0]),$($p[1]) -> UI $($p[2]),$($p[3])"
+        }
+        Check ($r.Log -match "in $($W / 2)x$($H / 2), vid ${W}x${H} -> ui 320 240") "client area half the back buffer (200 %): its centre -> UI 320,240"
+        Check ($r.Log -match "cod2o_testcursor: client $($W - 1) 0 in ${W}x${H}, vid ${W}x${H} -> ui $($pts[1][2]) 0") "position outside the window: OS cursor confined to the client area (ClipCursor) -> UI $($pts[1][2]),0"
+        Check ($r.Log -match "cod2o_testcursor: item cod2o_sensitivity_edit rect 326\.0 225\.0 49\.0 12\.0") "sensitivity field found (rect 326,225 49x12)"
+        Check ($r.Log -match "sensitivity: set to 12\.5\d? \(typed\)") "click on the field + typed 12.5 -> sensitivity 12.5"
+        $pcfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+        Check ($pcfg -and (Get-Content $pcfg[0].FullName -Raw) -match 'seta sensitivity "12\.5"') "config_mp.cfg: sensitivity 12.5 (the click did not go to the slider underneath; 0.1.3: slider jumped to 30)"
+        Check ($r.Log -match "cod2o_testcursor: client 10 10 .*\(menu cursor not active\)") "cod2o_menuOsCursor 0 turns it off"
+        Check ($pcfg -and (Get-Content $pcfg[0].FullName -Raw) -match 'seta cod2o_menuOsCursor "0"') "cod2o_menuOsCursor saved in config_mp.cfg"
+        $shot = Get-ChildItem $r.Home -Filter cursor.bmp -ErrorAction SilentlyContinue
+        Check ($shot -and $shot[0].Length -gt 4 * $W * $H) "back-buffer screenshot with the cursor at UI 160,120$(if ($shot) { ': ' + $shot[0].FullName })"
+        Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_test|sensitivity|error" }) 
+    }
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {

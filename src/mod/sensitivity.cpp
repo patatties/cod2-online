@@ -12,7 +12,7 @@
 //   sensitivity changed (slider, console, config)  -> ui_cod2o_sens = value with <= 2 decimals
 //   ui_cod2o_sens changed (typing) and it is a number in the slider range 1..30
 //                                                    -> sensitivity = value rounded to 2 decimals
-// uiScript cod2oSensCommit (field loses focus / mouse leaves it / menu closes): the typed text
+// uiScript cod2oSensCommit (field loses focus / menu closes): the typed text
 // is clamped to 1..30 (rounded to 2 decimals) and applied; text that is not a number is dropped.
 // The field then shows the applied value. uiScript cod2oSensSync (menu opens) drops any stale text.
 // Singleplayer: the DLL is inactive there, cod2o_sens_edit does not exist, the stock text stays.

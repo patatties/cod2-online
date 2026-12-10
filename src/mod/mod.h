@@ -16,6 +16,7 @@ namespace mod_commands   { void install(); }
 namespace mod_steam      { void install(); }
 namespace mod_sensitivity { void install(); }
 namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
+namespace mod_menucursor  { void install(); }
 struct IDirect3D9;
 namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 

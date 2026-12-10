@@ -27,11 +27,13 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 11 | Program Files / VirtualStore: config, profiles, screenshots, logs written into the game folder (fails or lands in VirtualStore) | Writable home redirected to `Documents\My Games\CoD2-Online` (statelessness, see below) | `src/mod/homepath.cpp` | CoD2x README "Administrator rights" (problem description); own fix |
 | 12 | PunkBuster DLLs crash / PB is dead | PB client/server DLL loaders replaced by "load failed" (`0x004BB730`, `0x004BD3E0`); join-server PB popup skipped (`0x0053593F`) | `src/mod/punkbuster.cpp` | CoD2x `src/shared/punkbuster.cpp` |
 | 13 | Message boxes block invisible/background runs and hide error text | `MessageBoxA` import slot `0x005932C8` wrapped: every engine message box is logged; with `COD2ONLINE_HEADLESS=1` it is answered automatically | `fixes.cpp` | own |
-| 14 | Ultrawide (21:9, 32:9) and any non-16:9/16:10 resolution: picture and menus stretched sideways | The stock engine already does Hor+ (CG_CalcFov keeps the vertical FOV of `cg_fov` at 4:3) and keeps the 640x480 UI 4:3 and centred (ScrPlace, exe `0x44BB70`; HUD items anchor to the edges through their `HORIZONTAL_ALIGN_*`), but R_SetVidInfo (gfx `0x11610`, called at `0x129CA`) rounds `vidConfig.aspectRatio` to 4:3, 16:10 or 16:9 (21:9 and 32:9 became 16:9). Call wrapped: with `r_aspectRatio auto` the aspect is now exactly width / height of the game resolution (square pixels, `pixelAspect` 1); the forced values keep their stock meaning. Everything that depends on the aspect (world FOV, viewmodel, ADS zoom, scope overlay, UI pillarbox, cursor hit test) follows. Logged as `aspect ratio: WxH -> a` | `src/mod/widescreen.cpp` | Own analysis; PCGamingWiki "Call of Duty 2" (Hor+ up to 16:9, ultrawide stretched) |
+| 14 | Ultrawide (21:9, 32:9) and any non-16:9/16:10 resolution: picture and menus stretched sideways | The stock engine already does Hor+ (CG_CalcFov keeps the vertical FOV of `cg_fov` at 4:3) and keeps the 640x480 UI 4:3 and centred (ScrPlace, exe `0x44BB70`; HUD items anchor to the edges through their `HORIZONTAL_ALIGN_*`), but R_SetVidInfo (gfx `0x11610`, called at `0x129CA`) rounds `vidConfig.aspectRatio` to 4:3, 16:10 or 16:9 (21:9 and 32:9 became 16:9). Call wrapped: with `r_aspectRatio auto` the aspect is now exactly width / height of the game resolution (square pixels, `pixelAspect` 1); the forced values keep their stock meaning. Everything that depends on the aspect (world FOV, viewmodel, ADS zoom, scope overlay, UI pillarbox) follows. Logged as `aspect ratio: WxH -> a` | `src/mod/widescreen.cpp` | Own analysis; PCGamingWiki "Call of Duty 2" (Hor+ up to 16:9, ultrawide stretched) |
 | 15 | Wide screens: mouse faster than at 4:3 without zooming (x1.19 at 16:9, x1.41 at 21:9, x1.64 at 32:9) | CG_CalcFov (exe `0x4CF2E0`) replaced by a C reimplementation (same Hor+ maths and underwater wobble); the zoom sensitivity is computed from the 4:3 FOV instead of the horizontal one, so hip fire is 1.0 on every screen and ADS scales as at 4:3 | `widescreen.cpp` | Own analysis |
 | 16 | No FOV setting (`cg_fov` and `cg_fovScale` are cheat dvars; the stock gametype scripts force `cg_fovScale` 1 on every client, `_grenadeindicators.gsc`) | New saved dvar `cod2o_fovScale` 0.5-1.25 (default 1), multiplies the view FOV (also when zoomed); does not change the mouse speed. E.g. 32:9 players who find ~131 deg horizontal too wide use 0.85 | `widescreen.cpp` | own |
 | 17 | First start opens at 640x480 60 Hz (the "optimal settings" dialog is disabled, fix 3, and the stock `r_mode` default is the first mode >= 640x480) | When no `r_mode` is saved, the desktop resolution of the primary monitor and the closest `r_displayRefresh` are selected before R_SetWndParms (gfx call `0x12D64`). The full mode list (1440p, 4K, 21:9, 32:9, every refresh rate) stays selectable in Options > Graphics (`dvarEnumList r_mode`; fix 10 keeps it under 256 modes). Logged as `first start: r_mode ...` | `widescreen.cpp` | own |
 | 18 | Window sizes that are not a display mode (e.g. a 3440x1440 window on a 2560x1440 monitor) | New saved dvar `r_customMode "WIDTHxHEIGHT"` (empty = off), used with `r_fullscreen 0` (ignored in fullscreen: fullscreen needs a real mode); `vid_restart` applies it | `widescreen.cpp` | CoD4 `r_customMode` (idea) |
+| 19 | Menu cursor feels nothing like the Windows mouse: too fast and anisotropic on big/wide screens (3440x1440: one mouse pixel moved it 5.4 screen pixels sideways, 3 down), no Windows pointer speed/acceleration | Stock IN_MouseMove (exe `0x4649C0`) warps the OS cursor to the window centre every frame and feeds the pixel delta to UI_MouseEvent (`0x538490`), whose cursor space (int x/y at UI context +0x0C/+0x10, 0..640 x 0..480) is stretched over the whole window (drawn and hit-tested with scaleVirtualToFull `0xC94C10`/`14`, Rect_ContainsPoint `0x53A460`). IN_MouseMove detoured: while the UI key catcher is set (`0x96B654` & 8, `cl_bypassMouseInput` 0) the OS cursor is no longer warped; its absolute client position (Windows speed + "Enhance pointer precision", physical pixels thanks to fix 4, so correct at 150-200 %) is mapped to x * 640 / clientWidth, y * 480 / clientHeight and the UI cursor is moved there through UI_MouseEvent (hover/focus as before): the menu cursor sits exactly under the Windows pointer, also over the pillarbox bars (edge-anchored items live there). While a menu has the mouse the OS cursor is confined to the client area (ClipCursor, every mode); IN_DeactivateMouse (`0x4648E0`, alt-tab/focus loss) and leaving the menu release it. Entering a menu or re-activating the mouse puts the OS cursor on the UI cursor (no cursor jump); leaving a menu re-centres it before the stock code reads it (no view jump). In-game aiming unchanged. Saved dvar `cod2o_menuOsCursor` (default 1; 0 = stock feel) | `src/mod/menucursor.cpp` | Own disassembly |
+| 20 | Options > Look: clicking the typed sensitivity value (0.1.2-0.1.3) never focused the field; the click moved the slider to 30 instead | The UI gives mouse focus to the LAST item under the cursor (Menu_HandleMouseMove `0x542330` walks the item list backwards) and the stock slider row `look` (`rect 0 105 OPTIONS_BIND_SIZE`, defined further down the file) covers the field. The field's itemDef now comes after the slider in `assets/patches/options_look.menu.patch`; the `mouseExit` commit was dropped (with the OS cursor a small slip off the field would rewrite the text while typing; `leaveFocus` and the menu's `onClose` still clamp/apply) | `options_look.menu.patch`, `sensitivity.cpp` | Own disassembly |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -40,15 +42,33 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   2560x1080 (21:9) and 3200x900 (32:9) windows: exact aspect, square pixels, main menu pillarboxed 4:3/16:9 band
   with round compass and logo, version text anchored at the right edge; mp_toujane at 2560x1080 with
   `cod2o_fovScale 1.1`: world not stretched, fov_x 119.56 / fov_y 71.83 (= Hor+ of 88 at 4:3), zoom sensitivity 1,
-  setting kept from and saved to the config. In-game HUD, scopes, viewmodel and the menu cursor at 150-200 %
+  setting kept from and saved to the config. In-game HUD, scopes and viewmodel at 150-200 %
   scaling were checked in the code only (no player spawn / no mouse in background tests): they all use the same
   aspect value (ScrPlace for HUD, scope overlay `0x4C8970` centre-aligned, refdef FOV for the viewmodel), and the
   process is per-monitor DPI aware (fix 4), so window, back buffer and cursor coordinates are physical pixels.
+  The menu cursor is not aspect-dependent: its space spans the whole window (fix 19, tested in "Menu cursor" below).
 * Text and crosshair are scaled with the 480-unit-high virtual screen, so they keep their size at 1440p/4K (the
   bitmap fonts get softer, not smaller).
 * `cod2o_widescreen` (console) prints vidConfig, refdef FOV and zoom sensitivity.
 * Sources: PCGamingWiki "Call of Duty 2" (widescreen/ultrawide/FOV notes), CoD2x (`drawing.h` align enums,
   `cod2_menu.h` display context; no licence, nothing copied), own disassembly.
+
+## Menu cursor and the typed sensitivity field (fixes 19, 20)
+
+* Tested 2026-12-10 in the offscreen test mode, `tests\run_background_test.ps1 -Mode menucursor`, windows 640x480,
+  1920x1080 and 3440x1440. The real cursor is never read or moved: the test-only command `cod2o_testcursor <x> <y>
+  [clientW clientH]` injects a client position into the same mapping the detour uses (corners, centre, quarters, the
+  left pillarbox bar, a position outside the window = clamped like ClipCursor, and a client area half the back buffer
+  for 200 % scaling), checked against the UI cursor variables; back-buffer screenshot `cursor.bmp` shows the cursor
+  drawn exactly at the injected pixel. Clicks and typing go through the game's own event queue (Sys_QueEvent `0x465B70`,
+  `cod2o_testkey 200 1/0` = K_MOUSE1, `cod2o_testchar`, `cod2o_testkey 13` = Enter): at all three sizes a click on the
+  sensitivity value focuses the field, "12.5" is typed and saved as `seta sensitivity "12.5"` (before fix 20 the same
+  click set the slider to 30). The test scripts run from `<home>\main\cod2o_test.cfg` (`+exec`): the engine keeps only
+  32 startup `+` commands.
+* Not covered by background tests (would need the real mouse/focus): the live IN_MouseMove path with GetCursorPos,
+  ClipCursor and SetCursorPos, alt-tab release, fullscreen. Checked in the code; the decision logic (menu vs. game,
+  cl_bypassMouseInput, re-centre on leave) is shared with the tested path except for the OS calls.
+* `cod2o_menucursor` prints on/off, the video size, where the 4:3 menu area is and the UI cursor.
 
 ## Statelessness (home folder)
 
@@ -86,6 +106,6 @@ it always did. The DLL neither reads nor logs the key.
 * The Steam exe is wrapped in Steam DRM (SteamStub): it only runs while the Steam client is
   running ("Failed to find Steam" otherwise). The automated runtime tests (client menu,
   dedicated server) therefore need Steam running; without it only the self-test runs.
-* Fixes 1-18 are verified at the byte level by the self-test; their runtime effect has not
+* Fixes 1-20 are verified at the byte level by the self-test; their runtime effect has not
   been observed yet in this environment (Steam was not running). Fixes 14-18: runtime-tested, see "High and modern
   resolutions".

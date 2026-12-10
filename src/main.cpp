@@ -50,6 +50,7 @@ static void modInit() {
     mod_steam::install();
     mod_sensitivity::install();
     mod_widescreen::install();
+    mod_menucursor::install();
     mod_testmode::install();
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }

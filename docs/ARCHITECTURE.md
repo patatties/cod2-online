@@ -56,7 +56,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), testmode (offscreen background tests, back-buffer screenshots) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -159,6 +159,14 @@ self-test (`COD2ONLINE_SELFTEST=1`) reports them without starting the game.
 | `0x0044BB70` | ScrPlace setup: 640x480 virtual screen, 4:3 centred, align modes 0-7 (`0x44BE80` CalcScreenPlacement) |
 | `0x00966D5C` | cls.vidConfig (copy of the renderer's, aspect at +0x10); cgs aspect `0x014E5714` |
 | `0x01516600` / `0x01516604` / `0x01518678` | refdef fov_x / fov_y / zoom sensitivity (mouse multiplier) |
+| `0x004649C0` / `0x004648E0` | IN_MouseMove (detoured, menucursor.cpp) / IN_DeactivateMouse (detoured: release ClipCursor); IN_ActivateMouse `0x464750`, IN_Frame `0x464B30` |
+| `0x00D7713C` / `0x00D52A68` / `0x00D52A5C`,`54` | game HWND / mouse active (byte) / window centre x, y used for the recentring |
+| `0x005932D4` / `D8` / `DC` | exe import slots GetCursorPos / SetCursorPos / GetForegroundWindow (user32 slots `0x5932CC`-`0x5932F0`) |
+| `0x0096B654` / `0x006067D0` | keyCatchers (8 = UI, 1 = console) / dvar_t* cl_bypassMouseInput |
+| `0x00538490` | UI_MouseEvent(dx @ ecx, dy) cdecl: UI cursor int x/y at UI context +0x0C/+0x10, 0..640 x 0..480, then Display_MouseMove `0x542D60` |
+| `0x00542330` / `0x0053A460` | Menu_HandleMouseMove (items checked from the LAST to the first: the last item under the cursor gets focus) / Rect_ContainsPoint (cursor * scaleVirtualToFull `0xC94C10`/`14` vs. the item rect placed by `0x44BE80`); item rect = 4 floats at itemDef +0, window flags +0xE8 |
+| `0x00465B70` | Sys_QueEvent(time @ eax, type, value, value2, ptrLen, ptr) cdecl: SE_KEY 1 (K_MOUSE1 200), SE_CHAR 2 |
+| `0x00C94C08`.. | ScrPlace values written by `0x44BB70`: +0 scaleVirtualToReal x (4:3 width / 640), +8 / +0xC scaleVirtualToFull (w/640, h/480), +0x10 scaleRealToVirtual x, +0x44 pillarbox offset x |
 
 gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 
@@ -187,4 +195,4 @@ See the header of `tests\run_background_test.ps1` for what runs where. Environme
 variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
-`COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
+`COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.

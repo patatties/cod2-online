@@ -3,7 +3,7 @@
 cod2o-menupatch 1
 file ui/options_look.menu
 stock-sha256 7381ce5ee7499680a295fe7e59f62fcf5e07bb1ad9f8c8ec599d3d370e1b8fe5
-result-sha256 97166ba091a10bac63940e9c0cba32c3d0df0eaab7f1a19f1f6f745ef0fbd6d2
+result-sha256 3180e882d1cc27c5ea2207825a35d0260c21b97a7ac7b3e483df2b10f3994223
 @@ 16 0 b496a3ba
 +		uiScript cod2oSensSync		// CoD2 Online: fill the typed sensitivity field
 @@ 21 0 67cda82d
@@ -15,10 +15,13 @@ result-sha256 97166ba091a10bac63940e9c0cba32c3d0df0eaab7f1a19f1f6f745ef0fbd6d2
 +		// CoD2 Online: hidden when the mod DLL provides the typed field below (stock in singleplayer)
 +		dvarTest "cod2o_sens_edit"
 +		hideDvar { "1" }
-@@ 232 0 01ba4719
+@@ 452 0 01ba4719
 +	// CoD2 Online: the same value text (font, colour, place), but clickable: type an exact sensitivity (1 to 30, 2 decimals).
 +	// Edits ui_cod2o_sens; the mod DLL (src/mod/sensitivity.cpp) keeps it in sync with "sensitivity"
 +	// both ways (slider <-> field) and clamps the typed value. Shown only when the DLL is active.
++	// Defined AFTER the slider: the UI gives mouse focus to the LAST item under the cursor (Menu_HandleMouseMove 0x542330
++	// walks the items backwards) and the slider row ("look", rect 0 105 OPTIONS_BIND_SIZE) covers this field, so placed
++	// before it the slider took every click (and jumped to 30).
 +	itemDef 
 +	{
 +		name cod2o_sensitivity_edit
@@ -27,7 +30,7 @@ result-sha256 97166ba091a10bac63940e9c0cba32c3d0df0eaab7f1a19f1f6f745ef0fbd6d2
 +		type ITEM_TYPE_EDITFIELD		// a DECIMALFIELD does not draw a string dvar
 +		dvar "ui_cod2o_sens"
 +		maxChars 5
-+		rect 276 105 49 12		// starts right of the slider bar (ends at x 274), so the slider keeps all its clicks
++		rect 276 105 49 12		// starts right of the slider bar (ends at x 274): the bar itself stays the slider's
 +		origin OPTIONS_ITEM_ORIGIN
 +		textstyle	OPTIONS_ITEM_TEXT_STYLE
 +		textalign	OPTIONS_ITEM_ALIGN
@@ -41,8 +44,8 @@ result-sha256 97166ba091a10bac63940e9c0cba32c3d0df0eaab7f1a19f1f6f745ef0fbd6d2
 +		dvarTest "cod2o_sens_edit"
 +		showDvar { "1" }
 +		mouseEnter { play "mouse_over"; }
-+		mouseExit { uiScript cod2oSensCommit }
 +		leaveFocus { uiScript cod2oSensCommit }
 +		action { play "mouse_click"; }
 +	}
+@@ 457 0 01ba4719
 +

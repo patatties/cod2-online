@@ -1,0 +1,253 @@
+// Fixes inside gfx_d3d_mp_x86_s.dll (patched right after the DLL is loaded, before R_Init).
+//  - windowed mode allowed (r_fullscreen was read-only), borderless when the window size
+//    equals the monitor size, windows never created off-screen
+//  - lost-device recovery only on the main thread (alt-tab crash with r_smp_backend)
+//  - display mode list trimmed to the 256 entries the renderer can hold, so the native
+//    resolution of high-refresh monitors is not cut off
+#include <windows.h>
+#include <stdio.h>
+#include <d3d9.h>
+#include <algorithm>
+#include <vector>
+
+#include "mod.h"
+#include "../core/log.h"
+#include "../core/patch.h"
+#include "../game/cod2.h"
+#include "../game/hooks.h"
+
+using namespace cod2;
+
+namespace mod_renderer {
+
+static uintptr_t g_gfx = 0;
+
+// ================================================================ window creation
+// Replaces R_CreateWindow (gfx+0x12A80, parms in esi, returns bool in al). Same window
+// class/title/styles as the original, plus: borderless window when windowed at monitor
+// resolution, and saved positions outside every monitor are moved to the primary monitor.
+static bool __cdecl createWindow(gfx::WindowParms* p) {
+    DWORD exStyle, style;
+    if (p->fullscreen) {
+        Com_Printf("Attempting %i x %i fullscreen with 32 bpp at %i hz\n", p->width, p->height, p->hz);
+        exStyle = WS_EX_TOPMOST;
+        style = WS_POPUP;
+    } else {
+        exStyle = 0;
+        style = WS_CAPTION | WS_SYSMENU;
+        POINT pt = {p->x, p->y};
+        MONITORINFO mi = {sizeof(mi)};
+        if (GetMonitorInfoA(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi) &&
+            mi.rcMonitor.right - mi.rcMonitor.left == p->width && mi.rcMonitor.bottom - mi.rcMonitor.top == p->height) {
+            style = WS_POPUP;  // borderless "fullscreen window": instant alt-tab
+            p->x = mi.rcMonitor.left;
+            p->y = mi.rcMonitor.top;
+            Com_Printf("Attempting %i x %i borderless window at (%i, %i)\n", p->width, p->height, p->x, p->y);
+        } else {
+            Com_Printf("Attempting %i x %i window at (%i, %i)\n", p->width, p->height, p->x, p->y);
+        }
+    }
+
+    RECT r = {0, 0, p->width, p->height};
+    AdjustWindowRectEx(&r, style, FALSE, exStyle);
+    int w = r.right - r.left, h = r.bottom - r.top;
+
+    if (!p->fullscreen) {
+        RECT wr = {p->x, p->y, p->x + w, p->y + h};
+        if (!MonitorFromRect(&wr, MONITOR_DEFAULTTONULL)) {  // e.g. -32000 saved from a minimized window
+            POINT origin = {0, 0};
+            MONITORINFO mi = {sizeof(mi)};
+            GetMonitorInfoA(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &mi);
+            p->x = mi.rcWork.left;
+            p->y = mi.rcWork.top;
+            log_info("window position was off-screen, moved to (%d, %d)", p->x, p->y);
+        }
+    }
+
+    HWND hwnd = CreateWindowExA(exStyle, "CoD2", "Call of Duty 2 Multiplayer", style, p->x, p->y, w, h, NULL, NULL,
+                                GetModuleHandleA(NULL), NULL);
+    p->hwnd = hwnd;
+    if (!hwnd) {
+        Com_Printf("Couldn't create a window.\n");
+        log_error("CreateWindowExA failed (%lu)", GetLastError());
+        return false;
+    }
+    Com_Printf("Game window successfully created.\n");
+    log_info("game window created: %dx%d %s", p->width, p->height,
+             p->fullscreen ? "fullscreen" : (style == WS_POPUP ? "borderless" : "windowed"));
+    return true;
+}
+
+static __declspec(naked) void thunkCreateWindow() {
+    __asm {
+        push esi
+        call createWindow
+        add esp, 4
+        ret
+    }
+}
+
+// ================================================================ lost device
+// IDirect3DDevice9::Reset fails with D3DERR_INVALIDCALL on any thread except the one that
+// owns the window. With the render thread (r_smp_backend 1) an alt-tab could therefore end
+// in "DirectX encountered an unrecoverable error". Skip recovery on the render thread; the
+// device stays flagged lost and the main thread resets it on its next frame.
+// Reference (reimplemented): CoD2x window.cpp R_RecoverLostDevice.
+static bool __cdecl recoverLostDevice() {
+    if (!isMainThread()) return false;
+    return ((bool(__cdecl*)())(g_gfx + gfx::RVA_FN_RECOVERLOST))();
+}
+
+// ================================================================ display mode list
+// R_EnumDisplayModes keeps at most 256 X8R8G8B8 modes in a static table (gfx+0x12460) and
+// silently drops the rest. Windows 10/11 report every resolution at every refresh rate
+// (plus scaled modes), so on 144/165/240 Hz monitors the list easily exceeds 256 and the
+// highest resolutions - usually the native one - disappear from the menu. IDirect3D9 is
+// wrapped so the renderer sees a trimmed list.
+typedef IDirect3D9*(WINAPI* Direct3DCreate9Fn)(UINT);
+static Direct3DCreate9Fn g_direct3DCreate9 = NULL;
+
+typedef UINT(STDMETHODCALLTYPE* GetAdapterModeCountFn)(IDirect3D9*, UINT, D3DFORMAT);
+typedef HRESULT(STDMETHODCALLTYPE* EnumAdapterModesFn)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
+static GetAdapterModeCountFn g_getAdapterModeCount = NULL;
+static EnumAdapterModesFn g_enumAdapterModes = NULL;
+static void* g_vtable[17];  // IDirect3D9 has 17 methods
+
+static std::vector<D3DDISPLAYMODE> g_modes;
+static UINT g_modesAdapter = ~0u;
+static D3DFORMAT g_modesFormat = D3DFMT_UNKNOWN;
+
+static void buildModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
+    g_modes.clear();
+    g_modesAdapter = adapter;
+    g_modesFormat = fmt;
+    UINT n = g_getAdapterModeCount(d3d, adapter, fmt);
+    std::vector<D3DDISPLAYMODE> all;
+    for (UINT i = 0; i < n; i++) {
+        D3DDISPLAYMODE m;
+        if (SUCCEEDED(g_enumAdapterModes(d3d, adapter, fmt, i, &m)) && m.Width >= 640 && m.Height >= 480)
+            all.push_back(m);
+    }
+    if (all.size() <= (size_t)gfx::MAX_DISPLAY_MODES) {
+        g_modes = all;
+        log_info("display modes (adapter %u): %u, no trimming needed", adapter, (unsigned)all.size());
+        return;
+    }
+
+    // 1) per resolution keep 60 Hz, the desktop rate and the highest rate
+    D3DDISPLAYMODE desk = {};
+    d3d->GetAdapterDisplayMode(adapter, &desk);
+    std::vector<D3DDISPLAYMODE> kept;
+    for (const D3DDISPLAYMODE& m : all) {
+        UINT maxHz = 0;
+        for (const D3DDISPLAYMODE& o : all)
+            if (o.Width == m.Width && o.Height == m.Height && o.RefreshRate > maxHz) maxHz = o.RefreshRate;
+        if (m.RefreshRate == 60 || m.RefreshRate == desk.RefreshRate || m.RefreshRate == maxHz) kept.push_back(m);
+    }
+    // 2) still too many: drop the smallest resolutions
+    while (kept.size() > (size_t)gfx::MAX_DISPLAY_MODES) {
+        auto smallest = std::min_element(kept.begin(), kept.end(), [](const D3DDISPLAYMODE& a, const D3DDISPLAYMODE& b) {
+            return (UINT64)a.Width * a.Height < (UINT64)b.Width * b.Height;
+        });
+        UINT w = smallest->Width, h = smallest->Height;
+        kept.erase(std::remove_if(kept.begin(), kept.end(),
+                                  [&](const D3DDISPLAYMODE& m) { return m.Width == w && m.Height == h; }),
+                   kept.end());
+    }
+    g_modes = kept;
+    log_info("display modes (adapter %u): %u reported, trimmed to %u (renderer limit %d)", adapter,
+             (unsigned)all.size(), (unsigned)kept.size(), gfx::MAX_DISPLAY_MODES);
+}
+
+static UINT STDMETHODCALLTYPE hookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
+    buildModes(d3d, adapter, fmt);
+    return (UINT)g_modes.size();
+}
+
+static HRESULT STDMETHODCALLTYPE hookEnumAdapterModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt, UINT i,
+                                                      D3DDISPLAYMODE* out) {
+    if (adapter != g_modesAdapter || fmt != g_modesFormat) buildModes(d3d, adapter, fmt);
+    if (!out || i >= g_modes.size()) return D3DERR_INVALIDCALL;
+    *out = g_modes[i];
+    return D3D_OK;
+}
+
+static IDirect3D9* WINAPI hookDirect3DCreate9(UINT sdk) {
+    IDirect3D9* d3d = g_direct3DCreate9(sdk);
+    if (d3d) {
+        void** vt = *(void***)d3d;
+        if (vt != g_vtable) {  // refresh every time: d3d9.dll may be reloaded by vid_restart
+            memcpy(g_vtable, vt, sizeof(g_vtable));
+            g_getAdapterModeCount = (GetAdapterModeCountFn)vt[6];
+            g_enumAdapterModes = (EnumAdapterModesFn)vt[7];
+            g_vtable[6] = (void*)hookGetAdapterModeCount;
+            g_vtable[7] = (void*)hookEnumAdapterModes;
+        }
+        *(void***)d3d = g_vtable;  // only this object uses the wrapped table
+    }
+    return d3d;
+}
+
+// ================================================================ install
+// RVA of the IAT slot of dll!func in a mapped image (0 if not imported).
+static uintptr_t importSlotRva(HMODULE module, const char* dll, const char* func) {
+    BYTE* base = (BYTE*)module;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) return 0;
+    for (IMAGE_IMPORT_DESCRIPTOR* d = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); d->Name; d++) {
+        if (_stricmp((const char*)(base + d->Name), dll) != 0) continue;
+        IMAGE_THUNK_DATA* names = (IMAGE_THUNK_DATA*)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+        for (DWORD i = 0; names[i].u1.AddressOfData; i++) {
+            if (IMAGE_SNAP_BY_ORDINAL(names[i].u1.Ordinal)) continue;
+            IMAGE_IMPORT_BY_NAME* ibn = (IMAGE_IMPORT_BY_NAME*)(base + names[i].u1.AddressOfData);
+            if (strcmp((const char*)ibn->Name, func) == 0) return d->FirstThunk + i * sizeof(IMAGE_THUNK_DATA);
+        }
+    }
+    return 0;
+}
+
+static void onGfxLoaded(HMODULE module) {
+    g_gfx = (uintptr_t)module;
+
+    // r_fullscreen: ROM|RENDERER -> ARCHIVE|LATCH|CHANGEABLE_RESET|RENDERER (windowed mode)
+    patch::u32("r_fullscreen flags", g_gfx + gfx::RVA_R_FULLSCREEN_FLAGS, 0x2040,
+               DVAR_ARCHIVE | DVAR_LATCH | DVAR_CHANGEABLE_RESET | DVAR_RENDERER);
+
+    patch::call("R_CreateWindow", g_gfx + gfx::RVA_CALL_CREATEWINDOW, (void*)thunkCreateWindow,
+                g_gfx + gfx::RVA_FN_CREATEWINDOW);
+    patch::call("R_RecoverLostDevice", g_gfx + gfx::RVA_CALL_RECOVERLOST, (void*)recoverLostDevice,
+                g_gfx + gfx::RVA_FN_RECOVERLOST);
+
+    uintptr_t slot = g_gfx + gfx::RVA_IAT_DIRECT3DCREATE9;
+    if (patch::dryRun()) {  // self-test on an unbound image: check the import table instead
+        if (importSlotRva(module, "d3d9.dll", "Direct3DCreate9") == gfx::RVA_IAT_DIRECT3DCREATE9)
+            log_info("self-test: Direct3DCreate9 import slot ok");
+        else
+            log_error("self-test: Direct3DCreate9 import slot mismatch");
+        return;
+    }
+    FARPROC real = GetProcAddress(GetModuleHandleA("d3d9.dll"), "Direct3DCreate9");
+    if (real && *(uintptr_t*)slot == (uintptr_t)real) {
+        g_direct3DCreate9 = (Direct3DCreate9Fn)real;
+        patch::u32("Direct3DCreate9 import", slot, (uint32_t)(uintptr_t)real, (uint32_t)(uintptr_t)hookDirect3DCreate9);
+    } else if (*(uintptr_t*)slot != (uintptr_t)hookDirect3DCreate9) {
+        log_error("Direct3DCreate9 import slot not found, display mode list not trimmed");
+    }
+}
+
+void install() { hooks::onGfxLoaded(onGfxLoaded); }
+
+void selfTest(const char* gameDir) {
+    char path[MAX_PATH];
+    _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\gfx_d3d_mp_x86_s.dll", gameDir);
+    HMODULE image = LoadLibraryExA(path, NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!image) {
+        log_error("self-test: cannot map %s", path);
+        return;
+    }
+    onGfxLoaded((HMODULE)((uintptr_t)image & ~(uintptr_t)3));
+    FreeLibrary(image);
+}
+
+}  // namespace mod_renderer

@@ -31,9 +31,12 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 
 - Toolchain: MSVC 2022 BuildTools, x86 (het spel is 32-bit). `vcvars32.bat` staat in
   `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\`.
-- Uitvoer in `build\` (genegeerd door git).
+- Uitvoer in `build\` (genegeerd door git). Bouwen: `build.bat` -> `build\mss32.dll` (versie uit `VERSION`).
+- Architectuur, hookpunten en exe-adressen: `docs/ARCHITECTURE.md`; fixes: `docs/FIXES.md`.
 
 ## Testen
 
 - Automatische tests draaien het spel windowed, zonder geluid, zonder muis/toetsenbord-grab en bij voorkeur
   verborgen/offscreen, of als dedicated server. Nooit fullscreen spelen tijdens achtergrondtests.
+- `tests\run_background_test.ps1`: self-test (zonder Steam) + client/dedicated op een onzichtbare desktop.
+  De Steam-exe heeft Steam DRM: client/dedicated tests draaien alleen als de Steam-client al draait.

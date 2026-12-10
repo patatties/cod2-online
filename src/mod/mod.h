@@ -1,0 +1,19 @@
+#pragma once
+// Mod modules. Each module exposes install(), called once from the entry point hook
+// (before WinMain), which applies its patches and subscribes to hooks::* events.
+
+#ifndef COD2O_VERSION
+#define COD2O_VERSION "0.0.0-dev"
+#endif
+#define COD2O_NAME "CoD2 Online"
+
+namespace mod_fixes      { void installEarly(); void install(); }
+namespace mod_homepath   { void install(); }
+namespace mod_punkbuster { void install(); }
+namespace mod_version    { void install(); }
+namespace mod_renderer   { void install(); void selfTest(const char* gameDir); }
+namespace mod_commands   { void install(); }
+
+// True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are
+// logged and answered automatically instead of blocking an invisible desktop.
+bool mod_isHeadless();

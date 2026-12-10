@@ -1,0 +1,123 @@
+#pragma once
+// CoD2MP_s.exe 1.3 (Steam build 76657, unpacked image identical to retail 1.3 "pc_1.3_1_1").
+// All addresses are absolute (image base 0x400000, no relocation). Addresses of
+// gfx_d3d_mp_x86_s.dll are RVAs (the DLL can be relocated). See docs/ARCHITECTURE.md.
+//
+// Calling conventions were checked against the disassembly; several engine functions
+// take arguments in registers (noted per function) and are wrapped in inline asm.
+#include <stdint.h>
+
+namespace cod2 {
+
+// ---------------------------------------------------------------- identification
+constexpr uintptr_t ADDR_VERSION_STRING = 0x0059B6C0;  // "pc_1.3_1_1"
+constexpr const char* EXPECTED_VERSION  = "pc_1.3_1_1";
+constexpr uintptr_t CALL_WINMAIN        = 0x0057DCD3;  // in CRT startup -> WinMain(hInst, hPrev, cmdline, show) stdcall
+constexpr uintptr_t FN_WINMAIN          = 0x00466460;
+
+// ---------------------------------------------------------------- engine hook sites (call rel32)
+constexpr uintptr_t CALL_COM_INIT   = 0x00434A66;  // in Com_Init_Try   -> Com_Init(char* cmdline) cdecl
+constexpr uintptr_t FN_COM_INIT     = 0x00434460;
+constexpr uintptr_t CALL_SV_INIT    = 0x00434860;  // in Com_Init       -> SV_Init()
+constexpr uintptr_t FN_SV_INIT      = 0x004596D0;
+constexpr uintptr_t CALL_CL_INIT    = 0x004348B4;  // in Com_Init       -> CL_Init() (client only)
+constexpr uintptr_t FN_CL_INIT      = 0x00410A10;
+constexpr uintptr_t CALL_COM_FRAME  = 0x00435282;  // in main loop      -> Com_Frame body
+constexpr uintptr_t FN_COM_FRAME    = 0x00434F70;
+constexpr uintptr_t CALL_LOAD_GFX   = 0x004102B5;  // in CL_InitRef     -> load gfx_d3d_mp_x86_s.dll
+constexpr uintptr_t FN_LOAD_GFX     = 0x00464E80;
+constexpr uintptr_t CALL_UI_RUNMENUSCRIPT = 0x0053BDF2;  // "uiScript" handler -> UI_RunMenuScript(char** args @ ecx)
+constexpr uintptr_t FN_UI_RUNMENUSCRIPT   = 0x00534D60;
+
+// ---------------------------------------------------------------- globals
+constexpr uintptr_t VAR_MAIN_THREAD_ID   = 0x00D528D8;  // DWORD, 0 until Sys init
+constexpr uintptr_t VAR_DEDICATED        = 0x00C22F00;  // dvar_t*
+constexpr uintptr_t VAR_FS_HOMEPATH      = 0x00B1E7E0;  // dvar_t*
+constexpr uintptr_t VAR_FS_BASEPATH      = 0x00B1B6D0;  // dvar_t*
+constexpr uintptr_t VAR_GFX_MODULE       = 0x00D53E80;  // HMODULE of gfx_d3d_mp_x86_s.dll
+constexpr uintptr_t VAR_UI_DISPLAYCONTEXT = 0x005DCB10; // char* UI display context
+constexpr uintptr_t VAR_CMD_ARGC         = 0x00B1A480;  // int
+constexpr uintptr_t VAR_CMD_ARGV         = 0x00B17A80;  // char*[]
+constexpr uintptr_t IAT_MESSAGEBOXA      = 0x005932C8;  // exe import slot of user32!MessageBoxA
+
+// ---------------------------------------------------------------- dvars
+enum DvarFlags : uint16_t {
+    DVAR_ARCHIVE         = 0x0001,  // saved to config_mp.cfg
+    DVAR_USERINFO        = 0x0002,
+    DVAR_SERVERINFO      = 0x0004,
+    DVAR_SYSTEMINFO      = 0x0008,
+    DVAR_INIT            = 0x0010,  // only settable from the command line
+    DVAR_LATCH           = 0x0020,
+    DVAR_ROM             = 0x0040,
+    DVAR_CHEAT           = 0x0080,
+    DVAR_CHANGEABLE_RESET = 0x1000,
+    DVAR_RENDERER        = 0x2000,
+};
+
+union DvarValue {
+    bool boolean;
+    int integer;
+    float value;
+    const char* string;
+    uint8_t color[4];
+};
+
+struct dvar_t {
+    const char* name;
+    uint16_t flags;
+    uint8_t type;
+    bool modified;
+    DvarValue current;
+    DvarValue latched;
+    DvarValue reset;
+    int32_t limitA;
+    int32_t limitB;
+    dvar_t* next;
+    dvar_t* hashNext;
+};
+static_assert(sizeof(dvar_t) == 0x24, "dvar_t layout");
+
+// ---------------------------------------------------------------- engine functions
+int  Com_Printf(const char* fmt, ...);              // 0x00431EE0 cdecl
+void Cbuf_AddText(const char* text);                // 0x00420AD0 text @ eax
+void Cmd_AddCommand(const char* name, void (*fn)()); // 0x004212F0 cdecl
+int  Cmd_Argc();
+const char* Cmd_Argv(int i);
+
+dvar_t* Dvar_FindVar(const char* name);                                       // 0x004373A0
+dvar_t* Dvar_RegisterBool(const char* name, bool value, uint16_t flags);       // 0x00438040
+dvar_t* Dvar_RegisterInt(const char* name, int value, int min, int max, uint16_t flags); // 0x004380A0
+dvar_t* Dvar_RegisterFloat(const char* name, float value, float min, float max, uint16_t flags); // 0x00438100
+dvar_t* Dvar_RegisterString(const char* name, const char* value, uint16_t flags); // 0x00438340
+void    Dvar_SetString(dvar_t* dvar, const char* value);                       // 0x00438CA0
+void    Dvar_SetInt(dvar_t* dvar, int value);                                  // 0x00438BF0
+void    Dvar_SetBool(dvar_t* dvar, bool value);                                // 0x00438B90
+
+bool isMainThread();
+bool isDedicated();  // false until the dedicated dvar exists
+
+// ---------------------------------------------------------------- gfx_d3d_mp_x86_s.dll (RVAs)
+namespace gfx {
+constexpr uintptr_t RVA_IAT_DIRECT3DCREATE9 = 0x0010C1F0;  // import slot d3d9!Direct3DCreate9
+constexpr uintptr_t RVA_CALL_CREATEWINDOW   = 0x00012D69;  // in R_Init  -> R_CreateWindow(GfxWindowParms* @ esi)
+constexpr uintptr_t RVA_FN_CREATEWINDOW     = 0x00012A80;
+constexpr uintptr_t RVA_CALL_RECOVERLOST    = 0x00034140;  // in RB_ExecuteRenderCommands -> R_RecoverLostDevice()
+constexpr uintptr_t RVA_FN_RECOVERLOST      = 0x00013960;
+constexpr uintptr_t RVA_R_FULLSCREEN_FLAGS  = 0x0000BA44;  // imm32 of "push 2040h" before registering r_fullscreen
+constexpr uintptr_t RVA_MAX_MODES_CHECK     = 0x00012460;  // "cmp eax,100h": mode table holds 256 entries
+constexpr int       MAX_DISPLAY_MODES       = 256;
+
+// Window parameters passed in esi to R_CreateWindow.
+struct WindowParms {
+    void* hwnd;        // +0x00 out
+    int hz;            // +0x04
+    uint8_t fullscreen;// +0x08 (byte)
+    uint8_t pad[3];
+    int x;             // +0x0C
+    int y;             // +0x10
+    int width;         // +0x14
+    int height;        // +0x18
+};
+}  // namespace gfx
+
+}  // namespace cod2

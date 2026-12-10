@@ -94,12 +94,12 @@ cursor after the name and must consume its own arguments), otherwise the origina
 hooks::addMenuScript("steamRefreshLobbies", [](char** args) { /* ... */ return true; });
 ```
 
-For the "Steam" tab of the server browser: ship a small mod iwd (no Activision files) with an
-edited copy of `ui_mp/joinserver.menu` - the stock file only exists in the game iwds, so the
-edited copy must be authored by hand or generated on the user's machine - that adds a tab
-button calling `uiScript steamRefreshLobbies` and feeds a list through a feeder/ownerdraw or
-through dvars (`setdvar ui_steam_lobby1 ...`). `game/menu.*` shows how loaded menus/items are
-found (`background_version_display` in `mod/version.cpp`) if items must be changed at runtime.
+For the "Steam" tab of the server browser: the edited `ui_mp/joinserver.menu` is generated on the
+user's machine from the stock file in their own iwds plus our patch (`assets/patches/joinserver.menu.patch`,
+applied by the launcher into `main\zz_cod2online.iwd`; docs\STEAM.md "Menu", docs\LAUNCHER.md "Menus").
+The tab buttons call `uiScript steam*` handlers and the list is served through UI feeder 64.
+`game/menu.*` shows how loaded menus/items are found (`background_version_display` in
+`mod/version.cpp`) if items must be changed at runtime.
 
 ### Patching
 

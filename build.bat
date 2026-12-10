@@ -3,8 +3,9 @@ rem Builds everything (MSVC 2022 BuildTools, the game is 32-bit):
 rem   build\steam\cod2steam.lib + steamtest.exe   (src\steam\build.bat)
 rem   build\mss32.dll                              (patch DLL, links cod2steam.lib)
 rem   build\mod\                                   (mod stage: what the launcher/packer ships)
-rem       mss32.dll, steam_api.dll, main\zz_cod2online.iwd
-rem   build\launcher\launcher.exe, pack.exe         (launcher\build.bat)
+rem       mss32.dll, steam_api.dll, patches\*.patch (our menu edits, from assets\patches)
+rem       main\zz_cod2online.iwd (dev only: generated from the Steam install, never shipped)
+rem   build\launcher\launcher.exe, pack.exe, menutool.exe (launcher\build.bat)
 rem mss32_orig.dll (the game's own Miles DLL) is NOT ours and never staged here: the packer
 rem (tools\pack\make-full.bat, --rename) and the launcher's Steam-install mode rename the
 rem game's mss32.dll to mss32_orig.dll.
@@ -42,15 +43,23 @@ for %%s in (%SOURCES%) do set "OBJS=!OBJS! %OUT%\%%~ns.obj"
 link /nologo /DLL /MACHINE:X86 /SAFESEH:NO /DEBUG /OPT:REF /OPT:ICF /DEF:src\proxy\mss32.def /OUT:build\mss32.dll /PDB:build\mss32.pdb /IMPLIB:%OUT%\mss32.lib %OBJS% build\steam\cod2steam.lib user32.lib kernel32.lib shell32.lib ole32.lib winmm.lib ws2_32.lib || exit /b 1
 echo Built build\mss32.dll (CoD2 Online v%VERSION%)
 
+rem ---- launcher + packer + menutool (menutool is needed for the mod stage below)
+call launcher\build.bat || ( echo launcher build failed & exit /b 1 )
+
 rem ---- mod stage: build\mod
 if not exist build\mod\main mkdir build\mod\main
+if not exist build\mod\patches mkdir build\mod\patches
 copy /y build\mss32.dll build\mod\mss32.dll >nul || exit /b 1
 set "STEAMAPI=third_party\steamworks\redistributable_bin\steam_api.dll"
 if not exist "%STEAMAPI%" ( echo %STEAMAPI% missing - see third_party\steamworks\README.txt & exit /b 1 )
 copy /y "%STEAMAPI%" build\mod\steam_api.dll >nul || exit /b 1
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\make_iwd.ps1 -Source assets\zz_cod2online -Out build\mod\main\zz_cod2online.iwd || exit /b 1
-echo Staged build\mod (mss32.dll, steam_api.dll, main\zz_cod2online.iwd)
-
-rem ---- launcher + packer
-call launcher\build.bat || ( echo launcher build failed & exit /b 1 )
+del /q build\mod\patches\*.patch 2>nul
+copy /y assets\patches\*.patch build\mod\patches\ >nul || exit /b 1
+rem Local dev only: main\zz_cod2online.iwd generated from the Steam install's stock iwds with the same code the
+rem launcher runs on the user's machine (launcher\menupatch.h). It is Activision-derived: pack.exe never packs it,
+rem make-modpkg never ships it. Without a game install the build goes on (no Steam tab in the dev test folder).
+set "GAMEMAIN=C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2\main"
+if defined COD2_GAMEDIR set "GAMEMAIN=%COD2_GAMEDIR%\main"
+build\launcher\menutool.exe gen --iwd-dir "%GAMEMAIN%" --patches build\mod\patches --out build\mod\main\zz_cod2online.iwd || echo WARNING: build\mod\main\zz_cod2online.iwd not generated (no stock CoD2 1.3 iwds in "%GAMEMAIN%")
+echo Staged build\mod (mss32.dll, steam_api.dll, patches\*.patch; dev: main\zz_cod2online.iwd)
 echo build.bat: all done

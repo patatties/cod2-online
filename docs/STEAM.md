@@ -107,9 +107,21 @@ Commands: `steam_status`, `steam_refresh`, `steam_list`, `steam_join <row>`, `st
 
 ## Menu: "Steam" tab in the original server browser
 
-`assets/zz_cod2online/ui_mp/joinserver.menu` = the stock 1.3 menu (iw_15.iwd) with our edits; built into
-`build\mod\main\zz_cod2online.iwd` by `tools\make_iwd.ps1` (`zz_` sorts last, so it overrides the stock
-file). Only that edited menu text is in git, no stock iwd.
+Our edits to the stock 1.3 `ui_mp/joinserver.menu` (iw_15.iwd) live in git only as a patch:
+`assets/patches/joinserver.menu.patch` (our added lines + line numbers/hashes of the stock lines, no stock text; format in
+`launcher\menupatch.h`). The repo and releases never contain the stock or the edited menu (Activision content).
+The launcher builds `main\zz_cod2online.iwd` (store-only zip, `zz_` sorts last so it overrides the stock file) on the user's
+machine at every start, from the user's own iwds (docs\LAUNCHER.md, "Menus"); `build.bat` does the same into `build\mod` for
+local tests (`build\launcher\menutool.exe gen`). If the stock file differs (hash) or anything fails, the iwd is left out:
+no Steam tab, the game starts normally.
+
+Editing the menu (keep the stock/edited files outside the repo):
+```
+build\launcher\menutool.exe extract --iwd-dir "<CoD2>\main" --file ui_mp/joinserver.menu --out %TEMP%\stock.menu
+build\launcher\menutool.exe apply --stock %TEMP%\stock.menu --patch assets\patches\joinserver.menu.patch --out %TEMP%\edited.menu
+  (edit %TEMP%\edited.menu)
+build\launcher\menutool.exe make --stock %TEMP%\stock.menu --edited %TEMP%\edited.menu --file ui_mp/joinserver.menu --out assets\patches\joinserver.menu.patch
+```
 
 - Two tab buttons top left: **Servers** (stock view) and **Steam**. The menu always opens on Servers;
   the Steam tab hides the stock items (groups `grpStock`, `grpTabs`, `grpColumn`, `grpIcons`) and shows `grpSteam`.

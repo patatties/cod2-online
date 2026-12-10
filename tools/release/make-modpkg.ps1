@@ -2,7 +2,8 @@
 .SYNOPSIS
   Builds the public "mod package" + manifest for a GitHub release, from build\mod\ (run build.bat first).
   Output (build\release\): cod2online-mod-<version>.pkg, manifest.json  -> the two release assets.
-  Only our own files go in: mss32.dll (proxy) and main\zz_*.iwd. Never steam_api.dll, never Activision files.
+  Only our own files go in: mss32.dll (proxy) and patches\*.patch (menu patches; the launcher applies them to the
+  user's own stock menus). Never steam_api.dll, never an iwd or any other Activision(-derived) file.
 .PARAMETER Version
   Defaults to the VERSION file.
 .PARAMETER Out
@@ -25,9 +26,9 @@ if (-not $Out) { $Out = Join-Path $repo "build\release" }
 $mod = if ($ModDir) { (Resolve-Path $ModDir).Path } else { Join-Path $repo "build\mod" }
 
 # whitelist: exactly what launcher\update.h accepts
-$rel = @("mss32.dll") + @(Get-ChildItem (Join-Path $mod "main") -Filter "zz_*.iwd" -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { "main/$($_.Name)" })
+$rel = @("mss32.dll") + @(Get-ChildItem (Join-Path $mod "patches") -Filter "*.patch" -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { "patches/$($_.Name)" })
 foreach ($r in $rel) { if (-not (Test-Path (Join-Path $mod ($r -replace '/', '\')))) { throw "$r missing in build\mod - run build.bat first" } }
-if ($rel.Count -lt 2) { throw "no main\zz_*.iwd in build\mod" }
+if ($rel.Count -lt 2) { throw "no patches\*.patch in build\mod" }
 
 # sanity: the DLL must be the build of this version (its version string is embedded)
 $dllBytes = [IO.File]::ReadAllBytes((Join-Path $mod "mss32.dll"))

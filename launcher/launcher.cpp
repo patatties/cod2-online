@@ -5,6 +5,7 @@
 // game from there, wait, exit. Writes only under %LOCALAPPDATA%\CoD2-Online\ (cache\, mod\ for updates).
 #include "pak_format.h"
 #include "version.h"
+#include "menupatch.h"
 #include <compressapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -323,6 +324,7 @@ static bool SameFile(const ws& a, const ws& b) {
 //    there (it writes to fs_homepath). Returns true if that fallback is needed.
 static bool SeedEngineFiles(const ws& steam, const ws& root, const Payload& p) {
     std::vector<ws> own; for (auto& f : p.ix.files) own.push_back(Lower(W(f.path)));
+    own.push_back(Lower(ws(L"main\\") + menupatch::kOutName));   // generated at start from the stock iwds (GenerateMenus)
     auto isOwn = [&](const ws& rel) { return std::find(own.begin(), own.end(), Lower(rel)) != own.end(); };
     static const wchar_t* skip[] = {L"servercache.dat", L"hunkusage.dat", L"instscript.vdf", L"steam_appid.txt", L"games_mp.log", L"console_mp.log"};
     for (const wchar_t* sub : {L"", L"\\miles"}) {
@@ -396,6 +398,18 @@ static std::vector<wchar_t> ChildEnvironment() {
 // Updating the launcher exe itself is out of scope (docs\LAUNCHER.md, "Auto-update").
 #include "update.h"
 
+// ------------------------------------------------------------------ menus (Steam tab)
+// Our menu edits ship as patches (run dir patches\*.patch, from the payload or a mod update), never as Activision-derived
+// files. They are applied to the stock menus in the user's own iwds -> main\zz_cod2online.iwd (menupatch.h).
+// A failure only costs the Steam tab: logged, the game starts anyway.
+static void GenerateMenus(const Payload& p, const ws& root, const ws& iwdDir) {
+    ws rel = ws(L"main\\") + menupatch::kOutName;
+    for (auto& f : p.ix.files) if (Lower(W(f.path)) == Lower(rel)) { Log("menus: prebuilt %s in the payload, not generated", A(rel).c_str()); return; }
+    MkDirs(root + L"\\main");
+    DWORD t0 = GetTickCount();
+    if (menupatch::Generate({iwdDir}, root + L"\\patches", root + L"\\" + rel, Log)) Log("menus: ready in %lu ms", GetTickCount() - t0);
+}
+
 // ------------------------------------------------------------------ main
 static void Die(bool ui, const std::string& msg) {
     Log("ERROR: %s", msg.c_str());
@@ -461,13 +475,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             Log("payload %s ready (%llu bytes) in %.1fs", p.id.c_str(), (unsigned long long)tot, (GetTickCount() - t0) / 1000.0);
         } else Log("payload %s already extracted", p.id.c_str());
         if (haveMod) ApplyOverlay(activeMod, root);
-        gameDir = root;
+        gameDir = root; ws iwdDir = root + L"\\main";   // stock iwds: extracted/linked here, or read from the Steam install (fs_cdpath)
         if (p.ix.flags & kFlagNeedsSteamBase) {
             ws steam = FindSteamGame(gameDirOverride);
             if (steam.empty()) { Die(wantUi, "Call of Duty 2 was not found. Install it from Steam (AppID 2630), or pass --game-dir <folder>."); ReleaseMutex(mtx); return 1; }
             steamMode = true;
-            if (SeedEngineFiles(steam, root, p)) extra = L"+set fs_cdpath " + Quote(steam);
+            if (SeedEngineFiles(steam, root, p)) { extra = L"+set fs_cdpath " + Quote(steam); iwdDir = steam + L"\\main"; }
         }
+        GenerateMenus(p, root, iwdDir);
         ReleaseMutex(mtx); CloseHandle(mtx);
         // remove caches of other payload versions (best effort; skips anything still in use)
         WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((cacheRoot + L"\\*").c_str(), &fd);

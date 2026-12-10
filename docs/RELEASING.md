@@ -6,10 +6,11 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 | Asset | Content |
 |---|---|
 | `manifest.json` | format, version, package name/size/SHA-256, file list (path, size, SHA-256) |
-| `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `main\zz_cod2online.iwd` |
+| `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `patches\joinserver.menu.patch` (menu patch, applied on the user's machine) |
 
 Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (3.4 GB, game inside).
-The launcher accepts only `mss32.dll` and `main\zz_*.iwd` from a manifest, whatever it says.
+Never an iwd or a (stock or edited) menu: those are Activision-derived; the launcher builds `zz_cod2online.iwd` itself.
+The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest, whatever it says.
 
 ## Procedure
 1. Bump `VERSION` (e.g. `0.2.0`); it must be greater than the last release. Commit it.
@@ -26,7 +27,8 @@ The launcher accepts only `mss32.dll` and `main\zz_*.iwd` from a manifest, whate
 6. Optionally build the private exe (`tools\pack\make-full.bat`) for the owner's friends. A new exe is only needed to change the game
    payload or the launcher; mod changes reach existing exes through the release above.
 
-Before pushing run the audit: `git log --all --stat` and `git ls-files` show no `*.iwd`, `*.exe`, `*.dll`, `steam_api.dll`, no Activision files.
+Before pushing run the audit: `git log --all --stat` and `git ls-files` show no `*.iwd`, `*.menu`, `*.exe`, `*.dll`, `steam_api.dll`, no Activision files
+(`git rev-list --all --objects | findstr /i "\.menu \.iwd"` must print nothing).
 
 ## Behaviour and rollback
 - A launcher uses a release only if its version is newer than the mod it already has; the check happens on every start (3 s timeouts, offline = skip).

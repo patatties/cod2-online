@@ -1,0 +1,453 @@
+# CoD2 Online patch for the stock CoD2 1.3 ui_mp/joinserver.menu (applied on the user's machine by the launcher,
+# launcher\menupatch.h). Holds only our lines; stock lines are referenced by number + hash, never copied.
+cod2o-menupatch 1
+file ui_mp/joinserver.menu
+stock-sha256 3a4fe661b1ea78c1601593ff27f9289f6168fcee4fcf2979793e6a2820a2c566
+result-sha256 9705f760a91826061a64fab6c2b656a121c9226e3c62aaaf4f138d182263015d
+@@ 1 0 01ba4719
++// CoD2 Online: edited copy of the stock CoD2 1.3 ui_mp/joinserver.menu (iw_15.iwd).
++// Our changes (marked CoD2 Online below): Servers/Steam tabs, the Steam lobby list (feeder 64,
++// served by the patch DLL, see src/mod/steam.cpp), Steam buttons, a password popup; two dead
++// invisible stock items (serverinfo/findplayer at y 270) removed; icon items grouped (grpIcons).
+@@ 27 1 21738c79
++			hide grpmessage ;
++			// CoD2 Online: always open on the stock server list
++			show grpStock ; show grpTabs ; show grpColumn ; show grpIcons ;
++			hide grpSteam ;
++			setitemcolor tab_servers backcolor .1 .2 .37 1 ;
++			setitemcolor tab_steam backcolor OPTIONS_HEADING_JOIN_COLOR ;
+@@ 86 0 d55f83a3
++			group grpStock
+@@ 128 0 daae57b4
++			group grpStock
+@@ 151 0 4448c1b1
++			group grpStock
+@@ 167 0 92997480
++      	group		grpStock
+@@ 190 0 89c46f55
++      	group		grpStock
+@@ 212 0 d9c83458
++	group		grpStock
+@@ 241 0 3695f06f
++	group		grpStock
+@@ 455 0 b413b4a3
++			group grpStock
+@@ 531 0 bbcb24f7
++			group grpIcons
+@@ 572 0 3c402e2f
++			group grpIcons
+@@ 734 0 a5b29898
++			group grpIcons
+@@ 774 0 bf6afe95
++			group grpIcons
+@@ 814 0 47ecc215
++			group grpIcons
+@@ 854 0 1fa65738
++			group grpIcons
+@@ 903 0 01ba4719
++//	CoD2 Online: SOURCE TABS (Servers = the stock list, Steam = Steam lobbies)	//
++
++		itemDef
++		{
++			name tab_servers
++			text "Servers"
++			type ITEM_TYPE_BUTTON
++			textscale GLOBAL_TEXTSCALE1
++			textfont	UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 48 8 70 15
++			textalign 1
++			textalignx 35
++			textaligny 11
++			forecolor 1 1 1 1
++			backcolor .1 .2 .37 1
++			visible 1
++			action
++			{
++				play "mouse_click" ;
++				hide grpSteam ;
++				show grpStock ; show grpTabs ; show grpColumn ; show grpIcons ;
++				setitemcolor tab_servers backcolor .1 .2 .37 1 ;
++				setitemcolor tab_steam backcolor OPTIONS_HEADING_JOIN_COLOR
++			}
++			mouseEnter { play "mouse_over" }
++		}
++
++		itemDef
++		{
++			name tab_steam
++			text "Steam"
++			type ITEM_TYPE_BUTTON
++			textscale GLOBAL_TEXTSCALE1
++			textfont	UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 120 8 70 15
++			textalign 1
++			textalignx 35
++			textaligny 11
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 1
++			action
++			{
++				play "mouse_click" ;
++				hide grpStock ; hide grpTabs ; hide grpColumn ; hide grpIcons ;
++				show grpSteam ;
++				setitemcolor tab_steam backcolor .1 .2 .37 1 ;
++				setitemcolor tab_servers backcolor OPTIONS_HEADING_JOIN_COLOR ;
++				uiScript steamOpen
++			}
++			mouseEnter { play "mouse_over" }
++		}
++
++//	CoD2 Online: STEAM SOURCE (group grpSteam, hidden until the Steam tab is picked)	//
++
++		itemDef
++		{
++			name steam_source
++			group grpSteam
++			type ITEM_TYPE_TEXT
++			text "Source: Steam lobbies"
++			textfont	UI_FONT_NORMAL
++			rect 220 5 170 15
++			textalign ITEM_ALIGN_LEFT
++			textalignx 0
++			textaligny 12
++			textstyle 3
++			textscale GLOBAL_TEXTSCALE1
++			forecolor 1 1 1 1
++			visible 0
++			decoration
++		}
++
++		itemDef
++		{
++			name steam_friendsonly
++			group grpSteam
++			type ITEM_TYPE_MULTI
++			text "Host lobby:"
++			dvar "steam_friendsonly"
++			dvarFloatList { "Friends only" 1 "Public" 0 }
++			rect 220 35 170 15
++			textalign ITEM_ALIGN_LEFT
++			textalignx 0
++			textaligny 12
++			textstyle 3
++			textfont	UI_FONT_NORMAL
++			textscale GLOBAL_TEXTSCALE1
++			style WINDOW_STYLE_FILLED
++			backcolor OPTIONS_CONTROL_BACKCOLOR
++			forecolor 1 1 1 1
++			visible 0
++			mouseenter { play "mouse_over" }
++			action { play "mouse_click" }
++		}
++
++		itemDef
++		{
++			name steam_status
++			group grpSteam
++			type ITEM_TYPE_TEXT
++			dvar "cod2o_steam_status"
++			textfont	UI_FONT_NORMAL
++			textscale GLOBAL_TEXTSCALE1
++			rect 220 50 265 18
++			textalign ITEM_ALIGN_LEFT
++			textalignx 0
++			textaligny 13
++			forecolor 1 1 1 1
++			visible 0
++			decoration
++		}
++
+@@ 904 3 53c1b10b
++	name		steam_refresh
++	group		grpSteam
++	text		"@MENU_REFRESH_LIST"
++	type		ITEM_TYPE_BUTTON
++	textscale	GLOBAL_TEXTSCALE1
++	textstyle	UI_BUTTON_TEXT_STYLE
++	style		UI_BUTTON_STYLE
++	border		UI_BUTTON_BORDER
++	bordercolor	UI_BUTTON_BORDER_COLOR
++	rect		450 5 130 15
++	textalign	ITEM_ALIGN_RIGHT
++	textalignx	125
++	textaligny	11
+@@ 908 16 c360e925
++	backcolor	UI_BUTTON_BACK_COLOR
++	forecolor	UI_BUTTON_TEXT_COLOR
++	visible		0
++	mouseEnter { setitemcolor steam_refresh backcolor UI_BUTTON_BACK_COLOR_HOVER ; play "mouse_over"}
++	mouseExit { setitemcolor steam_refresh backcolor UI_BUTTON_BACK_COLOR }
++	action { play "mouse_click" ; uiScript steamRefresh }
++}
+@@ 926 3 b4053e84
++	name		steam_host
++	group		grpSteam
++	text		"Host via Steam"
++	type		ITEM_TYPE_BUTTON
++	textscale	GLOBAL_TEXTSCALE1
++	textstyle	UI_BUTTON_TEXT_STYLE
++	style		UI_BUTTON_STYLE
++	border		UI_BUTTON_BORDER
++	bordercolor	UI_BUTTON_BORDER_COLOR
++	rect		450 20 130 15
++	textalign	ITEM_ALIGN_RIGHT
++	textalignx	125
++	textaligny	11
+@@ 930 16 d8d26949
++	backcolor	UI_BUTTON_BACK_COLOR
++	forecolor	UI_BUTTON_TEXT_COLOR
++	visible		0
++	mouseEnter { setitemcolor steam_host backcolor UI_BUTTON_BACK_COLOR_HOVER ; play "mouse_over"}
++	mouseExit { setitemcolor steam_host backcolor UI_BUTTON_BACK_COLOR }
++	action { play "mouse_click" ; setdvar steam_host 1 ; close joinserver ; open createserver }
++}
+@@ 947 0 01ba4719
++itemDef {
++	name		steam_invite
++	group		grpSteam
++	text		"Invite Friends"
++	type		ITEM_TYPE_BUTTON
++	textscale	GLOBAL_TEXTSCALE1
++	textstyle	UI_BUTTON_TEXT_STYLE
++	style		UI_BUTTON_STYLE
++	border		UI_BUTTON_BORDER
++	bordercolor	UI_BUTTON_BORDER_COLOR
++	rect		450 35 130 15
++	textalign	ITEM_ALIGN_RIGHT
++	textalignx	125
++	textaligny	11
++	textfont	UI_FONT_NORMAL
++	backcolor	UI_BUTTON_BACK_COLOR
++	forecolor	UI_BUTTON_TEXT_COLOR
++	visible		0
++	mouseEnter { setitemcolor steam_invite backcolor UI_BUTTON_BACK_COLOR_HOVER ; play "mouse_over"}
++	mouseExit { setitemcolor steam_invite backcolor UI_BUTTON_BACK_COLOR }
++	action { play "mouse_click" ; uiScript steamInvite }
++}
++
++		//	CoD2 Online: STEAM LIST COLUMN OUTLINES (same look as the stock list)	//
++
++		itemDef { name steamColFriend group grpSteam rect 10 80 21 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColPassword group grpSteam rect 30 80 21 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColServer group grpSteam rect 50 80 240 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColMap group grpSteam rect 289 80 120 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColPlayers group grpSteam rect 407 80 56 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColType group grpSteam rect 462 80 68 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColVersion group grpSteam rect 529 80 47 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef { name steamColPing group grpSteam rect 575 80 37 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
++
++		//	CoD2 Online: STEAM LIST (rows come from the DLL: feeder 64)	//
++
++		itemDef
++		{
++			name steamlist
++			group grpSteam
++			rect 9 80 620 332
++			type ITEM_TYPE_LISTBOX
++			style WINDOW_STYLE_FILLED
++			elementwidth 120
++			elementheight 15
++			textfont	UI_FONT_NORMAL
++			textalign 1
++			textalignx 1
++			textaligny -1
++			textscale GLOBAL_TEXTSCALE1
++			elementtype LISTBOX_TEXT
++			feeder 64
++			forecolor 1 1 1 1
++			backcolor 0 0 0 0
++			outlinecolor .19 .3 .2 .45
++			visible 0
++			//	numcols		xpos	xwidth	textlen
++			columns	8		2		20		4
++							20		18		4
++							41		238		26
++							284		119		25
++							398		64		10
++							452		70		12
++							522		50		10
++							566		20		20
++			doubleClick { play "mouse_click" ; uiScript steamJoin }
++		}
++
++		//	CoD2 Online: STEAM LIST HEADERS (not sortable: friends first, then version, ping, players)	//
++
++		itemDef { name steamHdrFriend group grpSteam text "*" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 10 65 19 15 textalign 0 textalignx 6 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrPassword group grpSteam text "pw" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 30 65 19 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrServer group grpSteam text "@MENU_SERVER NAME" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 50 65 238 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrMap group grpSteam text "@MENU_MAP_NAME" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 289 65 118 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrPlayers group grpSteam text "@MENU_NUMPLAYERS" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 408 65 53 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrType group grpSteam text "@MENU_TYPE1" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 462 65 66 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrVersion group grpSteam text "Version" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 530 65 45 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef { name steamHdrPing group grpSteam text "@MENU_PING" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 576 65 36 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++
++	itemDef {
++		name			steam_accept
++		group			grpSteam
++		text			"@MENU_JOIN_SERVER"
++		type			1
++		textfont		UI_FONT_NORMAL
++		style			UI_BUTTON_STYLE
++		textstyle		UI_BUTTON_TEXT_STYLE
++		rect			510 420 90 14
++		textalign		1
++		textscale		GLOBAL_TEXTSCALE1
++		textalignx		45
++		textaligny		11
++		forecolor		UI_BUTTON_TEXT_COLOR
++		visible			0
++		border			UI_BUTTON_BORDER
++		bordercolor		UI_BUTTON_BORDER_COLOR
++		backcolor		UI_BUTTON_BACK_COLOR
++		mouseEnter		{  setitemcolor steam_accept backcolor UI_BUTTON_BACK_COLOR_HOVER ; play "mouse_over"}
++		mouseExit		{  setitemcolor steam_accept backcolor UI_BUTTON_BACK_COLOR }
++		action { play "mouse_click"; uiScript steamJoin; }
++	}
++
+@@ 1014 0 5c895153
++		group			grpStock
+@@ 1070 0 aaadca2e
++		group			grpStock
+@@ 1098 0 c3f0847b
++		group			grpStock
+@@ 1287 0 67cda82d
++
++// CoD2 Online: password prompt for Steam lobbies (opened by the DLL, same look as password_popmenu)
++menuDef {
++	name				"cod2o_steam_password"
++	visible 			0
++	fullscreen			0
++	rect				204 190 235 235
++	focusColor GLOBAL_FOCUSED_COLOR
++	style				1
++	border				1
++	popup
++	onESC				{ uiScript steamPasswordCancel ; close cod2o_steam_password }
++
++	itemDef
++	{
++		name			window
++		rect			0 40 235 135
++		style			WINDOW_STYLE_FILLED
++		border			1
++		bordercolor		.5 .5 .5 .5
++		forecolor		1 1 1 1
++		backcolor		.1 .1 .1 1
++		visible			1
++		decoration
++	}
++
++	itemDef
++	{
++		name			window2
++		rect			2 42 231 20
++		style			WINDOW_STYLE_FILLED
++		border			1
++		bordercolor		.1 .1 .1 .2
++		forecolor		1 1 1 1
++		backcolor		.3 0.5 0.2 0.5
++		visible			1
++		decoration
++	}
++
++	itemDef {
++		name			window_title
++		text			"@MENU_PASSWORD"
++		style			0
++		decoration
++		textscale		.3
++		rect			1 44 110 20
++		textalign		1
++		textalignx		117
++		textaligny		16
++		forecolor		1 1 1 1
++		visible			1
++	}
++
++	itemDef {
++		name			steamPwHint
++		text			"This Steam lobby's server needs a password"
++		style			0
++		decoration
++		textscale		.22
++		rect			1 100 233 20
++		textalign		1
++		textalignx		117
++		textaligny		12
++		forecolor		1 1 1 .8
++		visible			1
++	}
++
++	itemDef {
++		name			passwordEntry
++		TYPE			4
++		text			" "
++		dvar			"password"
++		rect			30 75 179 12
++		maxchars		12
++		maxpaintchars		12
++		textalign		ITEM_ALIGN_RIGHT
++		textalignx		0
++		textaligny		10
++		textfont		UI_FONT_NORMAL
++		textscale		.25
++		forecolor		OPTIONS_CONTROL_FORECOLOR
++		style			WINDOW_STYLE_FILLED
++		backcolor		1 1 1 .3
++		visible			1
++		mouseenter		{ play "mouse_over"; }
++	}
++
++	itemDef {
++		name			steamPwOk
++		text			"@MENU_OK"
++		type			ITEM_TYPE_BUTTON
++		textfont		UI_FONT_NORMAL
++		textscale		GLOBAL_TEXTSCALE1
++		textstyle		UI_BUTTON_TEXT_STYLE
++		style			UI_BUTTON_STYLE
++		border			UI_BUTTON_BORDER
++		bordercolor		UI_BUTTON_BORDER_COLOR
++		rect			20 150 90 15
++		textalign		1
++		textalignx		45		// center
++		textaligny		11
++		backcolor		UI_BUTTON_BACK_COLOR
++		forecolor		UI_BUTTON_TEXT_COLOR
++		visible			1
++		action { play "mouse_click" ; uiScript steamPasswordOk ; close cod2o_steam_password }
++		mouseEnter		{ setitemcolor steamPwOk backcolor UI_BUTTON_BACK_COLOR_HOVER;play "mouse_over"; }
++		mouseExit		{ setitemcolor steamPwOk backcolor UI_BUTTON_BACK_COLOR }
++	}
++
++	itemDef {
++		name			steamPwCancel
++		text			"@MENU_CANCEL"
++		type			ITEM_TYPE_BUTTON
++		textfont		UI_FONT_NORMAL
++		textscale		GLOBAL_TEXTSCALE1
++		textstyle		UI_BUTTON_TEXT_STYLE
++		style			UI_BUTTON_STYLE
++		border			UI_BUTTON_BORDER
++		bordercolor		UI_BUTTON_BORDER_COLOR
++		rect			125 150 90 15
++		textalign		1
++		textalignx		45		// center
++		textaligny		11
++		backcolor		UI_BUTTON_BACK_COLOR
++		forecolor		UI_BUTTON_TEXT_COLOR
++		visible			1
++		action { play "mouse_click" ; uiScript steamPasswordCancel ; close cod2o_steam_password }
++		mouseEnter		{ setitemcolor steamPwCancel backcolor UI_BUTTON_BACK_COLOR_HOVER;play "mouse_over"; }
++		mouseExit		{ setitemcolor steamPwCancel backcolor UI_BUTTON_BACK_COLOR }
++	}
+@@ 1288 0 412ca345
++
++}

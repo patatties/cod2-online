@@ -164,12 +164,13 @@ struct ModFile { std::string path; uint64_t size = 0; std::string sha; };   // p
 struct ModDir { ws dir; std::string ver; std::vector<ModFile> files; std::string pkg, pkgSha; uint64_t pkgSize = 0; };
 
 static bool IsHex64(const std::string& s) { if (s.size() != 64) return false; for (char c : s) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false; return true; }
-// Only our own files may be shipped by an update: the proxy DLL and our iwd(s). Never steam_api.dll, never Activision names.
+// Only our own files may be shipped by an update: the proxy DLL and our menu patches (patches\<name>.patch, applied to the
+// user's own stock menus by menupatch.h). Never steam_api.dll, never an iwd or any other (Activision-derived) file.
 static bool ModPathOk(const std::string& p) {
     std::string l; for (char c : p) l += (char)tolower((unsigned char)c);
     for (char c : l) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/')) return false;
     if (l == "mss32.dll") return true;
-    return l.size() > 12 && l.compare(0, 8, "main/zz_") == 0 && l.compare(l.size() - 4, 4, ".iwd") == 0 && l.find('/', 5) == std::string::npos && l.find("..") == std::string::npos;
+    return l.size() > 14 && l.compare(0, 8, "patches/") == 0 && l.compare(l.size() - 6, 6, ".patch") == 0 && l.find('/', 8) == std::string::npos && l.find("..") == std::string::npos;
 }
 static bool ParseManifest(const std::string& text, ModDir& m) {
     Json j; if (!JParse(text, j) || j.t != 5) return false;

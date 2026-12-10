@@ -7,7 +7,7 @@
 //  * Every frame: run callbacks, handle events (CONNECT -> "connect <addr>", password
 //    prompt), keep the hosted lobby in sync with the local server, track the client
 //    connection for rich presence.
-//  * Server browser "Steam" tab (assets/zz_cod2online/ui_mp/joinserver.menu): a stock
+//  * Server browser "Steam" tab (assets/patches/joinserver.menu.patch, applied to the stock menu by the launcher): a stock
 //    listbox with `feeder 64`. The three UI feeder functions are detoured; feeder 64 is
 //    served from the Steam lobby list, every other feeder goes to the original code.
 //  * "quit" is wrapped so the lobby is left and Steam shut down before the process ends.

@@ -31,7 +31,8 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 
 - Toolchain: MSVC 2022 BuildTools, x86 (het spel is 32-bit). `vcvars32.bat` staat in
   `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\`.
-- `build.bat` bouwt alles naar `build\mod\` (proxy `mss32.dll` met Steam-module, `main\zz_cod2online.iwd` uit `assets\`;
+- `build.bat` bouwt alles naar `build\mod\` (proxy `mss32.dll` met Steam-module, `patches\*.patch` uit `assets\patches\`;
+  dev-only `main\zz_cod2online.iwd` gegenereerd uit de stock iwds van de Steam-install, nooit verscheept;
   `steam_api.dll` uit `third_party\steamworks\`, niet in git). Versie uit `VERSION`.
 - `tools\pack\make-full.bat` -> `build\CoD2Online.exe` (privé, bevat spelbestanden; `mss32.dll` van het spel wordt `mss32_orig.dll`).
 - Docs: `docs\ARCHITECTURE.md` (hooks, exe-adressen), `docs\FIXES.md`, `docs\STEAM.md`, `docs\LAUNCHER.md`.

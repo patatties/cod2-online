@@ -1,0 +1,2 @@
+# Menu patches are applied byte-exact (hashes): never convert their line endings.
+*.patch -text

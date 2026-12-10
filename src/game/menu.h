@@ -12,9 +12,13 @@ constexpr int MENU_ITEMS      = 0x27C;  // itemDef_t** items
 constexpr int WINDOW_NAME     = 0xC0;   // const char* name (menuDef and itemDef start with windowDef)
 constexpr int ITEM_DVAR       = 0x2C0;  // const char* dvar
 constexpr int MAX_MENUS       = 128;
+constexpr int DC_OPENMENUS    = 0x230;  // menuDef_t* menuStack[16], bottom first (runtime 2026-12-10)
+constexpr int DC_OPENCOUNT    = 0x270;  // int openMenuCount
+constexpr int MAX_OPEN_MENUS  = 16;
 
 char* displayContext();                  // UI display context, NULL before the UI is up
 int menuCount(char* dc);
+int openMenus(char* dc, char** out, int max);  // the open-menu stack (bottom first); returns the count
 const char* menuName(char* menuDef);
 const char* itemName(char* item);
 const char* itemDvar(char* item);

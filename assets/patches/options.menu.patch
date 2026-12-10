@@ -1,0 +1,48 @@
+# CoD2 Online patch for the stock CoD2 1.3 ui_mp/options.menu (applied on the user's machine by the launcher,
+# launcher\menupatch.h). Holds only our lines; stock lines are referenced by number + hash, never copied.
+cod2o-menupatch 1
+file ui_mp/options.menu
+stock-sha256 0383f05e37838a8fcf27625f1e5391c52561b9a1f34fe32fad817ebe1d9546f7
+result-sha256 8a070e321d8e541a71827089a8aa1612a7c9b253dfd87b1608b5da0f71a3b932
+@@ 27 0 95d32669
++			// CoD2 Online: "Options" in the in-game Esc menu (ui_mp/scriptmenus/ingame.menu) opens this menu without the main
++			// menu (wrapper menu cod2o_options_ingame, ui_cod2o_optsingame 1). Not connected: always the stock behaviour.
++			execOnDvarIntValue cl_ingame 0 "set ui_cod2o_optsingame 0";
+@@ 48 0 f4ed2428
++			// CoD2 Online: opened from the in-game Esc menu -> no main menu: back to the in-game menu (its onOpen resets the dvar)
++			uiScript closeMenuOnDvar ui_cod2o_optsingame 1 main_text;
++			uiScript closeMenuOnDvar ui_cod2o_optsingame 1 cod2o_options_ingame;
++			uiScript openMenuOnDvar ui_cod2o_optsingame 1 ingame;
+@@ 622 0 e6806f15
++			// CoD2 Online: replaced by the Back below when opened from the in-game Esc menu
++			dvartest "ui_cod2o_optsingame"
++			hideDvar { "1" }
+@@ 623 0 64efc494
++		// CoD2 Online: the same Back, when opened from the in-game Esc menu: onClose returns to the in-game menu
++		itemDef
++		{
++			name cod2o_options_back
++			text "@MENU_BACK"
++			type ITEM_TYPE_BUTTON
++			style WINDOW_STYLE_EMPTY
++			textstyle TEXT_ON_BG_STYLE
++			rect 385 360 240 13
++			textalign 0
++			textscale .35
++			textalignx 0
++			textaligny 12
++			forecolor .9 .9 .9 1
++			visible 1
++			textfont UI_FONT_NORMAL
++			dvartest "ui_cod2o_optsingame"
++			showDvar { "1" }
++			mouseEnter
++			{
++				play "mouse_over";
++			}
++			action
++			{
++				play "mouse_click";
++				close options_menu;
++			}
++		}

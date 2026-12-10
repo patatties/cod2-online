@@ -52,6 +52,9 @@
                injected cursor positions (cod2o_testcursor, never the real cursor) mapped onto the UI cursor, 200 %
                client/back-buffer ratio, clamp, cod2o_menuOsCursor 0; a click (K_MOUSE1 via Sys_QueEvent) on the typed
                sensitivity field focuses it, typed 12.5 + Enter is saved. Commands run from <home>\main\cod2o_test.cfg.
+    ingameoptions Options in the in-game Esc menu (ingame.menu.patch + options.menu.patch): listen server devmap
+               mp_toujane, injected Esc/clicks/key 6/typing; open-menu stack (cod2o_menus) after every step, typed
+               sensitivity saved, Main Menu > Options unchanged; back-buffer screenshots at 640x480 and 2560x1080.
     dedicated dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
     packed     the public launcher layout on the real Steam install (cache + hard links): game
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
@@ -70,7 +73,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "widescreen", "menucursor", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
@@ -612,7 +615,7 @@ if ($FullExe) {
 }
 
 # ---------------------------------------------------------------- runtime cases (need Steam)
-$runtime = @("client", "sensitivity", "widescreen", "menucursor", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
+$runtime = @("client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
 if ($runtime -and -not (Test-SteamRunning)) {
     $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
 }
@@ -753,6 +756,58 @@ if ($runtime -contains "menucursor") {
         Check ($shot -and $shot[0].Length -gt 4 * $W * $H) "back-buffer screenshot with the cursor at UI 160,120$(if ($shot) { ': ' + $shot[0].FullName })"
         Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_test|sensitivity|error" }) 
     }
+}
+if ($runtime -contains "ingameoptions") {
+    # Options in the in-game Esc menu (assets\patches\ingame.menu.patch + options.menu.patch). Listen server (devmap
+    # mp_toujane), offscreen test mode; Esc/clicks/typing are queued through the game's own event queue (cod2o_testkey,
+    # cod2o_testchar, cod2o_testcursor: never real input). cod2o_menus logs the open-menu stack after each step.
+    # 640x480: the whole flow (coordinates of the stock items that have no unique name are 640x480 client pixels).
+    $esc = @("cod2o_testkey 27 1", "wait 2", "cod2o_testkey 27 0")
+    $click = @("wait 5", "cod2o_testkey 200 1", "wait 2", "cod2o_testkey 200 0")
+    $step = @("wait 100", "cod2o_menus")   # com_maxfps 100: 1 s, room for the server round trip of scriptMenuResponse
+    # The server info menu is closed on the UI side: script menu responses to the server (its "close" opens the team menu)
+    # get no reply in the offscreen test mode (also not "2. Change Team"); not part of this flow. The next Esc clears
+    # the key catcher it leaves, the one after that opens the in-game menu (g_scriptMainMenu "ingame").
+    $cfg = @("cod2o_menus", "cod2o_menu close serverinfo_dm") + $step + $esc + $step + $esc + $step + @("cod2o_screenshot io_ingame") +
+           @("cod2o_testcursor item button_cod2o_options") + $click + $step + @("cod2o_screenshot io_options") +
+           @("cod2o_testcursor 420 151") + $click + $step +                                                     # Look
+           @("cod2o_testcursor item cod2o_sensitivity_edit") + $click + @("wait 10", "cod2o_testchar #8", "cod2o_testchar #8",
+             "cod2o_testchar #8", "wait 5", "cod2o_testchar 12.5", "wait 10", "cod2o_screenshot io_look", "cod2o_testkey 13 1", "wait 2", "cod2o_testkey 13 0", "wait 20") +
+           $esc + $step + @("cod2o_screenshot io_back") + $esc + $step +                                         # Esc: options -> ingame; Esc: game
+           $esc + $step + @("cod2o_testkey 54 1", "wait 2", "cod2o_testkey 54 0") + $step +                       # Esc -> ingame, key 6 -> options
+           @("cod2o_testcursor item cod2o_options_back") + $click + $step +                                    # our Back -> ingame
+           @("cod2o_testcursor item button_mainmenu") + $click + $step +                                       # stock path unchanged:
+           @("cod2o_testcursor 490 320") + $click + $step + @("cod2o_testcursor 505 366") + $click + $step +   # Main Menu > Options > Back
+           @("quit")
+    $r = Invoke-Game "home-io" "$common +set r_fullscreen 0 +set r_mode 640x480 +set com_maxfps 100 +set sensitivity 5 +set logfile 1 +devmap mp_toujane +wait 300 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n")
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    $m = @([regex]::Matches($r.Log, "cod2o_menus: (\d+) open \[([^\]]*)\] ui_cod2o_optsingame=(\S+)") | ForEach-Object { "$($_.Groups[2].Value)|$($_.Groups[3].Value)" })
+    $want = @(@(0, "serverinfo_dm|(unset)", "connected: server info menu"), @(2, "|(unset)", "server info closed: in the game, no menu"),
+              @(3, "ingame|0", "Esc: in-game menu open"),
+              @(4, "cod2o_options_ingame bg options_menu|1", "click 6. Options: stock options menu on the menu background, no main menu"),
+              @(5, "cod2o_options_ingame bg options_menu options_look|1", "click Look: Options > Look page"),
+              @(6, "ingame|0", "Esc in Options: back to the in-game menu (still in the match)"), @(7, "|0", "Esc: back to the game"),
+              @(8, "ingame|0", "Esc: in-game menu again"), @(9, "cod2o_options_ingame bg options_menu|1", "key 6 in the in-game menu: Options"),
+              @(10, "ingame|0", "Options > Back: in-game menu"), @(11, "main bg main_text|0", "stock Main Menu unchanged"),
+              @(12, "main bg options_menu|0", "stock Main Menu > Options unchanged"), @(13, "main bg main_text|0", "stock Options > Back -> main menu unchanged"))
+    foreach ($w in $want) { Check ($m.Count -gt $w[0] -and $m[$w[0]] -eq $w[1]) "$($w[2]) [$(if ($m.Count -gt $w[0]) { $m[$w[0]] })]" }
+    Check ($r.Log -match "sensitivity: set to 12\.5\d? \(typed\)") "setting changed in game: typed sensitivity 12.5 applied"
+    $pcfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+    Check ($pcfg -and (Get-Content $pcfg[0].FullName -Raw) -match 'seta sensitivity "12\.5"') "config_mp.cfg: sensitivity 12.5"
+    foreach ($s in "io_ingame", "io_options", "io_look", "io_back") {
+        $shot = Get-ChildItem $r.Home -Filter "$s.bmp" -ErrorAction SilentlyContinue
+        Check ($shot -and $shot[0].Length -gt 4 * 640 * 480) "back-buffer screenshot $s$(if ($shot) { ': ' + $shot[0].FullName })"
+    }
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_menus|cod2o_testcursor: item|sensitivity: set|error|warn" })
+    # 21:9 window: the Options button is hit where it is drawn, the options screen covers the whole window (fullScreen).
+    Write-Host "== in-game Esc menu -> Options, 2560x1080"
+    $cfg = @("cod2o_menu close serverinfo_dm") + $step + $esc + $step + $esc + $step + @("cod2o_testcursor item button_cod2o_options") + $click +
+           $step + @("cod2o_screenshot io_wide", "wait 10") + $esc + $step + @("quit")
+    $r = Invoke-Game "home-io-wide" "$common +set r_fullscreen 0 +set r_customMode 2560x1080 +set com_maxfps 100 +set logfile 1 +devmap mp_toujane +wait 300 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n")
+    $m = @([regex]::Matches($r.Log, "cod2o_menus: (\d+) open \[([^\]]*)\]") | ForEach-Object { $_.Groups[2].Value })
+    Check ($m.Count -ge 5 -and $m[2] -eq "ingame" -and $m[3] -eq "cod2o_options_ingame bg options_menu" -and $m[4] -eq "ingame") "2560x1080: Esc -> in-game menu, click 6. Options -> Options, Esc -> in-game menu [$($m -join ' / ')]"
+    $shot = Get-ChildItem $r.Home -Filter "io_wide.bmp" -ErrorAction SilentlyContinue
+    Check ($shot -and $shot[0].Length -gt 4 * 2560 * 1080) "back-buffer screenshot io_wide$(if ($shot) { ': ' + $shot[0].FullName })"
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {

@@ -48,6 +48,15 @@ int menuCount(char* dc) {
     return n;
 }
 
+int openMenus(char* dc, char** out, int max) {
+    int n = 0;
+    if (!dc || !readInt(dc + DC_OPENCOUNT, &n) || n < 0 || n > MAX_OPEN_MENUS) return 0;
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++)
+        if (!readPtr(dc + DC_OPENMENUS + i * 4, (void**)&out[i]) || !out[i]) return i;
+    return n;
+}
+
 const char* menuName(char* menuDef) { return readStr(menuDef + WINDOW_NAME); }
 const char* itemName(char* item) { return readStr(item + WINDOW_NAME); }
 const char* itemDvar(char* item) { return readStr(item + ITEM_DVAR); }

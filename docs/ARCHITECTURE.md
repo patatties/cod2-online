@@ -111,6 +111,13 @@ stock text. Test aid: console command `cod2o_menu open|close <menu>` (`Menus_Ope
 `0x0053ACD0`, menu in eax, UI context in esi).`game/menu.*` shows how loaded menus/items are found (`background_version_display` in
 `mod/version.cpp`) if items must be changed at runtime.
 
+Options from the in-game Esc menu (FIXES #21): `assets/patches/ingame.menu.patch` (`ui_mp/scriptmenus/ingame.menu`, the
+script menu `ingame` that Esc opens in a match) adds "6. Options" and the wrapper menu `cod2o_options_ingame`;
+`assets/patches/options.menu.patch` (`ui_mp/options.menu`) sends Back/Esc back to `ingame` while
+`ui_cod2o_optsingame` is 1. Menu-script only, no DLL code. Script menus are loaded at connect time from the client's
+own iwds, so on a pure server that does not have the same `zz_cod2online.iwd` the stock Esc menu (without Options)
+may show. Test aid: `cod2o_menus` logs the open-menu stack (UI context `+0x230` menuDef_t*[16], count `+0x270`).
+
 ### Patching
 
 ```cpp

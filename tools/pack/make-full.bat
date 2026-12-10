@@ -10,7 +10,7 @@ set ROOT=%~dp0..\..
 set B=%ROOT%\build\launcher
 set GAME=C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2
 set /p MODVER=<"%ROOT%\VERSION"
-for %%f in (mss32.dll steam_api.dll patches\joinserver.menu.patch patches\options_look.menu.patch) do (
+for %%f in (mss32.dll steam_api.dll patches\joinserver.menu.patch patches\options_look.menu.patch patches\ingame.menu.patch patches\options.menu.patch) do (
     if not exist "%ROOT%\build\mod\%%f" ( echo build\mod\%%f missing - run build.bat first & exit /b 1 )
 )
 "%B%\pack.exe" --stub "%B%\launcher.exe" --out "%ROOT%\build\CoD2Online.exe" --stage "%GAME%" --rename mss32.dll=mss32_orig.dll --stage "%ROOT%\build\mod" --mod-version %MODVER% %*

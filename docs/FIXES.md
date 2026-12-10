@@ -27,6 +27,28 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 11 | Program Files / VirtualStore: config, profiles, screenshots, logs written into the game folder (fails or lands in VirtualStore) | Writable home redirected to `Documents\My Games\CoD2-Online` (statelessness, see below) | `src/mod/homepath.cpp` | CoD2x README "Administrator rights" (problem description); own fix |
 | 12 | PunkBuster DLLs crash / PB is dead | PB client/server DLL loaders replaced by "load failed" (`0x004BB730`, `0x004BD3E0`); join-server PB popup skipped (`0x0053593F`) | `src/mod/punkbuster.cpp` | CoD2x `src/shared/punkbuster.cpp` |
 | 13 | Message boxes block invisible/background runs and hide error text | `MessageBoxA` import slot `0x005932C8` wrapped: every engine message box is logged; with `COD2ONLINE_HEADLESS=1` it is answered automatically | `fixes.cpp` | own |
+| 14 | Ultrawide (21:9, 32:9) and any non-16:9/16:10 resolution: picture and menus stretched sideways | The stock engine already does Hor+ (CG_CalcFov keeps the vertical FOV of `cg_fov` at 4:3) and keeps the 640x480 UI 4:3 and centred (ScrPlace, exe `0x44BB70`; HUD items anchor to the edges through their `HORIZONTAL_ALIGN_*`), but R_SetVidInfo (gfx `0x11610`, called at `0x129CA`) rounds `vidConfig.aspectRatio` to 4:3, 16:10 or 16:9 (21:9 and 32:9 became 16:9). Call wrapped: with `r_aspectRatio auto` the aspect is now exactly width / height of the game resolution (square pixels, `pixelAspect` 1); the forced values keep their stock meaning. Everything that depends on the aspect (world FOV, viewmodel, ADS zoom, scope overlay, UI pillarbox, cursor hit test) follows. Logged as `aspect ratio: WxH -> a` | `src/mod/widescreen.cpp` | Own analysis; PCGamingWiki "Call of Duty 2" (Hor+ up to 16:9, ultrawide stretched) |
+| 15 | Wide screens: mouse faster than at 4:3 without zooming (x1.19 at 16:9, x1.41 at 21:9, x1.64 at 32:9) | CG_CalcFov (exe `0x4CF2E0`) replaced by a C reimplementation (same Hor+ maths and underwater wobble); the zoom sensitivity is computed from the 4:3 FOV instead of the horizontal one, so hip fire is 1.0 on every screen and ADS scales as at 4:3 | `widescreen.cpp` | Own analysis |
+| 16 | No FOV setting (`cg_fov` and `cg_fovScale` are cheat dvars; the stock gametype scripts force `cg_fovScale` 1 on every client, `_grenadeindicators.gsc`) | New saved dvar `cod2o_fovScale` 0.5-1.25 (default 1), multiplies the view FOV (also when zoomed); does not change the mouse speed. E.g. 32:9 players who find ~131 deg horizontal too wide use 0.85 | `widescreen.cpp` | own |
+| 17 | First start opens at 640x480 60 Hz (the "optimal settings" dialog is disabled, fix 3, and the stock `r_mode` default is the first mode >= 640x480) | When no `r_mode` is saved, the desktop resolution of the primary monitor and the closest `r_displayRefresh` are selected before R_SetWndParms (gfx call `0x12D64`). The full mode list (1440p, 4K, 21:9, 32:9, every refresh rate) stays selectable in Options > Graphics (`dvarEnumList r_mode`; fix 10 keeps it under 256 modes). Logged as `first start: r_mode ...` | `widescreen.cpp` | own |
+| 18 | Window sizes that are not a display mode (e.g. a 3440x1440 window on a 2560x1440 monitor) | New saved dvar `r_customMode "WIDTHxHEIGHT"` (empty = off), used with `r_fullscreen 0` (ignored in fullscreen: fullscreen needs a real mode); `vid_restart` applies it | `widescreen.cpp` | CoD4 `r_customMode` (idea) |
+
+## High and modern resolutions (fixes 10, 14-18)
+
+* Tested 2026-12-10 in the offscreen test mode (`tests\run_background_test.ps1 -Mode widescreen`, back-buffer
+  screenshots looked at): first start without `r_mode` -> 3440x1440 (the desktop) + desktop refresh; 1920x1080,
+  2560x1080 (21:9) and 3200x900 (32:9) windows: exact aspect, square pixels, main menu pillarboxed 4:3/16:9 band
+  with round compass and logo, version text anchored at the right edge; mp_toujane at 2560x1080 with
+  `cod2o_fovScale 1.1`: world not stretched, fov_x 119.56 / fov_y 71.83 (= Hor+ of 88 at 4:3), zoom sensitivity 1,
+  setting kept from and saved to the config. In-game HUD, scopes, viewmodel and the menu cursor at 150-200 %
+  scaling were checked in the code only (no player spawn / no mouse in background tests): they all use the same
+  aspect value (ScrPlace for HUD, scope overlay `0x4C8970` centre-aligned, refdef FOV for the viewmodel), and the
+  process is per-monitor DPI aware (fix 4), so window, back buffer and cursor coordinates are physical pixels.
+* Text and crosshair are scaled with the 480-unit-high virtual screen, so they keep their size at 1440p/4K (the
+  bitmap fonts get softer, not smaller).
+* `cod2o_widescreen` (console) prints vidConfig, refdef FOV and zoom sensitivity.
+* Sources: PCGamingWiki "Call of Duty 2" (widescreen/ultrawide/FOV notes), CoD2x (`drawing.h` align enums,
+  `cod2_menu.h` display context; no licence, nothing copied), own disassembly.
 
 ## Statelessness (home folder)
 
@@ -64,5 +86,6 @@ it always did. The DLL neither reads nor logs the key.
 * The Steam exe is wrapped in Steam DRM (SteamStub): it only runs while the Steam client is
   running ("Failed to find Steam" otherwise). The automated runtime tests (client menu,
   dedicated server) therefore need Steam running; without it only the self-test runs.
-* Fixes 1-13 are verified at the byte level by the self-test; their runtime effect has not
-  been observed yet in this environment (Steam was not running).
+* Fixes 1-18 are verified at the byte level by the self-test; their runtime effect has not
+  been observed yet in this environment (Steam was not running). Fixes 14-18: runtime-tested, see "High and modern
+  resolutions".

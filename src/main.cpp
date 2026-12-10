@@ -49,6 +49,8 @@ static void modInit() {
     mod_commands::install();
     mod_steam::install();
     mod_sensitivity::install();
+    mod_widescreen::install();
+    mod_testmode::install();
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 
@@ -83,6 +85,7 @@ static void selfTest(HMODULE self) {
     log_info("self-test: %lu proxy exports, %d unresolved", ex->NumberOfNames, unresolved);
 
     mod_renderer::selfTest(paths::exeDir());
+    mod_widescreen::selfTest(paths::exeDir());
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();

@@ -31,6 +31,17 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
     // (esi) then go to the device creation, so setting the flag here also makes the D3D device windowed.
     dvar_t* fs = Dvar_FindVar("r_fullscreen");
     if (fs && fs->type == 0 /* bool */ && !fs->current.boolean) p->fullscreen = 0;
+    if (mod_testmode::active()) {  // background tests: never fullscreen, never on a monitor, never activated
+        p->fullscreen = 0;
+        mod_testmode::offscreenPosition(&p->x, &p->y);
+        RECT r = {0, 0, p->width, p->height};
+        AdjustWindowRectEx(&r, WS_POPUP, FALSE, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        HWND hwnd = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "CoD2", "Call of Duty 2 Multiplayer", WS_POPUP,
+                                    p->x, p->y, r.right - r.left, r.bottom - r.top, NULL, NULL, GetModuleHandleA(NULL), NULL);
+        p->hwnd = hwnd;
+        log_info("game window created: %dx%d offscreen at (%d, %d) (test mode)", p->width, p->height, p->x, p->y);
+        return hwnd != NULL;
+    }
     DWORD exStyle, style;
     if (p->fullscreen) {
         Com_Printf("Attempting %i x %i fullscreen with 32 bpp at %i hz\n", p->width, p->height, p->hz);

@@ -56,7 +56,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), testmode (offscreen background tests, back-buffer screenshots) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -155,6 +155,10 @@ self-test (`COD2ONLINE_SELFTEST=1`) reports them without starting the game.
 | `0x0068A410` | cls.servername (last `connect` address) |
 | `0x004346B2` / `0x004326C0` | `push` imm of the `quit` handler / Com_Quit_f |
 | `0x00B1A4A0` | dvar_t* fs_cdpath (INIT, read-only pak path, used by the launcher fallback) |
+| `0x004CF2E0` / `0x004CF1A0` | CG_CalcFov (replaced, widescreen.cpp) / CG_GetViewFov (float in st0: cg_fov, ADS, * cg_fovScale, >= cg_fovMin) |
+| `0x0044BB70` | ScrPlace setup: 640x480 virtual screen, 4:3 centred, align modes 0-7 (`0x44BE80` CalcScreenPlacement) |
+| `0x00966D5C` | cls.vidConfig (copy of the renderer's, aspect at +0x10); cgs aspect `0x014E5714` |
+| `0x01516600` / `0x01516604` / `0x01518678` | refdef fov_x / fov_y / zoom sensitivity (mouse multiplier) |
 
 gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 
@@ -165,6 +169,10 @@ gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 | `0x00012D69` / `0x00012A80` | call / R_CreateWindow(parms @ esi): +0 hwnd, +4 hz, +8 fullscreen, +0xC x, +0x10 y, +0x14 w, +0x18 h |
 | `0x00034140` / `0x00013960` | call / R_RecoverLostDevice |
 | `0x0000BA44` | flags of the `r_fullscreen` registration (`0x2040`) |
+| `0x000129CA` / `0x00011610` | call / R_SetVidInfo(parms @ eax): fills vidConfig `0x101D4CAC` (w, h, hz, fullscreen, aspectRatio, pixelAspect, ...), rounds the aspect (widescreen.cpp) |
+| `0x00012D64` / `0x00012C50` | call / R_SetWndParms(parms @ esi): `r_mode` "WxH", `r_displayRefresh`, fullscreen = 1 |
+| `0x001CE80C` | dvar_t* r_aspectRatio (enum auto / standard / wide 16:10 / wide 16:9) |
+| `0x001D1BF8` | IDirect3DDevice9* (testmode.cpp back-buffer screenshot) |
 
 Sources: own disassembly (dumpbin of the unpacked image) cross-checked with CoD2x
 (`src/mss32/symbols_cod2mp_s.h`, `hook.cpp`, `window.cpp`, `src/shared/*.h`).
@@ -179,3 +187,4 @@ See the header of `tests\run_background_test.ps1` for what runs where. Environme
 variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
+`COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp).

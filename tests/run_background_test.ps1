@@ -41,33 +41,41 @@
                init online, Steam tab menu loaded, screenshot + config in home, nothing
                written to the game folder.
     sensitivity Options > Look typed sensitivity field: menu opened via cod2o_menu, typing simulated
-               through the field's dvar (live apply, clamp to 1..30 on close), config + screenshot.
-               The window is shown (not activated, ~5 s) because screenshotJpeg cannot capture a
-               minimized window.
+               through the field's dvar (live apply, clamp to 1..30 on close), config + back-buffer screenshot.
+    widescreen high resolutions (src\mod\widescreen.cpp), offscreen windows of any size: first start
+               without r_mode -> desktop mode + refresh, exact aspect ratio (auto) at 16:9 (r_mode
+               2560x1440), 21:9 and 32:9 (r_customMode windows), Hor+ fov_x, aspect-independent zoom
+               sensitivity, cod2o_fovScale kept from the config; back-buffer screenshots (<home>\ws.bmp)
+               stay in <TestRoot>\home-ws*.
     dedicated dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
     packed     the public launcher layout on the real Steam install (cache + hard links): game
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
     steamonline steamtest --online: lobby create/list/join own lobby (Spacewar 480).
   Without Steam those are reported SKIPPED (-RequireRuntime turns that into a fail).
   Game processes get the Steam client folder appended to PATH, as the launcher does: the Steam DRM of
-  CoD2MP_s.exe shows "Failed to find Steam" without it (any desktop). -UserDesktop runs the game cases
-  on the user's desktop (minimized, no activation) instead of the invisible one; client and packed need it
-  (Direct3D does not start on an invisible desktop), dedicated runs hidden.
+  CoD2MP_s.exe shows "Failed to find Steam" without it (any desktop). Direct3D does not start on an invisible desktop, so the renderer cases (client, sensitivity,
+  widescreen, packed) run on the user's desktop in the DLL's background test mode (COD2ONLINE_TESTMODE=1,
+  src\mod\testmode.cpp): the window is created beyond the right edge of all monitors as a non-activating tool
+  window (no taskbar button), focus/capture/cursor calls are disabled, screenshots come from the back buffer
+  (cod2o_screenshot). Nothing appears on the screen. The dedicated server runs on the invisible desktop.
+  -UserDesktop (visible game window, the old way) is refused unless -IAskedPeter is given too.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "sensitivity", "widescreen", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
     [switch]$FullExe,
     [switch]$UserDesktop,
+    [switch]$IAskedPeter,
     [switch]$RequireRuntime
 )
 $ErrorActionPreference = "Stop"
+if ($UserDesktop -and -not $IAskedPeter) { throw "-UserDesktop shows the game on the user's screen: only with -IAskedPeter (the default test mode runs offscreen)" }
 $repo = Split-Path $PSScriptRoot -Parent
 $dll = Join-Path $repo "build\mss32.dll"
 $modStage = Join-Path $repo "build\mod"
@@ -222,7 +230,7 @@ function Get-SteamClientDir {
 }
 
 function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Show = 7) {
-    $desk = if ($Game -and $UserDesktop) { $null } else { "CoD2OnlineTest_$PID" }
+    $desk = if ($Game -and ($UserDesktop -or $envVars["COD2ONLINE_TESTMODE"])) { $null } else { "CoD2OnlineTest_$PID" }
     $saved = @{}
     foreach ($k in $envVars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $envVars[$k] }
     $procId = 0
@@ -236,16 +244,18 @@ function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Sh
 }
 
 # Starts the game hidden with the given env vars; returns @{ Result; Log; Home; New }.
-function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7) {
+function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7, $profileConfig) {
     $game = Prepare-TestGame
     $home_ = Join-Path $TestRoot $homeName
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     if ($profileName) {   # an existing player profile: without one the main menu asks to create one first
         New-Item -ItemType Directory -Force (Join-Path $home_ "main\players\$profileName") | Out-Null
         [IO.File]::WriteAllText((Join-Path $home_ "main\players\active.txt"), $profileName)
+        if ($profileConfig) { [IO.File]::WriteAllText((Join-Path $home_ "main\players\$profileName\config_mp.cfg"), $profileConfig) }
     }
     $before = Get-Snapshot $game
     $envVars["COD2ONLINE_HOME"] = $home_
+    if (-not $UserDesktop -and $gameArgs -notmatch "dedicated 1") { $envVars["COD2ONLINE_TESTMODE"] = "1"; $Show = 4 }   # offscreen, see header
     $sd = Get-SteamClientDir   # what the launcher adds for the Steam DRM (started directly here, without launcher)
     if ($sd) { $envVars["PATH"] = "$env:PATH;$sd" }
     $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars -Game -Show $Show
@@ -593,19 +603,9 @@ if ($FullExe) {
 }
 
 # ---------------------------------------------------------------- runtime cases (need Steam)
-$runtime = @("client", "sensitivity", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
+$runtime = @("client", "sensitivity", "widescreen", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
 if ($runtime -and -not (Test-SteamRunning)) {
     $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
-} elseif (-not $UserDesktop) {
-    # 2026-12-10: the earlier "Failed to find Steam" on the invisible desktop was not the desktop: the DRM
-    # needs the Steam client folder on PATH (Get-SteamClientDir / launcher ChildEnvironment). With it the DRM
-    # passes there too and the dedicated server runs fully hidden, but Direct3D does not initialise on an
-    # invisible desktop (WIN_DIRECTX_INIT_BODY), so the renderer cases need the user's desktop (-UserDesktop;
-    # owner's decision: windowed, minimized/no-activate, silent, mouse off).
-    $runtimeWhy = "needs -UserDesktop: Direct3D does not initialise on an invisible desktop"
-    foreach ($c in @($runtime | Where-Object { $_ -in @("client", "sensitivity", "packed") })) { Skip "$c ($runtimeWhy)" }
-    $runtime = @($runtime | Where-Object { $_ -notin @("client", "sensitivity", "packed") })
-    $runtimeWhy = $null
 }
 if ($runtimeWhy) {
     foreach ($c in $runtime) { Skip "$c ($runtimeWhy)" }
@@ -618,7 +618,7 @@ if ($runtime -contains "client") {
     # clean quit (which writes config_mp.cfg into the test profile).
     Run-Case "client (main menu, hidden desktop)" "+set r_fullscreen 0 +set r_mode 640x480 +wait 600 +wait 100 +steam_status +quit" -Client {
         param($r)
-        Check ($r.Log -match "game window created: 640x480 windowed") "windowed renderer started"
+        Check ($r.Log -match "game window created: 640x480 (windowed|offscreen)") "windowed renderer started"
         Check ($r.Result -like "exit:*") "game quit by itself (no hang)"
         Check ($r.Log -match "steam: shutting down") "Steam shut down on quit"
         $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
@@ -632,17 +632,59 @@ if ($runtime -contains "sensitivity") {
     # -> clamped when the menu closes (onClose). The window is shown without activation (screenshotJpeg reads the
     # screen; a minimized window cannot be captured); the screenshot of the open menu stays in <TestRoot>\home-sens.
     Write-Host "== sensitivity field (options_look menu)"
-    $r = Invoke-Game "home-sens" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 1 +set sensitivity 5 +wait 400 +cod2o_menu open options_look +wait 60 +set ui_cod2o_sens 12.34 +wait 30 +screenshotJpeg +wait 30 +set ui_cod2o_sens 45 +wait 30 +cod2o_menu close options_look +wait 30 +quit" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 4
-    Check ($r.Log -match "game window created: 640x480 windowed") "windowed renderer started"
+    $r = Invoke-Game "home-sens" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 1 +set sensitivity 5 +wait 400 +cod2o_menu open options_look +wait 60 +set ui_cod2o_sens 12.34 +wait 30 +cod2o_screenshot sens +wait 30 +set ui_cod2o_sens 45 +wait 30 +cod2o_menu close options_look +wait 30 +quit" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
+    Check ($r.Log -match "game window created: 640x480 (windowed|offscreen)") "windowed renderer started"
     Check ($r.Log -match "sensitivity: options menu opened, field shows 5") "menu opened: field shows the current sensitivity (onOpen uiScript)"
     Check ($r.Log -match "sensitivity: set to 12\.34 \(typed\)") "typed 12.34 applied to sensitivity"
     Check ($r.Log -notmatch "sensitivity: set to 45") "typed 45 (outside 1..30) not applied while typing"
     Check ($r.Log -match "typed 45 is outside 1\.\.30, clamped" -and $r.Log -match "sensitivity: set to 30\.00 \(typed\)") "typed 45 clamped to 30 when the menu closed"
     $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
     Check ($cfg -and (Get-Content $cfg[0].FullName -Raw) -match 'seta sensitivity "30"') "config_mp.cfg: sensitivity 30"
-    $shot = Get-ChildItem $r.Home -Recurse -Include *.jpg, *.tga -ErrorAction SilentlyContinue
-    Check ($shot) "screenshot of the open menu$(if ($shot) { ': ' + $shot[0].FullName })"
+    $shot = Get-ChildItem $r.Home -Filter sens.bmp -ErrorAction SilentlyContinue
+    Check ($shot) "back-buffer screenshot of the open menu$(if ($shot) { ': ' + $shot[0].FullName })"
     Show-Log $r.Log
+}
+if ($runtime -contains "widescreen") {
+    # High resolutions / ultrawide (src\mod\widescreen.cpp, docs\FIXES.md #14-#18), offscreen test mode (header).
+    # cod2o_widescreen logs vidConfig, refdef FOV and zoom sensitivity; cod2o_screenshot writes <home>\ws.bmp.
+    Write-Host "== widescreen: first start picks the desktop mode"
+    Add-Type -AssemblyName System.Windows.Forms
+    $desk = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $wsCmd = "+wait 250 +cod2o_widescreen +cod2o_screenshot ws +wait 30 +quit"
+    $r = Invoke-Game "home-ws-first" "$common +set r_fullscreen 0 $wsCmd" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
+    Check ($r.Log -match "game window created: \d+x\d+ offscreen") "window created offscreen (test mode)"
+    Check ($r.Log -match "first start: r_mode $($desk.Width)x$($desk.Height), r_displayRefresh \d+ Hz") "no r_mode saved: desktop mode $($desk.Width)x$($desk.Height) chosen"
+    $ar = "{0:F4}" -f ($desk.Width / $desk.Height)
+    Check ($r.Log -match "aspect ratio: $($desk.Width)x$($desk.Height) -> $ar") "exact aspect ratio $ar"
+    $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+    $cfgText = if ($cfg) { Get-Content $cfg[0].FullName -Raw } else { "" }
+    Check ($cfgText -match "seta r_mode `"$($desk.Width)x$($desk.Height)`"") "config_mp.cfg: r_mode $($desk.Width)x$($desk.Height)"
+    Show-Log $r.Log
+    # Hor+: the vertical FOV of cg_fov 80 (* cod2o_fovScale) at 4:3 is kept, fov_x follows the aspect ratio. The last run
+    # loads a map (listen server, spectator view): refdef FOV, zoom sensitivity and the saved cod2o_fovScale are checked there.
+    foreach ($c in @(@{ Name = "16:9"; Args = "+set r_mode 1920x1080"; W = 1920; H = 1080 },
+                     @{ Name = "21:9"; Args = "+set r_customMode 2560x1080"; W = 2560; H = 1080 },
+                     @{ Name = "32:9"; Args = "+set r_customMode 3200x900"; W = 3200; H = 900 },
+                     @{ Name = "21:9 in game"; Args = "+set r_customMode 2560x1080 +map mp_toujane"; W = 2560; H = 1080; Scale = 1.1 })) {
+        $scale = if ($c.Scale) { $c.Scale } else { 1.0 }
+        Write-Host "== widescreen: $($c.Name) window $($c.W)x$($c.H)"
+        $r = Invoke-Game "home-ws-$($c.W)x$($c.H)$(if ($c.Scale) { '-map' })" "$common +set r_fullscreen 0 $($c.Args) $wsCmd" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $(if ($c.Scale) { "seta cod2o_fovScale `"$($c.Scale)`"`r`n" })
+        $a = $c.W / $c.H
+        $fovX = 2 * [Math]::Atan($a * 0.75 * [Math]::Tan(40 * $scale * [Math]::PI / 180)) * 180 / [Math]::PI
+        Check ($r.Log -match "game window created: $($c.W)x$($c.H) offscreen") "offscreen window $($c.W)x$($c.H)"
+        Check ($r.Log -match ("aspect ratio: $($c.W)x$($c.H) -> {0:F4}" -f $a)) ("aspect {0:F4} (stock would round to 16:9)" -f $a)
+        $m = [regex]::Match($r.Log, "cod2o_widescreen: .* aspect ([\d.]+) pixel ([\d.]+), cg_fov ([\d.]+) scale ([\d.]+), fov_x ([\d.]+) fov_y ([\d.]+), zoomsens ([\d.]+)")
+        Check ($m.Success -and [Math]::Abs([double]$m.Groups[2].Value - 1) -lt 0.001) "square pixels (pixel aspect 1)"
+        if ($c.Scale) {   # refdef is only computed in a game; in the menu it stays 0
+            Check ($m.Success -and [Math]::Abs([double]$m.Groups[5].Value - $fovX) -lt 0.1) ("Hor+ fov_x {0:F1} (cod2o_fovScale {1})" -f $fovX, $scale)
+            Check ($m.Success -and [Math]::Abs([double]$m.Groups[7].Value - 1) -lt 0.001) "zoom sensitivity 1 at hip fire (aspect- and FOV-setting-independent; stock 16:9+ was fov_x / cg_fov)"
+            $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+            Check ($cfg -and (Get-Content $cfg[0].FullName -Raw) -match 'seta cod2o_fovScale "1\.1') "cod2o_fovScale 1.1 from the config kept and saved again"
+        }
+        $shot = Get-ChildItem $r.Home -Filter ws.bmp -ErrorAction SilentlyContinue
+        Check ($shot -and $shot[0].Length -gt 54 + 4 * $c.W * $c.H - 1) "back-buffer screenshot $($c.W)x$($c.H)$(if ($shot) { ': ' + $shot[0].FullName })"
+        Show-Log $r.Log
+    }
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {
@@ -663,7 +705,7 @@ if ($runtime -contains "packed") {
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     $steamBefore = Get-Snapshot $GameDir
     $pcache = Join-Path $pt "cache"
-    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$pcache`" --game-dir `"$GameDir`" $common +set r_fullscreen 0 +set r_mode 640x480 +wait 600 +quit" $pt @{ COD2ONLINE_HOME = $home_; COD2ONLINE_HEADLESS = "1" } -Game
+    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$pcache`" --game-dir `"$GameDir`" $common +set r_fullscreen 0 +set r_mode 640x480 +wait 600 +quit" $pt @{ COD2ONLINE_HOME = $home_; COD2ONLINE_HEADLESS = "1"; COD2ONLINE_TESTMODE = $(if ($UserDesktop) { "" } else { "1" }) } -Game
     $r = @{ Result = $res; Log = $(if (Test-Path "$home_\cod2online.log") { Get-Content "$home_\cod2online.log" -Raw } else { "" }) }
     Check-GameLog $r -Client
     Check ($r.Log -match [regex]::Escape("game folder: $pcache")) "game runs from the launcher cache dir"

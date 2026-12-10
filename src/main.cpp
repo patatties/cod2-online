@@ -47,6 +47,7 @@ static void modInit() {
     mod_renderer::install();
     mod_version::install();
     mod_commands::install();
+    mod_steam::install();
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 
@@ -87,6 +88,37 @@ static void selfTest(HMODULE self) {
     ExitProcess(failed ? 1 : 0);
 }
 
+// Dev aid (COD2ONLINE_DUMPIMAGE=<file>): writes the unpacked exe image as a PE file whose
+// sections have raw offset == RVA, so `dumpbin /disasm` can read it (the file on disk is
+// encrypted by SteamStub). Runs in DllMain before the DRM check; the process then exits.
+static void dumpImage(const char* path) {
+    BYTE* base = (BYTE*)GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    DWORD size = nt->OptionalHeader.SizeOfImage;
+    BYTE* copy = (BYTE*)VirtualAlloc(NULL, size, MEM_COMMIT, PAGE_READWRITE);
+    if (!copy) ExitProcess(3);
+    for (DWORD off = 0; off < size; off += 0x1000) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(base + off, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
+            !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            memcpy(copy + off, base + off, 0x1000);
+    }
+    IMAGE_NT_HEADERS* cnt = (IMAGE_NT_HEADERS*)(copy + ((IMAGE_DOS_HEADER*)copy)->e_lfanew);
+    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(cnt);
+    for (WORD i = 0; i < cnt->FileHeader.NumberOfSections; i++) {
+        sec[i].PointerToRawData = sec[i].VirtualAddress;
+        sec[i].SizeOfRawData = sec[i].Misc.VirtualSize;
+    }
+    cnt->OptionalHeader.FileAlignment = cnt->OptionalHeader.SectionAlignment;
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD w = 0;
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, copy, size, &w, NULL);
+        CloseHandle(h);
+    }
+    ExitProcess(w == size ? 0 : 4);
+}
+
 static bool isCoD2MP13() {
     char exe[MAX_PATH];
     if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) return false;
@@ -109,6 +141,9 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID) {
     if (!isCoD2MP13()) return TRUE;
 
     char env[8];
+    char dump[MAX_PATH];
+    DWORD dn = GetEnvironmentVariableA("COD2ONLINE_DUMPIMAGE", dump, sizeof(dump));
+    if (dn > 0 && dn < sizeof(dump)) dumpImage(dump);
     if (GetEnvironmentVariableA("COD2ONLINE_SELFTEST", env, sizeof(env)) > 0 && env[0] == '1') selfTest(self);
 
     patch::call("WinMain", cod2::CALL_WINMAIN, (void*)winMainHook, cod2::FN_WINMAIN);

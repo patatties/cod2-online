@@ -29,6 +29,22 @@ constexpr uintptr_t FN_LOAD_GFX     = 0x00464E80;
 constexpr uintptr_t CALL_UI_RUNMENUSCRIPT = 0x0053BDF2;  // "uiScript" handler -> UI_RunMenuScript(char** args @ ecx)
 constexpr uintptr_t FN_UI_RUNMENUSCRIPT   = 0x00534D60;
 
+// ---------------------------------------------------------------- UI (menus, list feeders)
+// Feeder functions of the UI listbox. Each starts with `fld dword ptr ds:[005C3D8Ch]`
+// (D9 05 8C 3D 5C 00) and compares the float feeder id. Register arguments noted.
+constexpr uintptr_t FN_UI_FEEDERCOUNT     = 0x00537470;  // int (float feederID) cdecl
+constexpr uintptr_t FN_UI_FEEDERITEMTEXT  = 0x00537600;  // const char* (float feederID, int* handle) cdecl, eax = column, ecx = index
+constexpr uintptr_t FN_UI_FEEDERSELECTION = 0x00537B00;  // void (float feederID) cdecl, eax = index
+constexpr uintptr_t FN_MENUS_FINDBYNAME   = 0x0053AC30;  // menuDef_t* (UiContext* dc, const char* name) cdecl
+constexpr uintptr_t FN_MENUS_OPEN         = 0x0053E4E0;  // void (UiContext* dc, menuDef_t* menu) cdecl (what "open <menu>" calls)
+
+// ---------------------------------------------------------------- client / commands
+constexpr uintptr_t VAR_CLIENT_STATE   = 0x00609FE0;  // int connstate: 0 disconnected ... 8 active (in game)
+constexpr int       CLIENT_STATE_ACTIVE = 8;
+constexpr uintptr_t VAR_CLS_SERVERNAME = 0x0068A410;  // char[]: address given to "connect" (used by "reconnect")
+constexpr uintptr_t PUSH_QUIT_HANDLER  = 0x004346B2;  // imm32 of `push Com_Quit_f` before Cmd_AddCommand("quit")
+constexpr uintptr_t FN_COM_QUIT_F      = 0x004326C0;
+
 // ---------------------------------------------------------------- globals
 constexpr uintptr_t VAR_MAIN_THREAD_ID   = 0x00D528D8;  // DWORD, 0 until Sys init
 constexpr uintptr_t VAR_DEDICATED        = 0x00C22F00;  // dvar_t*

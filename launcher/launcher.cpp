@@ -56,7 +56,13 @@ static void RemoveTree(const ws& dir) {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
             ws p = dir + L"\\" + fd.cFileName;
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) RemoveTree(p); else RemoveDirectoryW(p.c_str()); }
-            else { SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW(p.c_str()); }
+            else {
+                // Only clear read-only when needed: cache iwds can be hard links to the Steam files, and
+                // attributes are shared by all links (the Steam folder must stay untouched).
+                if (!DeleteFileW(p.c_str()) && (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)) {
+                    SetFileAttributesW(p.c_str(), fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY); DeleteFileW(p.c_str());
+                }
+            }
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
@@ -288,23 +294,98 @@ static ws FindSteamGame(const ws& override) {
     }
     return ws();
 }
+static ws Lower(ws s) { for (auto& c : s) c = towlower(c); return s; }
 static void CopyIfDiffers(const ws& s, const ws& d) {
     uint64_t a, b; if (FileSize(d, b) && FileSize(s, a) && a == b) return;
     CopyFileW(s.c_str(), d.c_str(), FALSE);
 }
-// Mod-only payload: the cache dir needs the engine binaries next to the mod DLL. Copy exe/dll (+miles) from Steam.
-static void SeedEngineFiles(const ws& steam, const ws& root) {
+// True if both paths name the same file (hard links share volume serial + file index).
+static bool SameFile(const ws& a, const ws& b) {
+    BY_HANDLE_FILE_INFORMATION ia, ib; bool same = false;
+    HANDLE ha = CreateFileW(a.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE hb = CreateFileW(b.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE && GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib))
+        same = ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber && ia.nFileIndexHigh == ib.nFileIndexHigh && ia.nFileIndexLow == ib.nFileIndexLow;
+    if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+    if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+    return same;
+}
+// Mod-only payload (public variant): build a game folder in the cache dir around the Steam install, without
+// ever writing into the Steam folder:
+//  * top-level engine files (exe, dll, localization.txt, ...) and miles\ are COPIED; the game's mss32.dll becomes
+//    mss32_orig.dll (our proxy mss32.dll comes from the payload and is never overwritten);
+//  * main\*.iwd are HARD-LINKED (no copy, no admin rights; the game only reads iwds). The cache dir is then the
+//    game's fs_basepath and the engine writes only to fs_homepath (Documents\My Games\CoD2-Online, set by the DLL).
+//  * Hard links need the cache on the same NTFS volume as the Steam library. Otherwise the iwds are left where they
+//    are and the game gets +set fs_cdpath "<steam install>": the engine reads paks from fs_cdpath but never writes
+//    there (it writes to fs_homepath). Returns true if that fallback is needed.
+static bool SeedEngineFiles(const ws& steam, const ws& root, const Payload& p) {
+    std::vector<ws> own; for (auto& f : p.ix.files) own.push_back(Lower(W(f.path)));
+    auto isOwn = [&](const ws& rel) { return std::find(own.begin(), own.end(), Lower(rel)) != own.end(); };
+    static const wchar_t* skip[] = {L"servercache.dat", L"hunkusage.dat", L"instscript.vdf", L"steam_appid.txt", L"games_mp.log", L"console_mp.log"};
     for (const wchar_t* sub : {L"", L"\\miles"}) {
         WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((steam + sub + L"\\*").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue;
         MkDirs(root + sub);
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            ws n = fd.cFileName; size_t dot = n.rfind(L'.'); ws ext = dot == ws::npos ? L"" : n.substr(dot);
-            for (auto& c : ext) c = towlower(c);
-            if (ext == L".exe" || ext == L".dll" || ext == L".mix" || ext == L".m3d" || *sub) CopyIfDiffers(steam + sub + L"\\" + n, root + sub + L"\\" + n);
+            ws n = fd.cFileName, ln = Lower(n);
+            bool skipIt = false; for (auto s : skip) if (ln == s) skipIt = true;
+            if (ln.size() > 4 && ln.compare(ln.size() - 4, 4, L".log") == 0) skipIt = true;
+            if (skipIt) continue;
+            ws rel = (*sub ? ws(sub + 1) + L"\\" : ws()) + (ln == L"mss32.dll" && !*sub ? ws(L"mss32_orig.dll") : n);
+            if (isOwn(rel)) continue;   // never overwrite a mod file
+            CopyIfDiffers(steam + sub + L"\\" + n, root + L"\\" + rel);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+    DeleteFileW((root + L"\\steam_appid.txt").c_str());   // must never sit next to the game exe (Steam DRM, docs\STEAM.md)
+
+    bool fallback = false; int linked = 0;
+    MkDirs(root + L"\\main");
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((steam + L"\\main\\*.iwd").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            ws rel = ws(L"main\\") + fd.cFileName; if (isOwn(rel)) continue;
+            ws src = steam + L"\\" + rel, dst = root + L"\\" + rel;
+            if (SameFile(src, dst)) { linked++; continue; }
+            DeleteFileW(dst.c_str());   // stale link/copy (Steam updated the file)
+            if (fallback) continue;
+            if (CreateHardLinkW(dst.c_str(), src.c_str(), nullptr)) { linked++; continue; }
+            Log("hard link %s failed (error %lu): using +set fs_cdpath instead", A(rel).c_str(), GetLastError());
+            fallback = true;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (fallback) {   // no half-linked state: remove the links made so far, the engine reads all iwds via fs_cdpath
+        HANDLE h2 = FindFirstFileW((root + L"\\main\\*.iwd").c_str(), &fd);
+        if (h2 != INVALID_HANDLE_VALUE) {
+            do { ws rel = ws(L"main\\") + fd.cFileName; if (!isOwn(rel)) DeleteFileW((root + L"\\" + rel).c_str()); } while (FindNextFileW(h2, &fd));
+            FindClose(h2);
+        }
+    } else Log("steam mode: %d iwd(s) hard-linked from %s", linked, A(steam).c_str());
+    return fallback;
+}
+
+// The child must not inherit a foreign Steam AppID: the Steam DRM of CoD2MP_s.exe checks AppID 2630 before
+// WinMain, and Spacewar (480) is only set in-process by the patch DLL right before SteamAPI init (docs\STEAM.md).
+// When the launcher itself was started by Steam (e.g. as a non-Steam shortcut) these variables name another app.
+static std::vector<wchar_t> ChildEnvironment() {
+    std::vector<wchar_t> env;
+    LPWCH block = GetEnvironmentStringsW();
+    for (LPWCH p = block; p && *p; p += wcslen(p) + 1) {
+        ws var = p; size_t eq = var.find(L'=', 1);
+        ws key = Lower(var.substr(0, eq)), val = eq == ws::npos ? ws() : var.substr(eq + 1);
+        if ((key == L"steamappid" || key == L"steamgameid" || key == L"steamoverlaygameid") && val != L"2630") {
+            Log("not passing %s=%s to the game", A(var.substr(0, eq)).c_str(), A(val).c_str());
+            continue;
+        }
+        env.insert(env.end(), var.begin(), var.end()); env.push_back(0);
+    }
+    if (block) FreeEnvironmentStringsW(block);
+    if (env.empty()) env.push_back(0);
+    env.push_back(0);
+    return env;
 }
 
 // ------------------------------------------------------------------ update hook
@@ -372,14 +453,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             if (!ok) { Die(wantUi, "Could not prepare the game files: " + err); ReleaseMutex(mtx); return 1; }
             Log("payload %s ready (%llu bytes) in %.1fs", p.id.c_str(), (unsigned long long)tot, (GetTickCount() - t0) / 1000.0);
         } else Log("payload %s already extracted", p.id.c_str());
-        ReleaseMutex(mtx); CloseHandle(mtx);
         gameDir = root;
         if (p.ix.flags & kFlagNeedsSteamBase) {
             ws steam = FindSteamGame(gameDirOverride);
-            if (steam.empty()) { Die(wantUi, "Call of Duty 2 was not found. Install it from Steam (AppID 2630), or pass --game-dir <folder>."); return 1; }
-            SeedEngineFiles(steam, root);
-            steamMode = true; extra = L"+set fs_basepath " + Quote(steam);
+            if (steam.empty()) { Die(wantUi, "Call of Duty 2 was not found. Install it from Steam (AppID 2630), or pass --game-dir <folder>."); ReleaseMutex(mtx); return 1; }
+            steamMode = true;
+            if (SeedEngineFiles(steam, root, p)) extra = L"+set fs_cdpath " + Quote(steam);
         }
+        ReleaseMutex(mtx); CloseHandle(mtx);
         // remove caches of other payload versions (best effort; skips anything still in use)
         WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((cacheRoot + L"\\*").c_str(), &fd);
         if (h != INVALID_HANDLE_VALUE) {
@@ -402,7 +483,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     Log("start: %s", A(cmd).c_str());
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
     std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
-    if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, 0, nullptr, gameDir.c_str(), &si, &pi)) {
+    std::vector<wchar_t> env = ChildEnvironment();
+    if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), gameDir.c_str(), &si, &pi)) {
         Die(wantUi, "Could not start " + A(exe) + " (error " + std::to_string(GetLastError()) + ")"); return 1;
     }
     (void)steamMode;

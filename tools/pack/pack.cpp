@@ -1,9 +1,12 @@
 // CoD2 Online packer: builds the single-file CoD2Online.exe = launcher stub + compressed payload.
 //
 //   pack --stub launcher.exe --out CoD2Online.exe --stage <dir> [--stage <dir2> ...]
-//        [--mod-version X] [--args "..."] [--exclude name] [--no-default-excludes]
+//        [--rename from=to] [--mod-version X] [--args "..."] [--exclude name] [--no-default-excludes]
 //
 // Stages are overlaid in order (later wins), so the game install can be used read-only in place.
+// --rename applies to the stage given just before it, e.g. the game's own Miles DLL:
+//   --stage "<Steam CoD2>" --rename mss32.dll=mss32_orig.dll --stage build\mod
+// (our proxy mss32.dll comes from build\mod; the original must be kept as mss32_orig.dll).
 // Uses only the Windows Compression API (LZMS) and CNG SHA-256. Chunks that do not compress
 // (the game's .iwd files are already deflated) are stored raw.
 #include "../../launcher/pak_format.h"
@@ -45,10 +48,19 @@ static std::string FmtMB(uint64_t b) { char s[32]; sprintf_s(s, "%.1f MB", b / 1
 int main(int argc, char** argv) {
     std::string stub, out, modVersion, args;
     std::vector<std::string> stages; std::set<std::string> excl;
+    std::vector<std::map<std::string, std::string>> renames;   // per stage: lowercase rel -> new rel
     bool defExcl = true;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i]; auto next = [&]() -> std::string { if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", a.c_str()); exit(2); } return argv[++i]; };
-        if (a == "--stub") stub = next(); else if (a == "--out") out = next(); else if (a == "--stage") stages.push_back(next());
+        if (a == "--stub") stub = next(); else if (a == "--out") out = next(); else if (a == "--stage") { stages.push_back(next()); renames.emplace_back(); }
+        else if (a == "--rename") {
+            std::string v = next(); size_t eq = v.find('=');
+            if (stages.empty() || eq == std::string::npos || eq == 0 || eq + 1 == v.size()) { fprintf(stderr, "--rename from=to must follow a --stage\n"); return 2; }
+            std::string from = v.substr(0, eq), to = v.substr(eq + 1);
+            for (auto& c : from) if (c == '/') c = '\\'; for (auto& c : to) if (c == '/') c = '\\';
+            if (!SafeRelPath(to)) { fprintf(stderr, "unsafe --rename target %s\n", to.c_str()); return 2; }
+            renames.back()[Lower(from)] = to;
+        }
         else if (a == "--mod-version") modVersion = next(); else if (a == "--args") args = next();
         else if (a == "--exclude") excl.insert(Lower(next())); else if (a == "--no-default-excludes") defExcl = false;
         else { fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
@@ -57,7 +69,10 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: pack --stub launcher.exe --out CoD2Online.exe --stage dir [--stage dir...] [--mod-version X] [--args \"...\"] [--exclude name]\n");
         return 2;
     }
-    if (defExcl) for (const char* e : {"servercache.dat", "games_mp.log", "hunkusage.dat", "instscript.vdf", "pb", "punkbuster", "*.log"}) excl.insert(e);
+    if (defExcl) // players = profiles/config (user state), mods = third-party mods (never shipped),
+    // steam_appid.txt must never sit next to the game exe (Steam DRM of AppID 2630, docs\STEAM.md).
+    for (const char* e : {"servercache.dat", "games_mp.log", "hunkusage.dat", "instscript.vdf", "pb", "punkbuster", "*.log",
+                          "players", "mods", "steam_appid.txt"}) excl.insert(e);
     auto excluded = [&](const std::string& relLower) {
         // match any path component, or *.ext
         size_t i = 0;
@@ -76,7 +91,8 @@ int main(int argc, char** argv) {
 
     // ---- gather (later stages override earlier) ----
     std::map<std::string, SrcFile> merged;   // key: lowercase rel
-    for (auto& st : stages) {
+    for (size_t si = 0; si < stages.size(); si++) {
+        const std::string& st = stages[si];
         std::error_code ec;
         if (!fs::is_directory(st, ec)) { fprintf(stderr, "stage not a directory: %s\n", st.c_str()); return 1; }
         for (auto it = fs::recursive_directory_iterator(st, fs::directory_options::skip_permission_denied, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -86,6 +102,8 @@ int main(int argc, char** argv) {
             for (auto& c : rel) if (c == '/') c = '\\';
             std::string rl = Lower(rel);
             if (excluded(rl)) continue;
+            auto rn = renames[si].find(rl);
+            if (rn != renames[si].end()) { printf("rename %s -> %s\n", rel.c_str(), rn->second.c_str()); rel = rn->second; rl = Lower(rel); }
             if (!SafeRelPath(rel)) { fprintf(stderr, "skipping unsafe path %s\n", rel.c_str()); continue; }
             merged[rl] = SrcFile{rel, it->path(), (uint64_t)it->file_size()};
         }

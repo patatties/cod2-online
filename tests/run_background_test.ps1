@@ -1,49 +1,65 @@
 <#
 .SYNOPSIS
-  Background test of the CoD2 Online DLL. Never shows a window, plays no sound, never
-  touches mouse/keyboard focus, never modifies the Steam install or the owner's profile.
+  Background test of CoD2 Online (patch DLL, Steam layer, launcher layouts). Never shows a
+  window, plays no sound, never touches mouse/keyboard focus, never starts Steam, never
+  modifies the Steam install or the owner's profile.
 
 .DESCRIPTION
   Test game folder: $TestRoot\game (local NTFS, default %LOCALAPPDATA%\CoD2-Online-test).
   It holds copies of the small binaries (CoD2MP_s.exe, gfx_d3d_mp_x86_s.dll, the original
-  mss32.dll renamed to mss32_orig.dll, our build\mss32.dll) and main\*.iwd as HARD LINKS to
-  the Steam files (no copy, no admin rights; the game only reads iwds). Whatever the game
-  writes lands in the test folder, never in the Steam folder; the script reports any file
-  that appears in the game folder (statelessness check).
+  mss32.dll renamed to mss32_orig.dll, our build\mss32.dll, build\mod\steam_api.dll) and
+  main\*.iwd as HARD LINKS to the Steam files (no copy, no admin rights; the game only reads
+  iwds), plus our build\mod\main\zz_cod2online.iwd. Whatever the game writes lands in the
+  test folder, never in the Steam folder; the script reports any file that appears in the
+  game folder (statelessness check).
   Home folder: $TestRoot\home, passed via COD2ONLINE_HOME (wiped before each run), so the
   owner's real Documents\My Games\CoD2-Online is not touched.
 
-  Every process runs on its own invisible desktop (CreateDesktop + STARTUPINFO.lpDesktop):
-  no visible window, no focus stealing, no input. Client runs windowed (r_fullscreen 0),
-  mouse off (in_mouse 0), all sound off (snd_enable2D/3D/Stream 0, snd_volume 0; the miles\
-  provider folder is not copied). COD2ONLINE_HEADLESS=1 makes the DLL log and answer engine
-  message boxes instead of blocking. Only the process started here is terminated (by handle).
+  Every process runs on its own invisible desktop (CreateDesktop + STARTUPINFO.lpDesktop)
+  inside a job object: no visible window, no focus stealing, no input; on timeout the job
+  (only the processes started here and their children) is terminated. Client runs windowed
+  (r_fullscreen 0), mouse off (in_mouse 0), all sound off (snd_enable2D/3D/Stream 0,
+  snd_volume 0; the miles\ provider folder is not copied into the test folder).
+  COD2ONLINE_HEADLESS=1 makes the DLL log and answer engine message boxes.
 
-  Cases:
-    selftest   always runs. COD2ONLINE_SELFTEST=1: inside DllMain the DLL verifies every
-               patch site, all 364 proxy exports and the renderer DLL, logs and exits before
-               any game code runs. Works without Steam.
-    client     main menu: DLL log markers, menu version patch, screenshot taken by the game,
-               config_mp.cfg written to the home folder on quit, nothing written to game dir.
+  Cases (offline = no Steam client needed):
+    selftest   offline. COD2ONLINE_SELFTEST=1: inside DllMain the DLL verifies every patch
+               site (incl. the UI feeder detours of the Steam tab), all 364 proxy exports and
+               the renderer DLL, logs and exits before any game code runs.
+    steamlayer offline. build\steam\steamtest.exe (Steam layer unit/fallback tests).
+    launcher   offline. A mod-only (public) pack + the dummy game: Steam-install mode with
+               hard links (same volume), the fs_cdpath fallback (cache on another volume),
+               mss32.dll -> mss32_orig.dll, no steam_appid.txt, SteamAppId/SteamGameId not
+               passed to the game, nothing written into the (fake and real) Steam folder.
+    fullexe    offline, only with -FullExe: build\CoD2Online.exe --verify-only into a scratch
+               cache that is deleted afterwards (extracts ~3.4 GB).
+  Need the Steam client running (Steam DRM of CoD2MP_s.exe; this script never starts Steam):
+    client     test layout, main menu: DLL markers, version text, homepath redirect, Steam
+               init online, Steam tab menu loaded, screenshot + config in home, nothing
+               written to the game folder.
     dedicated  dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
-
-  The Steam build is wrapped in Steam DRM: the game (client or dedicated) only starts while
-  the Steam client runs ("Failed to find Steam" otherwise). This script never starts Steam;
-  without it the client/dedicated cases are SKIPPED (-RequireRuntime turns that into a fail).
+    packed     the public launcher layout on the real Steam install (cache + hard links): game
+               boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
+    steamonline steamtest --online: lobby create/list/join own lobby (Spacewar 480).
+  Without Steam those are reported SKIPPED (-RequireRuntime turns that into a fail).
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -Mode all
+  powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1
+  powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "client", "dedicated", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "client", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
+    [switch]$FullExe,
     [switch]$RequireRuntime
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $dll = Join-Path $repo "build\mss32.dll"
+$modStage = Join-Path $repo "build\mod"
+$launcherDir = Join-Path $repo "build\launcher"
 $version = (Get-Content (Join-Path $repo "VERSION") -Raw).Trim()
 if (-not (Test-Path $dll)) { throw "build\mss32.dll missing - run build.bat first" }
 
@@ -59,6 +75,19 @@ public static class HiddenLauncher {
     }
     [StructLayout(LayoutKind.Sequential)]
     struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit; public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize; public uint ActiveProcessLimit;
+        public UIntPtr Affinity; public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS { public ulong a, b, c, d, e, f; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION Basic; public IO_COUNTERS Io;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern IntPtr CreateDesktopW(string name, IntPtr dev, IntPtr mode, int flags, uint access, IntPtr sa);
     [DllImport("user32.dll", SetLastError = true)] static extern bool CloseDesktop(IntPtr h);
@@ -66,35 +95,47 @@ public static class HiddenLauncher {
     static extern bool CreateProcessW(string app, System.Text.StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit,
         uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
     [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr h, uint code);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint ResumeThread(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr sa, string name);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr job, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int cls, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, int len);
 
-    // Runs exe on a fresh invisible desktop; returns "exit:<code>" or "timeout" (process killed).
+    // Runs exe on a fresh invisible desktop inside a kill-on-close job (children included);
+    // returns "exit:<code>" or "timeout" (job terminated: only processes started here).
     public static string Run(string exe, string args, string cwd, string desktopName, int timeoutMs, out int pid) {
         pid = 0;
         IntPtr desk = CreateDesktopW(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /*GENERIC_ALL*/, IntPtr.Zero);
         if (desk == IntPtr.Zero) throw new Exception("CreateDesktop failed: " + Marshal.GetLastWin32Error());
+        IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
         try {
+            var lim = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            lim.Basic.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            SetInformationJobObject(job, 9, ref lim, Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)));
             STARTUPINFO si = new STARTUPINFO();
             si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
             si.lpDesktop = desktopName;
             si.dwFlags = 1; si.wShowWindow = 7; // STARTF_USESHOWWINDOW, SW_SHOWMINNOACTIVE
             PROCESS_INFORMATION pi;
             var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
-            if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, cwd, ref si, out pi))
+            if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 /*CREATE_SUSPENDED*/, IntPtr.Zero, cwd, ref si, out pi))
                 throw new Exception("CreateProcess failed: " + Marshal.GetLastWin32Error());
             pid = pi.dwProcessId;
+            AssignProcessToJobObject(job, pi.hProcess);
+            ResumeThread(pi.hThread);
             try {
                 if (WaitForSingleObject(pi.hProcess, (uint)timeoutMs) == 0) {
                     uint code; GetExitCodeProcess(pi.hProcess, out code);
                     return "exit:" + code;
                 }
-                TerminateProcess(pi.hProcess, 1);   // only the process we started
+                TerminateJobObject(job, 1);   // only the processes started here
                 WaitForSingleObject(pi.hProcess, 10000);
                 return "timeout";
             } finally { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-        } finally { CloseDesktop(desk); }
+        } finally { CloseHandle(job); CloseDesktop(desk); }
     }
 }
 "@
@@ -106,6 +147,8 @@ function Prepare-TestGame {
     Copy-Item (Join-Path $GameDir "gfx_d3d_mp_x86_s.dll") $game -Force
     Copy-Item (Join-Path $GameDir "mss32.dll") (Join-Path $game "mss32_orig.dll") -Force
     Copy-Item $dll (Join-Path $game "mss32.dll") -Force
+    if (Test-Path "$modStage\steam_api.dll") { Copy-Item "$modStage\steam_api.dll" $game -Force }
+    if (Test-Path "$modStage\main\zz_cod2online.iwd") { Copy-Item "$modStage\main\zz_cod2online.iwd" (Join-Path $game "main") -Force }
     foreach ($iwd in Get-ChildItem (Join-Path $GameDir "main") -Filter *.iwd) {
         $link = Join-Path $game "main\$($iwd.Name)"
         if (-not (Test-Path $link)) { New-Item -ItemType HardLink -Path $link -Target $iwd.FullName | Out-Null }
@@ -114,7 +157,10 @@ function Prepare-TestGame {
 }
 
 function Get-Snapshot($dir) {
-    Get-ChildItem $dir -Recurse -File | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }
+    Get-ChildItem $dir -Recurse -File -Force | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)|$([int]$_.Attributes)" }
+}
+function Get-NewFiles($before, $after) {
+    @(Compare-Object @($before) @($after) | Where-Object SideIndicator -eq "=>" | ForEach-Object { ($_.InputObject -split "\|")[0] })
 }
 
 function Test-SteamRunning {
@@ -124,9 +170,38 @@ function Test-SteamRunning {
     return [bool]($p -and $p.ProcessName -match "^steam$")
 }
 
+# Same file (hard link) test via fsutil-free .NET: compare volume serial + file index.
+Add-Type -TypeDefinition @"
+using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class FileId {
+    [StructLayout(LayoutKind.Sequential)] struct BHFI { public uint attr; public long c, a, w; public uint vol, sizeHi, sizeLo, links, idxHi, idxLo; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out BHFI i);
+    public static string Id(string path) {
+        using (var f = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            BHFI i; if (!GetFileInformationByHandle(f.SafeFileHandle, out i)) return "";
+            return i.vol + ":" + i.idxHi + ":" + i.idxLo;
+        }
+    }
+}
+"@
+
 $script:failed = 0
+$script:skipped = @()
 function Check($ok, $what) {
     if ($ok) { Write-Host "  PASS  $what" } else { Write-Host "  FAIL  $what"; $script:failed++ }
+}
+function Skip($what) { Write-Host "  SKIP  $what"; $script:skipped += $what }
+
+function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars) {
+    foreach ($k in $envVars.Keys) { Set-Item "Env:$k" $envVars[$k] }
+    $procId = 0
+    try {
+        $result = [HiddenLauncher]::Run($exe, $exeArgs, $cwd, "CoD2OnlineTest_$PID", $TimeoutSec * 1000, [ref]$procId)
+    } finally {
+        foreach ($k in $envVars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+    }
+    Write-Host "  process $procId -> $result"
+    return $result
 }
 
 # Starts the game hidden with the given env vars; returns @{ Result; Log; Home; New }.
@@ -136,72 +211,189 @@ function Invoke-Game($homeName, $gameArgs, $envVars) {
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     $before = Get-Snapshot $game
     $envVars["COD2ONLINE_HOME"] = $home_
-    foreach ($k in $envVars.Keys) { Set-Item "Env:$k" $envVars[$k] }
-    $procId = 0
-    try {
-        $result = [HiddenLauncher]::Run((Join-Path $game "CoD2MP_s.exe"), $gameArgs, $game,
-            "CoD2OnlineTest_$PID", $TimeoutSec * 1000, [ref]$procId)
-    } finally {
-        foreach ($k in $envVars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
-    }
-    Write-Host "  process $procId -> $result"
+    $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars
     $log = Join-Path $home_ "cod2online.log"
     $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
-    $after = Get-Snapshot $game
-    $new = @(Compare-Object @($before) @($after) | Where-Object SideIndicator -eq "=>" |
-        ForEach-Object { ($_.InputObject -split "\|")[0] })
-    return @{ Result = $result; Log = $text; Home = $home_; New = $new }
+    return @{ Result = $result; Log = $text; Home = $home_; New = (Get-NewFiles $before (Get-Snapshot $game)) }
 }
 
 function Show-Log($text) {
     if ($text) { $text -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { Write-Host "  | $($_.TrimEnd())" } }
 }
 
-function Run-Case($name, $gameArgs, [scriptblock]$checks) {
-    Write-Host "== $name"
-    $common = "+set in_mouse 0 +set snd_enable2D 0 +set snd_enable3D 0 +set snd_enableStream 0 +set snd_volume 0 +set com_introPlayed 1"
-    $r = Invoke-Game "home" "$common $gameArgs" @{ COD2ONLINE_HEADLESS = "1" }
+$common = "+set in_mouse 0 +set snd_enable2D 0 +set snd_enable3D 0 +set snd_enableStream 0 +set snd_volume 0 +set com_introPlayed 1"
+
+function Check-GameLog($r, [switch]$Client) {
     Check ($r.Log -match [regex]::Escape("CoD2Online v$version loaded")) "DLL loaded marker (v$version)"
     Check ($r.Log -match "homepath redirected: fs_homepath = ") "fs_homepath redirected to the home folder"
     Check ($r.Log -match "PunkBuster disabled") "PunkBuster disabled"
     Check ($r.Log -match "patching done, 0 patch\(es\) skipped") "all patches applied"
+    Check ($r.Log -match "steam: init online") "Steam layer online (Spacewar 480) after the DRM check"
+    if ($Client) {
+        Check ($r.Log -match "menu: version display patched") "version shown in main menu (menu item patched)"
+        Check ($r.Log -match "menu: Steam browser tab loaded") "Steam tab menu loaded from zz_cod2online.iwd"
+    }
+}
+
+function Run-Case($name, $gameArgs, [scriptblock]$checks, [switch]$Client) {
+    Write-Host "== $name"
+    $r = Invoke-Game "home" "$common $gameArgs" @{ COD2ONLINE_HEADLESS = "1" }
+    Check-GameLog $r -Client:$Client
     Check ($r.New.Count -eq 0) "nothing written into the game folder$(if ($r.New.Count) { ': ' + ($r.New -join ', ') })"
     & $checks $r
     Show-Log $r.Log
 }
 
-# ---- self-test: no Steam needed, no window
-Write-Host "== self-test (patch sites, proxy exports, renderer DLL)"
-$st = Invoke-Game "home-selftest" "" @{ COD2ONLINE_SELFTEST = "1" }
-Check ($st.Log -match [regex]::Escape("CoD2Online v$version loaded")) "DLL loaded marker (v$version)"
-Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "all 364 Miles exports resolve"
-Check ($st.Log -match "self-test: Direct3DCreate9 import slot ok") "renderer DLL import slot"
-Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site has the expected bytes"
-Show-Log $st.Log
-
-if ($Mode -ne "selftest" -and -not (Test-SteamRunning)) {
-    Write-Host "== client/dedicated SKIPPED: the Steam client is not running. The Steam build's DRM"
-    Write-Host "   stops the game with 'Failed to find Steam'. Start Steam yourself, then re-run."
-    if ($RequireRuntime) { $script:failed++ }
-    $Mode = "selftest"
+# Console tool, output captured (stderr too; PowerShell 5.1 would turn stderr lines into errors).
+function Invoke-Native($exe, [string[]]$argv) {
+    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { $o = & $exe @argv 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $eap }
+    return $o
 }
 
-if ($Mode -in "client", "all") {
+function Want($case) { return $Mode -eq "all" -or $Mode -eq $case }
+
+# ---------------------------------------------------------------- selftest (offline)
+if (Want "selftest") {
+    Write-Host "== self-test (patch sites, proxy exports, renderer DLL)"
+    $st = Invoke-Game "home-selftest" "" @{ COD2ONLINE_SELFTEST = "1" }
+    Check ($st.Log -match [regex]::Escape("CoD2Online v$version loaded")) "DLL loaded marker (v$version)"
+    Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "all 364 Miles exports resolve"
+    Check ($st.Log -match "self-test: Direct3DCreate9 import slot ok") "renderer DLL import slot"
+    Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
+    Show-Log $st.Log
+}
+
+# ---------------------------------------------------------------- Steam layer (offline)
+if (Want "steamlayer") {
+    Write-Host "== Steam layer (steamtest, offline part)"
+    $exe = Join-Path $repo "build\steam\steamtest.exe"
+    $out = Invoke-Native $exe @("--dll", "$modStage\steam_api.dll")
+    Check ($LASTEXITCODE -eq 0 -and ($out -match "\d+ passed, 0 failed")) "steamtest: $(($out | Select-String 'passed') -join '')"
+}
+
+# ---------------------------------------------------------------- launcher layouts (offline)
+function New-ModPack($out) {
+    Invoke-Native (Join-Path $launcherDir "pack.exe") @("--stub", (Join-Path $launcherDir "launcher.exe"), "--out", $out, "--stage", $modStage, "--mod-version", $version) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "pack.exe failed" }
+}
+function New-FakeSteam($dir) {
+    if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+    New-Item -ItemType Directory -Force "$dir\main", "$dir\miles" | Out-Null
+    Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") $dir
+    [IO.File]::WriteAllText("$dir\mss32.dll", "original miles")
+    [IO.File]::WriteAllText("$dir\gfx_d3d_mp_x86_s.dll", "renderer")
+    [IO.File]::WriteAllText("$dir\miles\mssmp3.asi", "provider")
+    [IO.File]::WriteAllText("$dir\main\iw_00.iwd", "base data")
+    [IO.File]::WriteAllText("$dir\main\localized_english_iw00.iwd", "loc data")
+    [IO.File]::WriteAllText("$dir\servercache.dat", "state")
+}
+function Read-Args($cache) {
+    $f = Get-ChildItem $cache -Recurse -Filter args.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($f) { Get-Content $f.FullName -Raw } else { "" }
+}
+
+if (Want "launcher") {
+    Write-Host "== launcher: public (mod-only) pack, Steam-install mode"
+    $lt = Join-Path $TestRoot "launcher"
+    if (Test-Path $lt) { Remove-Item $lt -Recurse -Force }
+    New-Item -ItemType Directory -Force $lt | Out-Null
+    $pack = Join-Path $lt "CoD2Online-public.exe"
+    New-ModPack $pack
+    $fake = Join-Path $lt "fake steam"
+    New-FakeSteam $fake
+    $fakeBefore = Get-Snapshot $fake
+
+    # (a) cache on the same volume: hard links, no fs_cdpath, Steam AppID env not inherited
+    $cache = Join-Path $lt "cache"
+    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$cache`" --game-dir `"$fake`" +set test 1" $lt @{ SteamAppId = "480"; SteamGameId = "480" }
+    $args_ = Read-Args $cache
+    $root = (Get-ChildItem $cache -Directory | Select-Object -First 1).FullName
+    Check ($res -eq "exit:7") "game (dummy) started from the cache dir, exit code passed through"
+    Check ($args_ -match "\+set test 1") "user args passed through"
+    Check ($args_ -notmatch "fs_cdpath|fs_basepath") "same volume: no fs_cdpath/fs_basepath override"
+    Check ($args_ -match "env SteamAppId=<unset>" -and $args_ -match "env SteamGameId=<unset>") "SteamAppId/SteamGameId=480 not passed to the game (DRM 2630)"
+    Check ((Get-Content "$root\mss32_orig.dll" -Raw) -eq "original miles") "Steam mss32.dll copied as mss32_orig.dll"
+    Check ((Get-FileHash "$root\mss32.dll").Hash -eq (Get-FileHash "$modStage\mss32.dll").Hash) "our proxy mss32.dll not overwritten"
+    Check ((Test-Path "$root\steam_api.dll") -and (Test-Path "$root\main\zz_cod2online.iwd")) "steam_api.dll + zz_cod2online.iwd in place"
+    Check ([FileId]::Id("$root\main\iw_00.iwd") -eq [FileId]::Id("$fake\main\iw_00.iwd")) "iwds hard-linked (same file id)"
+    Check (Test-Path "$root\miles\mssmp3.asi") "miles\ copied"
+    Check (-not (Test-Path "$root\servercache.dat") -and -not (Test-Path "$root\steam_appid.txt")) "no state files / steam_appid.txt next to the exe"
+    $diff = Get-NewFiles $fakeBefore (Get-Snapshot $fake)
+    Check ($diff.Count -eq 0) "fake Steam folder unchanged$(if ($diff.Count) { ': ' + ($diff -join ', ') })"
+
+    # (b) cache on another volume (repo build folder on the share): fs_cdpath fallback
+    $xcache = Join-Path $repo "build\test-xvol-cache"
+    if ((Split-Path -Qualifier $xcache) -ne (Split-Path -Qualifier $lt)) {
+        if (Test-Path $xcache) { Remove-Item $xcache -Recurse -Force }
+        $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$xcache`" --game-dir `"$fake`"" $lt @{}
+        $args_ = Read-Args $xcache
+        $xroot = (Get-ChildItem $xcache -Directory | Select-Object -First 1).FullName
+        Check ($res -eq "exit:7" -and $args_ -match ([regex]::Escape("+set fs_cdpath `"$fake`""))) "other volume: +set fs_cdpath <steam> fallback"
+        Check (-not (Test-Path "$xroot\main\iw_00.iwd") -and (Test-Path "$xroot\main\zz_cod2online.iwd")) "other volume: stock iwds read from fs_cdpath, our iwd from the cache"
+        Remove-Item $xcache -Recurse -Force
+    } else { Skip "launcher cross-volume fallback (no second volume)" }
+
+    # (c) the real Steam install, --verify-only (no game start): links + Steam folder untouched
+    if (Test-Path (Join-Path $GameDir "CoD2MP_s.exe")) {
+        $steamBefore = Get-Snapshot $GameDir
+        $rcache = Join-Path $lt "realcache"
+        $res = Invoke-Hidden $pack "--verify-only --cache-dir `"$rcache`" --game-dir `"$GameDir`"" $lt @{}
+        $rroot = (Get-ChildItem $rcache -Directory | Select-Object -First 1).FullName
+        $iwds = Get-ChildItem (Join-Path $GameDir "main") -Filter *.iwd
+        $linked = @($iwds | Where-Object { [FileId]::Id($_.FullName) -eq [FileId]::Id("$rroot\main\$($_.Name)") })
+        Check ($res -eq "exit:0") "real Steam install: --verify-only OK"
+        Check ($linked.Count -eq $iwds.Count) "real Steam install: $($linked.Count)/$($iwds.Count) iwds hard-linked"
+        Check ((Get-FileHash "$rroot\mss32_orig.dll").Hash -eq (Get-FileHash (Join-Path $GameDir "mss32.dll")).Hash) "real Steam install: mss32_orig.dll = Steam mss32.dll"
+        Remove-Item $rcache -Recurse -Force
+        $diff = Get-NewFiles $steamBefore (Get-Snapshot $GameDir)
+        Check ($diff.Count -eq 0) "Steam folder unchanged (also after deleting the cache)$(if ($diff.Count) { ': ' + ($diff -join ', ') })"
+    } else { Skip "launcher on the real Steam install (not found)" }
+}
+
+# ---------------------------------------------------------------- full exe verify (offline, opt-in)
+if ($FullExe) {
+    Write-Host "== full exe: CoD2Online.exe --verify-only into a scratch cache"
+    $full = Join-Path $repo "build\CoD2Online.exe"
+    $fcache = Join-Path $TestRoot "fullcache"
+    if (Test-Path $fcache) { Remove-Item $fcache -Recurse -Force }
+    $old = $TimeoutSec; $TimeoutSec = 1800
+    $res = Invoke-Hidden $full "--verify-only --cache-dir `"$fcache`"" $TestRoot @{}
+    $TimeoutSec = $old
+    $froot = (Get-ChildItem $fcache -Directory | Select-Object -First 1).FullName
+    Check ($res -eq "exit:0") "full exe: every file extracted and hash-verified"
+    Check ((Get-FileHash "$froot\mss32_orig.dll").Hash -eq (Get-FileHash (Join-Path $GameDir "mss32.dll")).Hash) "full exe: mss32_orig.dll = Steam mss32.dll"
+    Check ((Get-FileHash "$froot\mss32.dll").Hash -eq (Get-FileHash "$modStage\mss32.dll").Hash) "full exe: mss32.dll = our proxy"
+    Check ((Test-Path "$froot\steam_api.dll") -and (Test-Path "$froot\main\zz_cod2online.iwd")) "full exe: steam_api.dll + zz_cod2online.iwd"
+    $bad = @(Get-ChildItem $froot -Recurse -Force | Where-Object { $_.Name -in "players", "mods", "steam_appid.txt", "servercache.dat" })
+    Check ($bad.Count -eq 0) "full exe: no profiles/mods/state files$(if ($bad.Count) { ': ' + ($bad.FullName -join ', ') })"
+    Remove-Item $fcache -Recurse -Force
+}
+
+# ---------------------------------------------------------------- runtime cases (need Steam)
+$runtime = @("client", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
+if ($runtime -and -not (Test-SteamRunning)) {
+    foreach ($c in $runtime) { Skip "$c (Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam yourself, then re-run)" }
+    if ($RequireRuntime) { $script:failed++ }
+    $runtime = @()
+}
+
+if ($runtime -contains "client") {
     # "wait N" delays the following startup commands by N frames: menu first, then a
     # screenshot, then a clean quit (which writes config_mp.cfg).
-    Run-Case "client (main menu, hidden desktop)" "+set r_fullscreen 0 +set r_mode 640x480 +wait 600 +screenshotJpeg +wait 100 +quit" {
+    Run-Case "client (main menu, hidden desktop)" "+set r_fullscreen 0 +set r_mode 640x480 +wait 600 +screenshotJpeg +wait 100 +steam_status +quit" -Client {
         param($r)
         Check ($r.Log -match "game window created: 640x480 windowed") "windowed renderer started"
-        Check ($r.Log -match "menu: version display patched") "version shown in main menu (menu item patched)"
         Check ($r.Result -like "exit:*") "game quit by itself (no hang)"
+        Check ($r.Log -match "steam: shutting down") "Steam shut down on quit"
         $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
         Check ($cfg) "config_mp.cfg written to the home folder"
         $shot = Get-ChildItem $r.Home -Recurse -Include *.jpg, *.tga -ErrorAction SilentlyContinue
         Check ($shot) "screenshot written to the home folder$(if ($shot) { ': ' + $shot[0].FullName })"
     }
 }
-if ($Mode -in "dedicated", "all") {
-    Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {
+if ($runtime -contains "dedicated") {
+    Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {
         param($r)
         Check ($r.Log -match "Com_Init done \(dedicated server\)") "dedicated server initialised"
         $console = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
@@ -209,6 +401,36 @@ if ($Mode -in "dedicated", "all") {
         if ($console) { Check ((Get-Content $console[0].FullName -Raw) -match "CoD2 Online v$version") "cod2o_info output in console_mp.log" }
     }
 }
+if ($runtime -contains "packed") {
+    Write-Host "== packed layout (public launcher, Steam-install mode, real Steam install)"
+    $pt = Join-Path $TestRoot "packed"
+    New-Item -ItemType Directory -Force $pt | Out-Null
+    $pack = Join-Path $pt "CoD2Online-public.exe"
+    New-ModPack $pack
+    $home_ = Join-Path $TestRoot "home-packed"
+    if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
+    $steamBefore = Get-Snapshot $GameDir
+    $pcache = Join-Path $pt "cache"
+    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$pcache`" --game-dir `"$GameDir`" $common +set r_fullscreen 0 +set r_mode 640x480 +wait 600 +quit" $pt @{ COD2ONLINE_HOME = $home_; COD2ONLINE_HEADLESS = "1" }
+    $r = @{ Result = $res; Log = $(if (Test-Path "$home_\cod2online.log") { Get-Content "$home_\cod2online.log" -Raw } else { "" }) }
+    Check-GameLog $r -Client
+    Check ($r.Log -match [regex]::Escape("game folder: $pcache")) "game runs from the launcher cache dir"
+    Check ($res -like "exit:*") "game quit by itself (no hang)"
+    $diff = Get-NewFiles $steamBefore (Get-Snapshot $GameDir)
+    Check ($diff.Count -eq 0) "nothing written into the Steam folder$(if ($diff.Count) { ': ' + ($diff -join ', ') })"
+    Show-Log $r.Log
+    Remove-Item $pcache -Recurse -Force
+}
+if ($runtime -contains "steamonline") {
+    Write-Host "== Steam layer online (steamtest --online: create/list/join own lobby, Spacewar 480)"
+    $out = Invoke-Native (Join-Path $repo "build\steam\steamtest.exe") @("--dll", "$modStage\steam_api.dll", "--online")
+    $out | ForEach-Object { Write-Host "  | $_" }
+    Check ($LASTEXITCODE -eq 0 -and ($out -match "\d+ passed, 0 failed") -and -not ($out -match "ONLINE PATH UNVERIFIED")) "steamtest --online"
+}
 
+if ($script:skipped.Count) {
+    Write-Host "SKIPPED:"
+    $script:skipped | ForEach-Object { Write-Host "  - $_" }
+}
 if ($script:failed) { Write-Host "RESULT: $script:failed check(s) failed"; exit 1 }
-Write-Host "RESULT: all checks passed"
+Write-Host "RESULT: all checks passed$(if ($script:skipped.Count) { " ($($script:skipped.Count) skipped)" })"

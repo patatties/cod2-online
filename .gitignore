@@ -1,0 +1,20 @@
+﻿# Build output
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.log
+
+# Game data from Activision: NEVER commit
+*.iwd
+*.iwd.tmp
+CoD2MP_s.exe
+CoD2SP_s.exe
+gfx_d3d*_x86_s.dll
+mss32.dll
+miles/
+gamedata/
+third_party/steamworks/redistributable_bin/

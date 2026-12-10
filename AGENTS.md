@@ -39,6 +39,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 
 ## Testen
 
+- **HARDE REGEL (Peter, 2026-12-10): tests NOOIT zichtbaar op Peters scherm.** Geen venster op de voorgrond, geen focus, geen geluid, geen muis/toetsenbord. `-UserDesktop` is verboden zonder Peters expliciete toestemming per keer. Visuele tests alleen via de offscreen/no-activate testmodus (`COD2ONLINE_TESTMODE=1`). Lukt een test niet op de achtergrond: niet doen, eerst Peter vragen.
 - Automatische tests draaien het spel windowed, zonder geluid, zonder muis/toetsenbord-grab en bij voorkeur
   verborgen/offscreen, of als dedicated server. Nooit fullscreen spelen tijdens achtergrondtests.
 - Steam mag voor tests stil gestart worden: `steam.exe -silent` (akkoord Peter); nooit inloggen/uitloggen, Steam laten draaien.

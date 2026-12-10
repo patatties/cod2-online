@@ -38,6 +38,7 @@ static void modInit() {
     log_info("game folder: %s", paths::exeDir());
     log_info("home folder: %s (%s)", haveHome ? paths::home() : "<unavailable>", paths::homeSource());
     if (g_headless) log_info("headless test mode: message boxes are answered automatically");
+    mod_mode::init();   // steam | lan, before any module that looks at it
 
     mod_fixes::installEarly();
     if (!hooks::install()) log_error("some engine hooks failed; the mod may be incomplete");
@@ -57,7 +58,23 @@ static void modInit() {
 
 typedef int(WINAPI* WinMainFn)(HINSTANCE, HINSTANCE, LPSTR, int);
 
+// Tells the launcher that the game reached WinMain (COD2ONLINE_STARTED_EVENT = name of an event it created). For the
+// Steam exe this means the SteamStub start-up check (Steam running, AppID 2630 owned) passed; if the game exits
+// without it, the launcher knows the Steam check failed and offers LAN mode (docs\LAUNCHER.md, "Play modes").
+static void signalStarted() {
+    char name[128];
+    DWORD n = GetEnvironmentVariableA("COD2ONLINE_STARTED_EVENT", name, sizeof(name));
+    if (!n || n >= sizeof(name)) return;
+    HANDLE e = OpenEventA(EVENT_MODIFY_STATE, FALSE, name);
+    if (e) {
+        SetEvent(e);
+        CloseHandle(e);
+    }
+    SetEnvironmentVariableA("COD2ONLINE_STARTED_EVENT", NULL);
+}
+
 static int WINAPI winMainHook(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
+    signalStarted();
     modInit();
     return ((WinMainFn)cod2::FN_WINMAIN)(inst, prev, cmdline, show);
 }

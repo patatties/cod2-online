@@ -14,6 +14,7 @@ namespace mod_version    { void install(); }
 namespace mod_renderer   { void install(); void selfTest(const char* gameDir); }
 namespace mod_commands   { void install(); }
 namespace mod_steam      { void install(); }
+namespace mod_mode       { void init(); bool lan(); bool retailExe(); }  // COD2ONLINE_MODE + retail exe detection (mode.cpp)
 namespace mod_sensitivity { void install(); }
 namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
 namespace mod_menucursor  { void install(); }

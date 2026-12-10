@@ -6,6 +6,7 @@
 #include "pak_format.h"
 #include "version.h"
 #include "menupatch.h"
+#include "mode.h"
 #include <compressapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -31,6 +32,11 @@ static void Log(const char* fmt, ...) {
     if (n < 0) n = (int)strlen(b);
     b[n++] = '\r'; b[n++] = '\n';
     if (g_out) { DWORD w; WriteFile(g_out, b, n, &w, nullptr); }
+    static HANDLE file = [] {   // test aid: COD2O_LAUNCHER_LOG=<file> appends every line there too
+        wchar_t p[MAX_PATH]; DWORD k = GetEnvironmentVariableW(L"COD2O_LAUNCHER_LOG", p, MAX_PATH);
+        return (k && k < MAX_PATH) ? CreateFileW(p, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr) : INVALID_HANDLE_VALUE;
+    }();
+    if (file != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(file, b, n, &w, nullptr); }
 }
 static ws W(const std::string& s) {
     if (s.empty()) return ws();
@@ -268,14 +274,29 @@ static std::string ReadWholeFile(const ws& p) {
     char b[8192]; DWORD g; while (ReadFile(h, b, sizeof b, &g, nullptr) && g) s.append(b, g);
     CloseHandle(h); return s;
 }
-// Finds "Call of Duty 2" (Steam AppID 2630). Order: override, registry Steam path + libraryfolders.vdf.
-static ws FindSteamGame(const ws& override) {
-    if (!override.empty()) return HasGameExe(override) ? override : ws();
-    ws e = EnvVar(L"COD2_GAMEDIR"); if (!e.empty() && HasGameExe(e)) return e;
+// HKCU key of the Steam client. Tests point it at a fake key (COD2O_TEST_STEAM_REG, a path under HKCU) to fake
+// "Steam running / logged in / owns 2630" (play mode detection, docs\LAUNCHER.md "Play modes").
+static ws SteamReg() { ws t = EnvVar(L"COD2O_TEST_STEAM_REG"); return t.empty() ? ws(L"Software\\Valve\\Steam") : t; }
+static bool RegDword(HKEY root, const ws& key, const wchar_t* val, DWORD& out) {
+    HKEY k; DWORD ty = 0, sz = sizeof out; bool ok = false;
+    if (RegOpenKeyExW(root, key.c_str(), 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        ok = RegQueryValueExW(k, val, nullptr, &ty, (LPBYTE)&out, &sz) == ERROR_SUCCESS && ty == REG_DWORD;
+        RegCloseKey(k);
+    }
+    return ok;
+}
+static bool RegKeyExists(HKEY root, const ws& key, REGSAM extra) {
+    HKEY k; if (RegOpenKeyExW(root, key.c_str(), 0, KEY_READ | extra, &k) != ERROR_SUCCESS) return false;
+    RegCloseKey(k); return true;
+}
+
+// Steam libraries: the Steam folder (registry) + every "path" in steamapps\libraryfolders.vdf.
+static std::vector<ws> SteamLibraries() {
     std::vector<ws> libs;
-    ws steam = RegStr(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", 0);
-    if (steam.empty()) steam = RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath", KEY_WOW64_32KEY);
-    if (steam.empty()) steam = RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath", 0);
+    ws steam = RegStr(HKEY_CURRENT_USER, SteamReg().c_str(), L"SteamPath", 0);
+    bool faked = !EnvVar(L"COD2O_TEST_STEAM_REG").empty();   // tests: only the fake key
+    if (steam.empty() && !faked) steam = RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath", KEY_WOW64_32KEY);
+    if (steam.empty() && !faked) steam = RegStr(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath", 0);
     for (auto& c : steam) if (c == L'/') c = L'\\';
     if (!steam.empty()) {
         libs.push_back(steam);
@@ -288,7 +309,13 @@ static ws FindSteamGame(const ws& override) {
             ws lp = W(v); for (auto& c : lp) if (c == L'/') c = L'\\'; libs.push_back(lp); pos = b;
         }
     }
-    for (auto& l : libs) {
+    return libs;
+}
+// Finds "Call of Duty 2" (Steam AppID 2630). Order: override, registry Steam path + libraryfolders.vdf.
+static ws FindSteamGame(const ws& override) {
+    if (!override.empty()) return HasGameExe(override) ? override : ws();
+    ws e = EnvVar(L"COD2_GAMEDIR"); if (!e.empty() && HasGameExe(e)) return e;
+    for (auto& l : SteamLibraries()) {
         // appmanifest tells the install dir name; fall back to the stock folder name
         std::string acf = ReadWholeFile(l + L"\\steamapps\\appmanifest_2630.acf");
         std::string inst = "Call of Duty 2"; size_t k = acf.find("\"installdir\"");
@@ -404,13 +431,19 @@ static bool PathListHas(const ws& list, const ws& dir) {
 // The child must not inherit a foreign Steam AppID: the Steam DRM of CoD2MP_s.exe checks AppID 2630 before
 // WinMain, and Spacewar (480) is only set in-process by the patch DLL right before SteamAPI init (docs\STEAM.md).
 // When the launcher itself was started by Steam (e.g. as a non-Steam shortcut) these variables name another app.
-static std::vector<wchar_t> ChildEnvironment() {
+// COD2ONLINE_MODE (steam|lan) tells the patch DLL whether to start its Steam layer (src\mod\mode.cpp);
+// COD2ONLINE_STARTED_EVENT names the event the DLL sets when the game reaches WinMain (Steam DRM passed).
+static std::vector<wchar_t> ChildEnvironment(bool lan, const ws& startedEvent) {
     std::vector<wchar_t> env;
-    ws steamDir = SteamClientDir(); bool pathSeen = false;
+    ws steamDir = lan ? ws() : SteamClientDir(); bool pathSeen = false;   // the retail exe has no Steam DRM
+    for (const ws& var : {ws(L"COD2ONLINE_MODE=") + (lan ? L"lan" : L"steam"), L"COD2ONLINE_STARTED_EVENT=" + startedEvent}) {
+        env.insert(env.end(), var.begin(), var.end()); env.push_back(0);
+    }
     LPWCH block = GetEnvironmentStringsW();
     for (LPWCH p = block; p && *p; p += wcslen(p) + 1) {
         ws var = p; size_t eq = var.find(L'=', 1);
         ws key = Lower(var.substr(0, eq)), val = eq == ws::npos ? ws() : var.substr(eq + 1);
+        if (key == L"cod2online_mode" || key == L"cod2online_started_event") continue;   // ours, set above
         if ((key == L"steamappid" || key == L"steamgameid" || key == L"steamoverlaygameid") && val != L"2630") {
             Log("not passing %s=%s to the game", A(var.substr(0, eq)).c_str(), A(val).c_str());
             continue;
@@ -423,11 +456,88 @@ static std::vector<wchar_t> ChildEnvironment() {
     }
     if (block) FreeEnvironmentStringsW(block);
     if (!pathSeen && !steamDir.empty()) { ws var = L"Path=" + steamDir; env.insert(env.end(), var.begin(), var.end()); env.push_back(0); Log("PATH for the game: %s (Steam DRM)", A(steamDir).c_str()); }
-    if (steamDir.empty()) Log("Steam client folder not found (registry); the game's Steam DRM will likely fail");
+    if (steamDir.empty() && !lan) Log("Steam client folder not found (registry); the game's Steam DRM will likely fail");
     if (env.empty()) env.push_back(0);
     env.push_back(0);
     return env;
 }
+
+// ------------------------------------------------------------------ play mode (mode.h, docs\LAUNCHER.md "Play modes")
+// The official, unmodified Activision CoD2 1.3 retail multiplayer exe (1,974,272 bytes; PE time stamp 2006-05-02,
+// build pc_1.3_1_1). Its code and data sections are byte-identical to the Steam exe's unpacked image (verified
+// 2026-12-10). Only this exact file is ever started in LAN mode: never a modified/no-CD exe.
+static const char* const kRetailSha256 = "8f482e647b250babe098c6e3deb10129f9a935d013e852c99689cf8dff0d12cc";
+static const wchar_t* const kRetailExeName = L"CoD2MP_s_retail.exe";   // next to the Steam CoD2MP_s.exe in the payload
+
+// PE header only: the retail exe has 4 sections and entry RVA 0x17DB54; the Steam exe is SteamStub-wrapped.
+static bool IsRetailPe(const ws& exe) {
+    HANDLE f = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    char b[4096]; DWORD g = 0; ReadFile(f, b, sizeof b, &g, nullptr); CloseHandle(f);
+    if (g < 0x400 || b[0] != 'M' || b[1] != 'Z') return false;
+    LONG lf = ((IMAGE_DOS_HEADER*)b)->e_lfanew;
+    if (lf <= 0 || lf + sizeof(IMAGE_NT_HEADERS32) > g) return false;
+    IMAGE_NT_HEADERS32* nt = (IMAGE_NT_HEADERS32*)(b + lf);
+    return nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.NumberOfSections == 4 && nt->OptionalHeader.AddressOfEntryPoint == 0x17DB54;
+}
+static bool IsOfficialRetailExe(const ws& exe) {
+    uint64_t sz; if (!FileSize(exe, sz) || sz != 1974272 || !IsRetailPe(exe)) return false;
+    std::string data = ReadWholeFile(exe); if (data.size() != sz) return false;
+    uint8_t sha[32]; Sha256Buf(data.data(), data.size(), sha);
+    bool ok = Hex(sha, 32) == kRetailSha256;
+    if (!ok) Log("mode: %s looks like a retail exe but is NOT the official 1.3 file (SHA-256 differs): not used", A(exe).c_str());
+    return ok;
+}
+// Presence of the game's own CD key value (the stock retail game keeps the player's key there after its prompt).
+// The value is never read: RegQueryValueEx with no data buffer only reports that it exists.
+static bool CdKeyStored() {
+    auto has = [](HKEY root, const ws& key, REGSAM extra) {
+        HKEY k; bool r = false;
+        if (RegOpenKeyExW(root, key.c_str(), 0, KEY_QUERY_VALUE | extra, &k) == ERROR_SUCCESS) {
+            DWORD ty = 0, sz = 0; r = RegQueryValueExW(k, L"codkey", nullptr, &ty, nullptr, &sz) == ERROR_SUCCESS && sz > 0;
+            RegCloseKey(k);
+        }
+        return r;
+    };
+    ws t = EnvVar(L"COD2O_TEST_ACTIVISION_REG");   // tests: a fake key under HKCU
+    if (!t.empty()) return has(HKEY_CURRENT_USER, t, 0);
+    return has(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Activision\\Call of Duty 2", KEY_WOW64_32KEY) ||
+           has(HKEY_CURRENT_USER, L"Software\\Classes\\VirtualStore\\MACHINE\\SOFTWARE\\WOW6432Node\\Activision\\Call of Duty 2", 0) ||
+           has(HKEY_CURRENT_USER, L"Software\\Classes\\VirtualStore\\MACHINE\\SOFTWARE\\Activision\\Call of Duty 2", 0);
+}
+// Steam running = ActiveProcess\pid is a live process whose image is steam.exe (the value stays after a crash).
+static bool SteamRunning(bool& loggedIn) {
+    DWORD pid = 0, user = 0; ws ap = SteamReg() + L"\\ActiveProcess";
+    loggedIn = RegDword(HKEY_CURRENT_USER, ap, L"ActiveUser", user) && user != 0;
+    if (!RegDword(HKEY_CURRENT_USER, ap, L"pid", pid) || !pid) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!h) return false;
+    wchar_t img[MAX_PATH * 2]; DWORD n = MAX_PATH * 2, code = 0; bool alive = false;
+    if (QueryFullProcessImageNameW(h, 0, img, &n) && GetExitCodeProcess(h, &code) && code == STILL_ACTIVE) {
+        ws base = Lower(img); size_t sl = base.find_last_of(L'\\'); if (sl != ws::npos) base = base.substr(sl + 1);
+        alive = base == L"steam.exe";
+    }
+    CloseHandle(h); return alive;
+}
+// CoD2 in the user's Steam library: Steam keeps HKCU\...\Steam\Apps\2630 for library apps, and an installed copy has
+// appmanifest_2630.acf. A heuristic only: the Steam exe's own DRM is the real ownership check (fallback in main).
+static bool SteamOwnsCod2() {
+    if (RegKeyExists(HKEY_CURRENT_USER, SteamReg() + L"\\Apps\\2630", 0)) return true;
+    for (auto& l : SteamLibraries()) if (GetFileAttributesW((l + L"\\steamapps\\appmanifest_2630.acf").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    return false;
+}
+// Test aid: COD2O_TEST_MODE_INPUTS="steamRunning=1;loggedIn=0;..." overrides gathered inputs (decision tests).
+static void ApplyFakeInputs(mode::Inputs& in) {
+    std::string s = A(EnvVar(L"COD2O_TEST_MODE_INPUTS")); if (s.empty()) return;
+    struct { const char* k; bool* v; } f[] = {{"steamExe", &in.haveSteamExe}, {"retailExe", &in.haveRetailExe}, {"steamRunning", &in.steamRunning},
+                                             {"loggedIn", &in.steamLoggedIn}, {"owns", &in.ownsApp}, {"cdKey", &in.cdKeyStored}};
+    for (auto& x : f) { std::string k = std::string(x.k) + "="; size_t p = s.find(k); if (p != std::string::npos && (p == 0 || s[p - 1] == ';')) *x.v = s[p + k.size()] == '1'; }
+}
+
+static const char* kNeedOwnership =
+    "To play CoD2 Online you need ONE of these:\n\n"
+    "  - Call of Duty 2 in your Steam library, with Steam running and logged in\n"
+    "    (online play with Steam lobbies), or\n"
+    "  - your own retail CD key for Call of Duty 2 (LAN and direct IP play only, no Steam).\n\n";
 
 // ------------------------------------------------------------------ mod auto-update
 // UpdateCheck() (update.h): checks the public release feed, installs a newer mod package into
@@ -460,11 +570,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (AttachConsole(ATTACH_PARENT_PROCESS)) g_out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     }
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false;
+    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false, detectOnly = false;
+    mode::Forced forced = mode::kAuto;
     ws cacheOverride, gameDirOverride, pass;
     for (int i = 1; i < argc; i++) {
         ws a = argv[i];
         if (a == L"--verify-only") verifyOnly = true;
+        else if (a == L"--lan") forced = mode::kForceLan;
+        else if (a == L"--steam") forced = mode::kForceSteam;
+        else if (a == L"--detect-only") { detectOnly = true; noUi = true; }
         else if (a == L"--no-ui") noUi = true;
         else if (a == L"--no-update") noUpdate = true;
         else if (a == L"--repair") repair = true;
@@ -533,13 +647,42 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         Log("no payload: running the Steam install directly (%s)", A(steam).c_str());
         gameDir = steam; steamMode = true;
     }
+    // ---- play mode (multiplayer only; --sp keeps the Steam singleplayer exe as before)
+    // Exes in the game dir: the Steam CoD2MP_s.exe and/or the official retail exe (CoD2MP_s_retail.exe in the private
+    // payload, or a retail CoD2MP_s.exe when --game-dir points at the user's own retail install).
+    ws steamExe = gameDir + L"\\CoD2MP_s.exe", retailExe;
+    mode::Inputs in; in.forced = forced;
+    if (HasGameExe(gameDir)) { if (IsRetailPe(steamExe)) { if (IsOfficialRetailExe(steamExe)) retailExe = steamExe; } else in.haveSteamExe = true; }
+    if (retailExe.empty() && IsOfficialRetailExe(gameDir + L"\\" + kRetailExeName)) retailExe = gameDir + L"\\" + kRetailExeName;
+    in.haveRetailExe = !retailExe.empty();
+    in.steamRunning = SteamRunning(in.steamLoggedIn);
+    in.ownsApp = SteamOwnsCod2();
+    in.cdKeyStored = CdKeyStored();
+    ApplyFakeInputs(in);
+    mode::Decision dec = mode::ChooseMode(in);
+    Log("mode: %s (%s) [steamExe=%d retailExe=%d steamRunning=%d loggedIn=%d owns2630=%d cdKeyStored=%d forced=%d]", mode::Name(dec.outcome),
+        dec.reason.c_str(), in.haveSteamExe, in.haveRetailExe, in.steamRunning, in.steamLoggedIn, in.ownsApp, in.cdKeyStored, (int)forced);
     if (verifyOnly) { Log("verify OK"); return 0; }
+    if (detectOnly) return 0;
+    (void)steamMode;
 
-    ws exe = gameDir + (sp ? L"\\CoD2SP_s.exe" : L"\\CoD2MP_s.exe");
-    ws cmd = Quote(exe);
-    if (hasPayload && !p.ix.args.empty()) cmd += L" " + W(p.ix.args);
-    if (!extra.empty() && hasPayload) cmd += L" " + extra;
-    if (!pass.empty()) cmd += L" " + pass;
+    const char* title = "CoD2 Online";
+    auto askLan = [&](const std::string& why) {
+        if (!wantUi) { Log("LAN mode needs the player's confirmation (own CD key); not asked with --no-ui. Use --lan."); return false; }
+        std::string m = why + "\n\nDo you own Call of Duty 2 with your own retail CD key? Then CoD2 Online can start in LAN mode: "
+                        "LAN servers and direct IP only, no Steam. The game asks for your CD key if it does not know it yet.\n\nStart in LAN mode?";
+        return MessageBoxW(nullptr, W(m).c_str(), W(title).c_str(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
+    };
+    bool lan = false;
+    if (sp) lan = false;
+    else if (dec.outcome == mode::kNone) {
+        Die(wantUi, std::string("CoD2 Online cannot start Call of Duty 2.\n\n") + kNeedOwnership + "(" + dec.reason + ")");
+        return 3;
+    } else if (dec.outcome == mode::kAskLan) {
+        if (!askLan(std::string("Steam is not available (") + dec.reason + ").")) { Log("not started: LAN mode declined / not confirmed"); return 3; }
+        lan = true;
+    } else lan = dec.outcome == mode::kLan;
+
     {   // the manifest says asInvoker; an elevated launcher (Run as administrator) would start an elevated game, which
         // may not reach the user's non-elevated Steam client
         HANDLE tok; TOKEN_ELEVATION el = {}; DWORD n = 0;
@@ -549,15 +692,44 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             CloseHandle(tok);
         }
     }
-    Log("start: %s", A(cmd).c_str());
-    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
-    std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
-    std::vector<wchar_t> env = ChildEnvironment();
-    if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), gameDir.c_str(), &si, &pi)) {
-        Die(wantUi, "Could not start " + A(exe) + " (error " + std::to_string(GetLastError()) + ")"); return 1;
+    // Starts the game and waits. started = the patch DLL reached WinMain (for the Steam exe: its DRM check passed).
+    auto run = [&](bool lanMode, bool& started) -> int {
+        ws exe = sp ? gameDir + L"\\CoD2SP_s.exe" : lanMode ? retailExe : steamExe;
+        ws cmd = Quote(exe);
+        if (hasPayload && !p.ix.args.empty()) cmd += L" " + W(p.ix.args);
+        if (!extra.empty() && hasPayload) cmd += L" " + extra;
+        if (!pass.empty()) cmd += L" " + pass;
+        Log("start (%s mode): %s", lanMode ? "lan" : "steam", A(cmd).c_str());
+        wchar_t evName[96]; swprintf_s(evName, L"Local\\CoD2OnlineStarted-%lu-%lu", GetCurrentProcessId(), GetTickCount());
+        HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, evName);
+        STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
+        std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
+        std::vector<wchar_t> env = ChildEnvironment(lanMode, ev ? ws(evName) : ws());
+        started = false;
+        if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), gameDir.c_str(), &si, &pi)) {
+            Die(wantUi, "Could not start " + A(exe) + " (error " + std::to_string(GetLastError()) + ")"); if (ev) CloseHandle(ev); return -1;
+        }
+        CloseHandle(pi.hThread); WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
+        started = ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+        if (ev) CloseHandle(ev);
+        return (int)code;
+    };
+    bool started = false;
+    int code = run(lan, started);
+    if (code == -1) return 1;
+    if (!lan && !sp && !started) {
+        // The Steam exe ended before WinMain: its SteamStub DRM refused to start (Steam not running / not logged in /
+        // CoD2 not in this Steam account's library) after showing its own message. Offer LAN mode if possible.
+        Log("the game ended before WinMain (exit %d): Steam start-up check failed", code);
+        if (!retailExe.empty() && askLan("The Steam start-up check of Call of Duty 2 failed (Steam not running or not logged in, "
+                                         "or Call of Duty 2 is not in this Steam account's library).")) {
+            code = run(true, started);
+            if (code == -1) return 1;
+        } else if (retailExe.empty() && wantUi) {
+            Die(true, std::string("The Steam start-up check of Call of Duty 2 failed.\n\n") + kNeedOwnership +
+                      "Start Steam, log in and try again.");
+        }
     }
-    (void)steamMode;
-    CloseHandle(pi.hThread); WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
-    return (int)code;
+    return code;
 }

@@ -5,6 +5,20 @@ Spacewar (AppID 480). Plain C, no SDK headers, `steam_api.dll` loaded at runtime
 If the DLL is missing or the Steam client isn't running, everything becomes a no-op
 and LAN/IP play keeps working.
 
+## Steam only for Steam owners: LAN mode
+
+Owner's rule (2026-12-10): whoever does not own CoD2 on Steam does not take part via Steam; legitimate retail owners
+play LAN/direct IP. The launcher picks the mode (docs\LAUNCHER.md, "Play modes") and passes `COD2ONLINE_MODE=steam|lan`;
+the official retail 1.3 exe is always lan (`src\mod\mode.cpp`, PE header check). In lan mode:
+- `onComInitDone` never calls `cod2steam_init`: no `steam_api.dll` load, no `SteamAPI_InitFlat`, no AppID 480 in the
+  environment, no `steam_appid.txt` check. Every `cod2steam_*` call stays a no-op (frame, browse, join, invite, host).
+- Dvar `cod2o_steam_lan` = 1: the Steam tab hides Refresh, Host via Steam, Invite Friends, the host-lobby toggle, the lobby
+  list and Join (`dvarTest "cod2o_steam_lan" hideDvar { "1" }` in `assets\patches\joinserver.menu.patch`); its status line
+  shows only `Steam niet beschikbaar - LAN/IP` (the game font has no em dash). The stock "Servers" tab (Local source,
+  direct IP via `connect`) is unchanged. The version text in the main menu ends in `| LAN`.
+- Verified 2026-12-10 (`run_background_test.ps1 -Mode lan`, `lanplay`): retail client and dedicated server in lan mode,
+  Steam tab screenshot, LAN browser lists a local dedicated server and direct IP connect joins it, in both modes.
+
 ## Files
 
 | Path | What |

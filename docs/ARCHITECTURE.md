@@ -38,7 +38,7 @@ Call of Duty 2\
 1. `DllMain` (`src/main.cpp`, loader lock held): load `mss32_orig.dll`, check exe + version,
    redirect the `call WinMain` at `0x0057DCD3`. Nothing else. With `COD2ONLINE_SELFTEST=1`
    it instead runs the self-test (dry-run of every patch) and exits.
-2. `winMainHook`: resolve home folder (`core/paths`), open `cod2online.log`, run
+2. `winMainHook`: set the launcher's `COD2ONLINE_STARTED_EVENT` (WinMain reached = Steam DRM passed), resolve home folder (`core/paths`), open `cod2online.log`, `mod_mode::init` (steam or lan, see "Build and test"), run
    `mod_fixes::installEarly` (DPI, timer), `hooks::install`, then every module's `install()`.
 3. Original WinMain -> Com_Init (our command-line prefix) -> SV_Init -> CL_Init -> renderer
    load -> Com_Init done -> frames.
@@ -56,7 +56,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -131,6 +131,10 @@ self-test (`COD2ONLINE_SELFTEST=1`) reports them without starting the game.
 
 ## Key addresses (CoD2MP_s.exe 1.3, image base 0x400000)
 
+The official retail 1.3 exe (no SteamStub, PE time stamp 2006-05-02, SHA-256 `8f482e64...0d12cc`) has the same code at
+the same addresses: its .text and .data are byte-identical to the Steam exe's unpacked image (in-memory compare
+2026-12-10; only the import table, debug directory and resources differ). The self-test passes on both exes.
+
 | Address | What |
 |---------|------|
 | `0x0059B6C0` | version string `pc_1.3_1_1` |
@@ -201,5 +205,6 @@ powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1
 See the header of `tests\run_background_test.ps1` for what runs where. Environment
 variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit),
+`COD2ONLINE_MODE=steam|lan` (play mode from the launcher; src/mod/mode.cpp: lan = no Steam layer at all; the retail exe is always lan), `COD2ONLINE_STARTED_EVENT=<name>` (launcher event set at WinMain),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.

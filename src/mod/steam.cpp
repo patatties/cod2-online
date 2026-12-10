@@ -35,6 +35,8 @@ namespace mod_steam {
 
 // Feeder id of the Steam list: `feeder 64` in the menu = 64.0f = 0x42800000 (used in the asm below).
 static const char* const PASSWORD_MENU = "cod2o_steam_password";
+// Steam tab text in LAN mode (owner's wording; the game font has no em dash).
+static const char* const LAN_NOTE = "Steam niet beschikbaar - LAN/IP";
 
 // ------------------------------------------------------------------ dvar helpers
 static cod2::dvar_t* find(const char* name) { return cod2::Dvar_FindVar(name); }
@@ -78,7 +80,7 @@ static cod2steam_id g_pwConfirmedLobby = 0;         // password already asked fo
 static unsigned long long g_cmdlineLobby = 0;       // lobby from +connect_lobby (joined once)
 
 static void status(const char* text) {
-    setStr("cod2o_steam_status", text);
+    setStr("cod2o_steam_status", mod_mode::lan() ? LAN_NOTE : text);
 }
 
 static void steamLog(const char* line) { log_info("steam: %s", line); }
@@ -592,7 +594,10 @@ static void registerAll() {
     Dvar_RegisterBool("steam_friendsonly", true, DVAR_ARCHIVE);
     Dvar_RegisterInt("steam_joinmode", 0, 0, 1, DVAR_ARCHIVE);
     Dvar_RegisterString("steam_publicaddr", "", DVAR_ARCHIVE);
-    Dvar_RegisterString("cod2o_steam_status", "Steam not started", 0);
+    // LAN mode (retail exe / COD2ONLINE_MODE=lan, mode.cpp): the Steam tab hides its lobby controls
+    // (joinserver.menu.patch: dvarTest "cod2o_steam_lan" hideDvar { "1" }) and only shows this note.
+    Dvar_RegisterInt("cod2o_steam_lan", mod_mode::lan() ? 1 : 0, 0, 1, 0);
+    Dvar_RegisterString("cod2o_steam_status", mod_mode::lan() ? LAN_NOTE : "Steam not started", 0);
     Dvar_RegisterString("cod2o_steam_selected", "", 0);
     Dvar_RegisterInt("cod2o_steam_selpw", 0, 0, 1, 0);
 
@@ -611,6 +616,11 @@ void install() {
 
     hooks::onSvInit(registerAll);
     hooks::onComInitDone([] {
+        if (mod_mode::lan()) {   // no SteamAPI, no Spacewar 480, no steam_api.dll load at all
+            log_info("steam: LAN mode, Steam layer not started (LAN browser and direct IP only)");
+            status(LAN_NOTE);
+            return;
+        }
         // +connect_lobby <id> (Steam "Join game" / invite launch form). The engine also runs
         // it as a console command later; cmdConnectLobby ignores that duplicate.
         cod2steam_id id = 0;

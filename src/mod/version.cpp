@@ -24,7 +24,9 @@ static char* g_lastDc = nullptr;
 
 static void registerDvars() {
     cod2::Dvar_RegisterString("cod2o_version", COD2O_VERSION, cod2::DVAR_ROM);
-    cod2::Dvar_RegisterString(VERSION_DVAR, COD2O_NAME " v" COD2O_VERSION " | 1.3", cod2::DVAR_ROM);
+    // LAN mode (mode.cpp) is marked so a troubleshooting screenshot shows which exe/mode runs.
+    cod2::Dvar_RegisterString(VERSION_DVAR, mod_mode::lan() ? COD2O_NAME " v" COD2O_VERSION " | 1.3 | LAN"
+                                                            : COD2O_NAME " v" COD2O_VERSION " | 1.3", cod2::DVAR_ROM);
 }
 
 static void patchMenus() {

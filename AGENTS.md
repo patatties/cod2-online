@@ -20,7 +20,8 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 ## Projectbesluiten (Peter, 2026-12-10)
 
 - Basis = de volledige Steam-installatie van CoD2 1.3 (AppID 2630): `C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2`.
-  `W:\Call of Duty 2` is een onvolledige oude kopie; die gebruiken we alleen voor profielen/saves. Beide mappen nooit wijzigen.
+  `W:\Call of Duty 2` is een onvolledige oude kopie; die gebruiken we alleen voor profielen/saves en als bron van de officiële retail-1.3-`CoD2MP_s.exe` (LAN-modus). Beide mappen nooit wijzigen.
+- **Steam alleen voor Steam-bezitters (Peter, 2026-12-10).** Wie CoD2 niet op Steam heeft, doet niet mee via Steam; het spel blijft werken in LAN/IP-modus voor wie een eigen retail-CD-key heeft. Nooit kopieerbeveiliging omzeilen (geen DRM-bypass, geen Steam-stub uitpakken/patchen, geen keygen, geen cracked/no-CD exe). Alleen de officiële retail-exe (SHA-256-check) wordt in LAN-modus gestart; de CD-key wordt nooit gelezen, gelogd of verstuurd. Details: `docs\LAUNCHER.md` "Play modes", `docs\STEAM.md`.
 - Geen third-party mods meegeleverd. Geen anti-cheat (PunkBuster valt weg).
 - Spelbestanden (iwd's, exe's, dll's van Activision) komen NOOIT in git of in een publieke release.
   De publieke repo + auto-update bevatten alleen de mod/patch-DLL en launcher; de complete 1-exe build is privÃ©
@@ -38,7 +39,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 - `build.bat` bouwt alles naar `build\mod\` (proxy `mss32.dll` met Steam-module, `patches\*.patch` uit `assets\patches\`;
   dev-only `main\zz_cod2online.iwd` gegenereerd uit de stock iwds van de Steam-install, nooit verscheept;
   `steam_api.dll` uit `third_party\steamworks\`, niet in git). Versie uit `VERSION`.
-- `tools\pack\make-full.bat` -> `build\CoD2Online.exe` (privé, bevat spelbestanden; `mss32.dll` van het spel wordt `mss32_orig.dll`).
+- `tools\pack\make-full.bat` -> `build\CoD2Online.exe` (privé, bevat spelbestanden; `mss32.dll` van het spel wordt `mss32_orig.dll`; de retail-exe gaat er als `CoD2MP_s_retail.exe` in). Launcher-wijziging = Peter heeft een nieuwe privé-exe nodig (feature-agents vervangen `W:\CoD2Online.exe` niet zelf, maar melden het).
 - Docs: `docs\ARCHITECTURE.md` (hooks, exe-adressen), `docs\FIXES.md`, `docs\STEAM.md`, `docs\LAUNCHER.md`.
 
 ## Testen
@@ -47,7 +48,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 - Automatische tests draaien het spel windowed, zonder geluid, zonder muis/toetsenbord-grab en bij voorkeur
   verborgen/offscreen, of als dedicated server. Nooit fullscreen spelen tijdens achtergrondtests.
 - Steam mag voor tests stil gestart worden: `steam.exe -silent` (akkoord Peter); nooit inloggen/uitloggen, Steam laten draaien.
-- `tests\run_background_test.ps1`: self-test, steamtest, launcher, dedicated (onzichtbare desktop). De Steam-DRM van CoD2MP_s.exe
+- `tests\run_background_test.ps1`: self-test, steamtest, launcher, dedicated (onzichtbare desktop), lan/lanplay (retail-exe in LAN-modus, `-RetailExe`, geen Steam nodig). De Steam-DRM van CoD2MP_s.exe
   vindt Steam alleen als de Steam-map in PATH staat (launcher en testscript zetten dat; zonder: "Failed to find Steam").
   Direct3D start niet op een onzichtbare desktop; daarom draaien client/sensitivity/widescreen/packed standaard in de
   offscreen testmodus (`COD2ONLINE_TESTMODE=1`, `src\mod\testmode.cpp`; screenshots via `cod2o_screenshot` uit de back buffer).

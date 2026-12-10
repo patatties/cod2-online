@@ -27,12 +27,58 @@ file's SHA-256, so the id changes with any content change. Paths are validated (
    so an interrupted run resumes and a present file with the right size is trusted. Progress window only when work is needed.
    Other cache ids are deleted afterwards. A named mutex serialises concurrent launchers.
 3. Menus (payload mode, also with `--verify-only`): `main\zz_cod2online.iwd` is generated from the stock iwds + `patches\*.patch`, see "Menus".
-4. Starts `CoD2MP_s.exe` (or `CoD2SP_s.exe` with `--sp`) in the cache dir, with manifest `--args` then the user's args (e.g. `+connect ip:port`), waits, returns its exit code.
+4. Picks the play mode (see "Play modes"), then starts the Steam `CoD2MP_s.exe` (steam) or the retail `CoD2MP_s_retail.exe` (lan)
+   (`CoD2SP_s.exe` with `--sp`, no mode logic) in the cache dir, with manifest `--args` then the user's args (e.g. `+connect ip:port`), waits, returns its exit code.
    Game settings/saves are NOT in the cache: the patch DLL redirects homepath to `Documents\My Games\CoD2-Online\`.
 
 Launcher flags (consumed, not passed to the game): `--verify-only` (extract/hash everything, do not start; no UI), `--repair` (hash all existing files and re-extract bad ones),
-`--no-ui`, `--no-update`, `--sp`, `--mp`, `--cache-dir <p>`, `--game-dir <p>` (Steam install override), `--version`.
-Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen).
+`--no-ui`, `--no-update`, `--sp`, `--mp`, `--cache-dir <p>`, `--game-dir <p>` (Steam install override), `--version`,
+`--lan` (force LAN mode), `--steam` (force Steam mode), `--detect-only` (log the mode decision, start nothing).
+Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
+`COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes").
+
+## Play modes (who may play, and how)
+Owner's rule (2026-12-10): whoever does not have the game on Steam must not take part via Steam, but the game keeps working in
+LAN/IP mode for legitimate retail owners. We never circumvent copy protection: no DRM bypass, no unwrapping/patching of the
+Steam stub, no CD-key generation, no cracked or no-CD exe. Only two legitimate ownership paths, decided by `launcher\mode.h`:
+
+| Mode | Who | Exe | What works |
+|---|---|---|---|
+| steam | Steam running + logged in + CoD2 (AppID 2630) in the library | Steam `CoD2MP_s.exe` (SteamStub DRM checks ownership itself) | Steam lobbies/relay (Spacewar 480) + LAN + direct IP |
+| lan | the player's own retail CD key | official retail 1.3 exe, packed as `CoD2MP_s_retail.exe` | LAN browser ("Local") + direct IP only; no SteamAPI init, no Spacewar, Steam tab shows only "Steam niet beschikbaar - LAN/IP" |
+| none | neither | - | a message explaining both options; nothing is started (exit 3) |
+
+Detection (offline, a few ms; `--detect-only` logs it):
+- Steam running: `HKCU\Software\Valve\Steam\ActiveProcess\pid` is a live process whose image is `steam.exe` (the value survives a crash);
+  logged in: `ActiveProcess\ActiveUser` != 0. In the library: `HKCU\Software\Valve\Steam\Apps\2630` exists or an `appmanifest_2630.acf`
+  is in a Steam library. Steam's real licence list is not readable offline, so this is a heuristic; the Steam exe's own DRM is the final check.
+- Retail exe: `CoD2MP_s_retail.exe` next to the Steam exe (private payload), or a retail `CoD2MP_s.exe` in `--game-dir` (own retail install).
+  It is only used if it is byte-for-byte the official file: 1,974,272 bytes, SHA-256 `8f482e647b250babe098c6e3deb10129f9a935d013e852c99689cf8dff0d12cc`
+  (`kRetailSha256`); anything else is logged and ignored.
+- CD key stored: the `codkey` value exists under `HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2` (or its UAC VirtualStore copy).
+  Only its presence is queried (`RegQueryValueEx` without a data buffer); the key is never read, logged or sent. The stock retail game
+  itself asks for the key (its stock CD-key prompt) and stores it there; we leave that stock behaviour alone.
+- Decision (auto): Steam usable -> steam. Else retail exe + key stored -> lan. Else retail exe, no key yet -> dialog "Do you own Call of Duty 2
+  with your own retail CD key? Start in LAN mode?" (Yes -> lan, the game asks for the key; No -> nothing started). Else -> none.
+  `--lan` / `--steam` force a mode (still only with the matching exe). `--no-ui` never asks: ask -> not started (exit 3).
+- Fallback: the launcher creates an event and passes its name in `COD2ONLINE_STARTED_EVENT`; the patch DLL sets it when the game reaches
+  WinMain, i.e. after the SteamStub check passed. If the Steam exe exits without it, the DRM refused (it has shown its own
+  "Failed to find Steam"/ownership message: that one dialog is accepted, we never touch the stub) and the launcher offers LAN mode
+  with the same Yes/No question (if a retail exe is present), or explains the two options.
+- The game gets `COD2ONLINE_MODE=steam|lan`. The DLL (`src\mod\mode.cpp`) treats the retail exe (PE header: 4 sections, entry RVA
+  0x17DB54) as lan whatever the variable says. In lan mode `cod2steam_init` is never called (no `steam_api.dll` load, no AppID 480),
+  `cod2o_steam_lan` = 1 hides the Steam tab's lobby controls (`dvarTest`/`hideDvar` in `joinserver.menu.patch`) and the version
+  text says `| LAN`. The child gets the Steam folder on PATH only in steam mode.
+
+Payload: `tools\pack\make-full.bat` stages `W:\Call of Duty 2\CoD2MP_s.exe` (the owner's old retail install, read only; override
+`COD2_RETAIL_EXE`) as `CoD2MP_s_retail.exe` after checking its SHA-256 (any other file: build error). Activision file: never in git
+(`.gitignore` `CoD2MP_s*.exe`) or a public release; the public mod-only variant has no retail exe (LAN mode only via `--game-dir <own retail install>`).
+
+Authenticity of that retail exe (checked 2026-12-10, without running anything but our DLL's own in-process compare): PE time stamp
+2006-05-02, linker 7.10, four standard sections, no overlay, PDB path `c:\builds\pc_1.3_1_1\...`, build string `pc_1.3_1_1`, all stock
+CD-key strings and code present, no crack-group strings; byte-identical (git blob SHA-1 `5abdd429...`) to the `bin/windows/CoD2MP_s.exe`
+that the CoD2x project publishes as the 1.3 retail binary; and its whole `.text` (1,645,581 bytes) and `.data` are identical to the
+unpacked image of Valve's Steam exe (only imports, debug directory and resources differ), so no CD-key/no-CD code patch is in it.
 
 ## Auto-update (mod only)
 Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `github.com/patatties/cod2-online`; procedure in `docs\RELEASING.md`.
@@ -72,6 +118,7 @@ payload or mod update). After extraction/overlay/Steam seeding, inside the extra
 ## Final layout (both modes)
 ```
 <game dir>\CoD2MP_s.exe, gfx_d3d_mp_x86_s.dll, ...   (Activision, unchanged)
+<game dir>\CoD2MP_s_retail.exe  private exe only: the official retail 1.3 exe (LAN mode, see "Play modes")
 <game dir>\mss32.dll         our proxy (build\mod)
 <game dir>\mss32_orig.dll    the game's own Miles mss32.dll, renamed at pack time (pack --rename) or by the launcher
 <game dir>\steam_api.dll     third_party\steamworks\redistributable_bin (build\mod)
@@ -98,6 +145,6 @@ pack.exe default excludes also drop `players\` (profiles), `mods\` (third-party 
   installer detection never elevates the 3.4 GB 32-bit exe; pack.exe's icon update keeps it. An elevated launcher is logged as a warning.
 ## Tests (background only; see CLAUDE.md)
 `tests\run_background_test.ps1` cases `launcher` and `update` (dummy game + fake Steam folder: links, cdpath fallback, env, rename, Steam folder unchanged, menu generation with fake zip iwds + a synthetic patch;
-real Steam install --verify-only incl. the hash of every generated menu), `-FullExe` (full exe --verify-only into a scratch cache: generated menu, icon resource).
+real Steam install --verify-only incl. the hash of every generated menu), `-FullExe` (full exe --verify-only into a scratch cache: generated menu, icon resource, packed retail exe + mode detection), play mode (decision table, steam/none/ask starts, failed-DRM fallback, gathering from a fake Steam/Activision registry key and a fake running steam.exe, official-retail-exe check), `lan` / `lanplay` (retail exe in LAN mode offscreen: no SteamAPI, Steam tab note; retail dedicated server; LAN browser + direct IP connect in both modes).
 Packer/extractor tested with fake stage (random + compressible + empty + unicode names + excluded files), corruption repair, deleted-file restore, old-cache cleanup,
 dummy exe start with arg passthrough (exit code propagated), mod-only and no-payload modes, plus one full-size pack/extract/verify. `build\launcher\CoD2MP_s.exe` is the dummy game.

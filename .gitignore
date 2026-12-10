@@ -13,8 +13,8 @@ out/
 *.iwd.tmp
 *.menu
 *.gsc
-CoD2MP_s.exe
-CoD2SP_s.exe
+CoD2MP_s*.exe
+CoD2SP_s*.exe
 gfx_d3d*_x86_s.dll
 mss32.dll
 miles/

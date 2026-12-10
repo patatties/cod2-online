@@ -42,6 +42,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 - Automatische tests draaien het spel windowed, zonder geluid, zonder muis/toetsenbord-grab en bij voorkeur
   verborgen/offscreen, of als dedicated server. Nooit fullscreen spelen tijdens achtergrondtests.
 - Steam mag voor tests stil gestart worden: `steam.exe -silent` (akkoord Peter); nooit inloggen/uitloggen, Steam laten draaien.
-- `tests\run_background_test.ps1`: self-test, steamtest, launcher. LET OP: de Steam-DRM van CoD2MP_s.exe weigert op een
-  onzichtbare desktop ("Failed to find Steam"), dus speltests in het echte spel vragen de gebruiker (`-UserDesktop`) of Peter zelf.
+- `tests\run_background_test.ps1`: self-test, steamtest, launcher, dedicated (onzichtbare desktop). De Steam-DRM van CoD2MP_s.exe
+  vindt Steam alleen als de Steam-map in PATH staat (launcher en testscript zetten dat; zonder: "Failed to find Steam").
+  Direct3D start niet op een onzichtbare desktop, dus client/packed vragen `-UserDesktop` (gebruiker of Peter zelf).
 - `build\steam\steamtest.exe --online` test lobby maken/zoeken/joinen met echte Steam.

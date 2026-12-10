@@ -1,4 +1,4 @@
-# Steam layer (src/steam)
+﻿# Steam layer (src/steam)
 
 Lobbies, server browser, invites, rich presence and a P2P relay for CoD2 Online, on
 Spacewar (AppID 480). Plain C, no SDK headers, `steam_api.dll` loaded at runtime.
@@ -48,7 +48,11 @@ to start. So:
 Observed 2026-12-10 (Steam running, logged in): `steamtest --online` (Spacewar 480) works: init,
 lobby create, lobby list (own lobby appears after 1-2 refreshes, Steam's search index lags a few
 seconds), lobby data round trip, join own lobby. The game itself could not be run in the background
-test: on an invisible desktop the DRM stub shows "Failed to find Steam" even with Steam running
+test: the DRM stub showed "Failed to find Steam" even with Steam running. Cause (found 2026-12-10, also seen by the
+owner double-clicking CoD2Online.exe): the stub only finds Steam when the Steam client folder (steamclient.dll,
+tier0_s.dll, vstdlib_s.dll) is on the DLL search path. The launcher appends it to the game's PATH
+(`ChildEnvironment`, folder of `HKCU\Software\Valve\Steam\ActiveProcess\SteamClientDll`, else `SteamPath`);
+the test script does the same. Not the desktop, not elevation. Earlier note, now explained:
 (it does not see the Steam client from another desktop). Game runs therefore need the user's
 desktop (`run_background_test.ps1 -UserDesktop`, owner's decision); the DRM interplay with 480 in
 a running game is still unverified.
@@ -250,9 +254,8 @@ FriendGameInfo_t (lobby @16, 24 B), CallbackMsg_t (16 B), SteamAPICallCompleted_
 
 ## Open issues
 
-- Game runtime with Steam (DRM 2630 + SteamAPI 480 in one process, Steam tab, hosting, joining) is unverified:
-  the background test cannot start the game on an invisible desktop (DRM "Failed to find Steam"); needs a run on
-  the user's desktop (`run_background_test.ps1 -UserDesktop`) or manual play.
+- Game runtime with Steam: DRM 2630 + SteamAPI 480 in one process verified 2026-12-10 (client main menu with Steam tab,
+  dedicated server; `run_background_test.ps1`, client/packed with `-UserDesktop`). Hosting/joining in game still unverified.
 - The invite overlay only works if Steam injected its overlay (games launched by Steam); otherwise invite from the friends list.
 
 - Run `build\steam\steamtest.exe --online` once with Steam running; then a two-account test of

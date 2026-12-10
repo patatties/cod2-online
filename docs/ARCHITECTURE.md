@@ -1,4 +1,4 @@
-# CoD2 Online core DLL - architecture
+﻿# CoD2 Online core DLL - architecture
 
 ## Loading
 
@@ -26,7 +26,7 @@ Call of Duty 2\
   `LoadLibraryA/GetProcAddress/VirtualAlloc/VirtualFree`, entry stub at `0x019B3A34`.
 * The stub unpacks the image, then loads the imports (this is when `mss32.dll` and our
   `DllMain` run), then checks for a running Steam client (`Failed to find Steam` message box
-  otherwise), then starts the CRT. The stub does not enter through the PE entry point
+  otherwise; it also needs the Steam client folder on PATH, which the launcher adds), then starts the CRT. The stub does not enter through the PE entry point
   `0x0057DB54`, so the DLL hooks the CRT's call to WinMain instead (`0x0057DCD3`).
 * The unpacked image is byte-identical at every address used here to the retail 1.3 exe
   (`"pc_1.3_1_1"` at `0x0059B6C0`, checked at load). CoD2x addresses therefore apply.

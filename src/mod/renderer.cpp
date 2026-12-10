@@ -111,7 +111,6 @@ typedef UINT(STDMETHODCALLTYPE* GetAdapterModeCountFn)(IDirect3D9*, UINT, D3DFOR
 typedef HRESULT(STDMETHODCALLTYPE* EnumAdapterModesFn)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
 static GetAdapterModeCountFn g_getAdapterModeCount = NULL;
 static EnumAdapterModesFn g_enumAdapterModes = NULL;
-static void* g_vtable[17];  // IDirect3D9 has 17 methods
 
 static std::vector<D3DDISPLAYMODE> g_modes;
 static UINT g_modesAdapter = ~0u;
@@ -172,18 +171,25 @@ static HRESULT STDMETHODCALLTYPE hookEnumAdapterModes(IDirect3D9* d3d, UINT adap
     return D3D_OK;
 }
 
+// The two slots are patched in d3d9.dll's own vtable. A private copy of the table (17 IDirect3D9
+// methods) crashed: the object is really an IDirect3D9Ex and d3d9.dll calls its own methods past
+// slot 16 through the object's vtable (call to NULL in d3d9.dll, observed 2026-12-10, Windows 11).
 static IDirect3D9* WINAPI hookDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = g_direct3DCreate9(sdk);
     if (d3d) {
         void** vt = *(void***)d3d;
-        if (vt != g_vtable) {  // refresh every time: d3d9.dll may be reloaded by vid_restart
-            memcpy(g_vtable, vt, sizeof(g_vtable));
-            g_getAdapterModeCount = (GetAdapterModeCountFn)vt[6];
-            g_enumAdapterModes = (EnumAdapterModesFn)vt[7];
-            g_vtable[6] = (void*)hookGetAdapterModeCount;
-            g_vtable[7] = (void*)hookEnumAdapterModes;
+        if (vt[6] != (void*)hookGetAdapterModeCount) {  // again after a d3d9.dll reload (vid_restart)
+            DWORD old;
+            if (VirtualProtect(&vt[6], 2 * sizeof(void*), PAGE_READWRITE, &old)) {
+                g_getAdapterModeCount = (GetAdapterModeCountFn)vt[6];
+                g_enumAdapterModes = (EnumAdapterModesFn)vt[7];
+                vt[6] = (void*)hookGetAdapterModeCount;
+                vt[7] = (void*)hookEnumAdapterModes;
+                VirtualProtect(&vt[6], 2 * sizeof(void*), old, &old);
+            } else {
+                log_error("display modes: d3d9 vtable not writable (%lu), list not trimmed", GetLastError());
+            }
         }
-        *(void***)d3d = g_vtable;  // only this object uses the wrapped table
     }
     return d3d;
 }

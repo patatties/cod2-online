@@ -45,6 +45,10 @@
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
     steamonline steamtest --online: lobby create/list/join own lobby (Spacewar 480).
   Without Steam those are reported SKIPPED (-RequireRuntime turns that into a fail).
+  Game processes get the Steam client folder appended to PATH, as the launcher does: the Steam DRM of
+  CoD2MP_s.exe shows "Failed to find Steam" without it (any desktop). -UserDesktop runs the game cases
+  on the user's desktop (minimized, no activation) instead of the invisible one; client and packed need it
+  (Direct3D does not start on an invisible desktop), dedicated runs hidden.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1
@@ -113,6 +117,7 @@ public static class HiddenLauncher {
     public static string Run(string exe, string args, string cwd, string desktopName, int timeoutMs, out int pid) {
         pid = 0;
         IntPtr desk = IntPtr.Zero;
+        if (string.IsNullOrEmpty(desktopName)) desktopName = null;   // PowerShell passes $null as ""
         if (desktopName != null) {
             desk = CreateDesktopW(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /*GENERIC_ALL*/, IntPtr.Zero);
             if (desk == IntPtr.Zero) throw new Exception("CreateDesktop failed: " + Marshal.GetLastWin32Error());
@@ -199,14 +204,24 @@ function Check($ok, $what) {
 }
 function Skip($what) { Write-Host "  SKIP  $what"; $script:skipped += $what }
 
+# Folder of the Steam client (as the launcher's SteamClientDir): running client's SteamClientDll, else SteamPath.
+function Get-SteamClientDir {
+    $d = (Get-ItemProperty "HKCU:\Software\Valve\Steam\ActiveProcess" -ErrorAction SilentlyContinue).SteamClientDll
+    if ($d) { $d = Split-Path ($d -replace "/", "\") -Parent }
+    if (-not $d -or -not (Test-Path "$d\steamclient.dll")) { $d = (Get-ItemProperty "HKCU:\Software\Valve\Steam" -ErrorAction SilentlyContinue).SteamPath -replace "/", "\" }
+    if ($d -and (Test-Path "$d\steamclient.dll")) { return $d.TrimEnd("\") }
+    return $null
+}
+
 function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game) {
     $desk = if ($Game -and $UserDesktop) { $null } else { "CoD2OnlineTest_$PID" }
-    foreach ($k in $envVars.Keys) { Set-Item "Env:$k" $envVars[$k] }
+    $saved = @{}
+    foreach ($k in $envVars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "Env:$k" $envVars[$k] }
     $procId = 0
     try {
         $result = [HiddenLauncher]::Run($exe, $exeArgs, $cwd, $desk, $TimeoutSec * 1000, [ref]$procId)
     } finally {
-        foreach ($k in $envVars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+        foreach ($k in $envVars.Keys) { if ($null -ne $saved[$k]) { Set-Item "Env:$k" $saved[$k] } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
     }
     Write-Host "  process $procId -> $result"
     return $result
@@ -219,6 +234,8 @@ function Invoke-Game($homeName, $gameArgs, $envVars) {
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     $before = Get-Snapshot $game
     $envVars["COD2ONLINE_HOME"] = $home_
+    $sd = Get-SteamClientDir   # what the launcher adds for the Steam DRM (started directly here, without launcher)
+    if ($sd) { $envVars["PATH"] = "$env:PATH;$sd" }
     $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars -Game
     $log = Join-Path $home_ "cod2online.log"
     $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
@@ -353,6 +370,11 @@ if (Want "launcher") {
     Check ($args_ -match "\+set test 1") "user args passed through"
     Check ($args_ -notmatch "fs_cdpath|fs_basepath") "same volume: no fs_cdpath/fs_basepath override"
     Check ($args_ -match "env SteamAppId=<unset>" -and $args_ -match "env SteamGameId=<unset>") "SteamAppId/SteamGameId=480 not passed to the game (DRM 2630)"
+    $sd = Get-SteamClientDir
+    if ($sd) {
+        $pathLine = ([regex]::Match($args_, "(?m)^env PATH=(.*)$")).Groups[1].Value.Trim()
+        Check (@($pathLine -split ";" | Where-Object { $_.TrimEnd("\") -ieq $sd }).Count -eq 1 -and $pathLine.StartsWith($env:PATH.TrimEnd(";"))) "Steam client folder appended to the game's PATH once ($sd; Steam DRM)"
+    } else { Skip "PATH: Steam client folder (Steam not installed)" }
     Check ((Get-Content "$root\mss32_orig.dll" -Raw) -eq "original miles") "Steam mss32.dll copied as mss32_orig.dll"
     Check ((Get-FileHash "$root\mss32.dll").Hash -eq (Get-FileHash "$modStage\mss32.dll").Hash) "our proxy mss32.dll not overwritten"
     Check ((Test-Path "$root\steam_api.dll") -and (Test-Path "$root\patches\joinserver.menu.patch")) "steam_api.dll + patches\joinserver.menu.patch in place"
@@ -555,14 +577,14 @@ $runtime = @("client", "dedicated", "packed", "steamonline") | Where-Object { Wa
 if ($runtime -and -not (Test-SteamRunning)) {
     $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
 } elseif (-not $UserDesktop) {
-    # Observed 2026-12-10 with Steam running and logged in: on an invisible desktop the Steam DRM
-    # of CoD2MP_s.exe still shows "Failed to find Steam" (it does not see the Steam client from
-    # another desktop). In-game runs need the user's desktop: -UserDesktop (owner's decision;
-    # the window is windowed, minimized/no-activate, silent, mouse off, but it is on screen).
-    $runtimeWhy = "game cases need -UserDesktop: the Steam DRM does not find Steam from an invisible desktop"
-    $steamOnly = @($runtime | Where-Object { $_ -eq "steamonline" })
-    foreach ($c in @($runtime | Where-Object { $_ -ne "steamonline" })) { Skip "$c ($runtimeWhy)" }
-    $runtime = $steamOnly
+    # 2026-12-10: the earlier "Failed to find Steam" on the invisible desktop was not the desktop: the DRM
+    # needs the Steam client folder on PATH (Get-SteamClientDir / launcher ChildEnvironment). With it the DRM
+    # passes there too and the dedicated server runs fully hidden, but Direct3D does not initialise on an
+    # invisible desktop (WIN_DIRECTX_INIT_BODY), so the renderer cases need the user's desktop (-UserDesktop;
+    # owner's decision: windowed, minimized/no-activate, silent, mouse off).
+    $runtimeWhy = "needs -UserDesktop: Direct3D does not initialise on an invisible desktop"
+    foreach ($c in @($runtime | Where-Object { $_ -in @("client", "packed") })) { Skip "$c ($runtimeWhy)" }
+    $runtime = @($runtime | Where-Object { $_ -notin @("client", "packed") })
     $runtimeWhy = $null
 }
 if ($runtimeWhy) {

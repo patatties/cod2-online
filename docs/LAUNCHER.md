@@ -1,4 +1,4 @@
-# CoD2 Online launcher + packer
+﻿# CoD2 Online launcher + packer
 
 `CoD2Online.exe` = native x86 launcher stub (`launcher\`) + payload appended as PE overlay (built by `tools\pack`).
 No runtime dependencies; compression is the Windows Compression API (LZMS), hashes are CNG SHA-256.
@@ -92,6 +92,10 @@ pack.exe default excludes also drop `players\` (profiles), `mods\` (third-party 
   Steam install's iwds.
 - Deleting a cache never touches link targets (read-only attribute is only cleared when a delete fails).
 - The child environment never carries `SteamAppId`/`SteamGameId`/`SteamOverlayGameId` other than 2630 (docs\STEAM.md, AppID).
+- The child's PATH gets the Steam client folder appended (both modes): without it the SteamStub DRM shows "Failed to find Steam"
+  even with Steam running (docs\STEAM.md, AppID).
+- Manifest `launcher\launcher.manifest` (embedded by `launcher\build.bat`): `asInvoker` + Windows 10/11 supportedOS, so Windows
+  installer detection never elevates the 3.4 GB 32-bit exe; pack.exe's icon update keeps it. An elevated launcher is logged as a warning.
 ## Tests (background only; see CLAUDE.md)
 `tests\run_background_test.ps1` cases `launcher` and `update` (dummy game + fake Steam folder: links, cdpath fallback, env, rename, Steam folder unchanged, menu generation with fake zip iwds + a synthetic patch;
 real Steam install --verify-only incl. the generated joinserver.menu hash), `-FullExe` (full exe --verify-only into a scratch cache: generated menu, icon resource).

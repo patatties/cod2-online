@@ -371,11 +371,42 @@ static bool SeedEngineFiles(const ws& steam, const ws& root, const Payload& p) {
     return fallback;
 }
 
+// Folder of the Steam client (steamclient.dll, tier0_s.dll, vstdlib_s.dll): the running client's SteamClientDll,
+// else the registry install path. Empty if Steam is not installed.
+static ws SteamClientDir() {
+    ws d = RegStr(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"SteamClientDll", 0);
+    for (auto& c : d) if (c == L'/') c = L'\\';
+    size_t sl = d.find_last_of(L'\\');
+    d = sl == ws::npos ? ws() : d.substr(0, sl);
+    if (d.empty() || GetFileAttributesW((d + L"\\steamclient.dll").c_str()) == INVALID_FILE_ATTRIBUTES) {
+        d = RegStr(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", 0);
+        for (auto& c : d) if (c == L'/') c = L'\\';
+    }
+    while (!d.empty() && d.back() == L'\\') d.pop_back();
+    if (d.empty() || GetFileAttributesW((d + L"\\steamclient.dll").c_str()) == INVALID_FILE_ATTRIBUTES) return ws();
+    return d;
+}
+static bool PathListHas(const ws& list, const ws& dir) {
+    ws l = Lower(list), d = Lower(dir); size_t p = 0;
+    while (p <= l.size()) {
+        size_t e = l.find(L';', p); if (e == ws::npos) e = l.size();
+        ws item = l.substr(p, e - p); while (!item.empty() && item.back() == L'\\') item.pop_back();
+        if (item == d) return true;
+        p = e + 1;
+    }
+    return false;
+}
+
+// The child gets the Steam client folder appended to PATH. The SteamStub DRM of CoD2MP_s.exe loads steamclient.dll
+// before WinMain; it fails unless the Steam folder is on the DLL search path (most likely steamclient.dll's own
+// imports tier0_s.dll/vstdlib_s.dll are not found otherwise). Without it the stub shows "Failed to find Steam"
+// even with Steam running (observed 2026-12-10; any desktop, not elevated).
 // The child must not inherit a foreign Steam AppID: the Steam DRM of CoD2MP_s.exe checks AppID 2630 before
 // WinMain, and Spacewar (480) is only set in-process by the patch DLL right before SteamAPI init (docs\STEAM.md).
 // When the launcher itself was started by Steam (e.g. as a non-Steam shortcut) these variables name another app.
 static std::vector<wchar_t> ChildEnvironment() {
     std::vector<wchar_t> env;
+    ws steamDir = SteamClientDir(); bool pathSeen = false;
     LPWCH block = GetEnvironmentStringsW();
     for (LPWCH p = block; p && *p; p += wcslen(p) + 1) {
         ws var = p; size_t eq = var.find(L'=', 1);
@@ -384,9 +415,15 @@ static std::vector<wchar_t> ChildEnvironment() {
             Log("not passing %s=%s to the game", A(var.substr(0, eq)).c_str(), A(val).c_str());
             continue;
         }
+        if (key == L"path" && !steamDir.empty()) {
+            pathSeen = true;
+            if (!PathListHas(val, steamDir)) { var += (val.empty() || val.back() == L';' ? L"" : L";") + steamDir; Log("PATH for the game: + %s (Steam DRM)", A(steamDir).c_str()); }
+        }
         env.insert(env.end(), var.begin(), var.end()); env.push_back(0);
     }
     if (block) FreeEnvironmentStringsW(block);
+    if (!pathSeen && !steamDir.empty()) { ws var = L"Path=" + steamDir; env.insert(env.end(), var.begin(), var.end()); env.push_back(0); Log("PATH for the game: %s (Steam DRM)", A(steamDir).c_str()); }
+    if (steamDir.empty()) Log("Steam client folder not found (registry); the game's Steam DRM will likely fail");
     if (env.empty()) env.push_back(0);
     env.push_back(0);
     return env;
@@ -503,6 +540,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (hasPayload && !p.ix.args.empty()) cmd += L" " + W(p.ix.args);
     if (!extra.empty() && hasPayload) cmd += L" " + extra;
     if (!pass.empty()) cmd += L" " + pass;
+    {   // the manifest says asInvoker; an elevated launcher (Run as administrator) would start an elevated game, which
+        // may not reach the user's non-elevated Steam client
+        HANDLE tok; TOKEN_ELEVATION el = {}; DWORD n = 0;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            if (GetTokenInformation(tok, TokenElevation, &el, sizeof el, &n) && el.TokenIsElevated)
+                Log("warning: running elevated (as administrator); start CoD2Online.exe normally if Steam is not found");
+            CloseHandle(tok);
+        }
+    }
     Log("start: %s", A(cmd).c_str());
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
     std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);

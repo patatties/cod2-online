@@ -53,6 +53,7 @@ param(
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
     [switch]$FullExe,
+    [switch]$UserDesktop,
     [switch]$RequireRuntime
 )
 $ErrorActionPreference = "Stop"
@@ -108,8 +109,11 @@ public static class HiddenLauncher {
     // returns "exit:<code>" or "timeout" (job terminated: only processes started here).
     public static string Run(string exe, string args, string cwd, string desktopName, int timeoutMs, out int pid) {
         pid = 0;
-        IntPtr desk = CreateDesktopW(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /*GENERIC_ALL*/, IntPtr.Zero);
-        if (desk == IntPtr.Zero) throw new Exception("CreateDesktop failed: " + Marshal.GetLastWin32Error());
+        IntPtr desk = IntPtr.Zero;
+        if (desktopName != null) {
+            desk = CreateDesktopW(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /*GENERIC_ALL*/, IntPtr.Zero);
+            if (desk == IntPtr.Zero) throw new Exception("CreateDesktop failed: " + Marshal.GetLastWin32Error());
+        }
         IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
         try {
             var lim = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
@@ -135,7 +139,7 @@ public static class HiddenLauncher {
                 WaitForSingleObject(pi.hProcess, 10000);
                 return "timeout";
             } finally { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-        } finally { CloseHandle(job); CloseDesktop(desk); }
+        } finally { CloseHandle(job); if (desk != IntPtr.Zero) CloseDesktop(desk); }
     }
 }
 "@
@@ -192,11 +196,12 @@ function Check($ok, $what) {
 }
 function Skip($what) { Write-Host "  SKIP  $what"; $script:skipped += $what }
 
-function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars) {
+function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game) {
+    $desk = if ($Game -and $UserDesktop) { $null } else { "CoD2OnlineTest_$PID" }
     foreach ($k in $envVars.Keys) { Set-Item "Env:$k" $envVars[$k] }
     $procId = 0
     try {
-        $result = [HiddenLauncher]::Run($exe, $exeArgs, $cwd, "CoD2OnlineTest_$PID", $TimeoutSec * 1000, [ref]$procId)
+        $result = [HiddenLauncher]::Run($exe, $exeArgs, $cwd, $desk, $TimeoutSec * 1000, [ref]$procId)
     } finally {
         foreach ($k in $envVars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     }
@@ -211,7 +216,7 @@ function Invoke-Game($homeName, $gameArgs, $envVars) {
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     $before = Get-Snapshot $game
     $envVars["COD2ONLINE_HOME"] = $home_
-    $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars
+    $result = Invoke-Hidden (Join-Path $game "CoD2MP_s.exe") $gameArgs $game $envVars -Game
     $log = Join-Path $home_ "cod2online.log"
     $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
     return @{ Result = $result; Log = $text; Home = $home_; New = (Get-NewFiles $before (Get-Snapshot $game)) }
@@ -373,7 +378,20 @@ if ($FullExe) {
 # ---------------------------------------------------------------- runtime cases (need Steam)
 $runtime = @("client", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
 if ($runtime -and -not (Test-SteamRunning)) {
-    foreach ($c in $runtime) { Skip "$c (Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam yourself, then re-run)" }
+    $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
+} elseif (-not $UserDesktop) {
+    # Observed 2026-12-10 with Steam running and logged in: on an invisible desktop the Steam DRM
+    # of CoD2MP_s.exe still shows "Failed to find Steam" (it does not see the Steam client from
+    # another desktop). In-game runs need the user's desktop: -UserDesktop (owner's decision;
+    # the window is windowed, minimized/no-activate, silent, mouse off, but it is on screen).
+    $runtimeWhy = "game cases need -UserDesktop: the Steam DRM does not find Steam from an invisible desktop"
+    $steamOnly = @($runtime | Where-Object { $_ -eq "steamonline" })
+    foreach ($c in @($runtime | Where-Object { $_ -ne "steamonline" })) { Skip "$c ($runtimeWhy)" }
+    $runtime = $steamOnly
+    $runtimeWhy = $null
+}
+if ($runtimeWhy) {
+    foreach ($c in $runtime) { Skip "$c ($runtimeWhy)" }
     if ($RequireRuntime) { $script:failed++ }
     $runtime = @()
 }
@@ -411,7 +429,7 @@ if ($runtime -contains "packed") {
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     $steamBefore = Get-Snapshot $GameDir
     $pcache = Join-Path $pt "cache"
-    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$pcache`" --game-dir `"$GameDir`" $common +set r_fullscreen 0 +set r_mode 640x480 +wait 600 +quit" $pt @{ COD2ONLINE_HOME = $home_; COD2ONLINE_HEADLESS = "1" }
+    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$pcache`" --game-dir `"$GameDir`" $common +set r_fullscreen 0 +set r_mode 640x480 +wait 600 +quit" $pt @{ COD2ONLINE_HOME = $home_; COD2ONLINE_HEADLESS = "1" } -Game
     $r = @{ Result = $res; Log = $(if (Test-Path "$home_\cod2online.log") { Get-Content "$home_\cod2online.log" -Raw } else { "" }) }
     Check-GameLog $r -Client
     Check ($r.Log -match [regex]::Escape("game folder: $pcache")) "game runs from the launcher cache dir"

@@ -27,13 +27,28 @@ Launcher flags (consumed, not passed to the game): `--verify-only` (extract/hash
 `--no-ui`, `--sp`, `--mp`, `--cache-dir <p>`, `--game-dir <p>` (Steam install override), `--version`.
 Env: `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen).
 
-## Steam mode (public variant)
-- No payload at all: runs the Steam install directly.
-- Mod-only payload (NeedsSteamBase): Steam install found via registry `SteamPath` + `libraryfolders.vdf` + `appmanifest_2630.acf`. The mod files are extracted to the cache dir,
-  the engine `*.exe`/`*.dll` + `miles\` are **copied** from the Steam install into it (never modified there), and the game is started from the cache dir with
-  `+set fs_basepath "<steam install>"`. OPEN: the DLL agent must confirm fs_basepath makes the engine find `main\*.iwd` in the Steam dir while exe/mod DLL live in the cache dir
-  (and how the mod DLL gets loaded alongside).
+## Final layout (both modes)
+```
+<game dir>\CoD2MP_s.exe, gfx_d3d_mp_x86_s.dll, ...   (Activision, unchanged)
+<game dir>\mss32.dll         our proxy (build\mod)
+<game dir>\mss32_orig.dll    the game's own Miles mss32.dll, renamed at pack time (pack --rename) or by the launcher
+<game dir>\steam_api.dll     third_party\steamworks\redistributable_bin (build\mod)
+<game dir>\main\iw_*.iwd ... stock data;  main\zz_cod2online.iwd  our menus (build\mod)
+```
+`build.bat` stages `build\mod`; `tools\pack\make-full.bat` = `--stage <Steam CoD2> --rename mss32.dll=mss32_orig.dll --stage build\mod`.
+pack.exe default excludes also drop `players\` (profiles), `mods\` (third-party mods) and `steam_appid.txt`.
 
+## Steam mode (public variant)
+- No payload at all: runs the Steam install directly (stock game, no mod).
+- Mod-only payload (NeedsSteamBase): Steam install found via registry `SteamPath` + `libraryfolders.vdf` + `appmanifest_2630.acf`. The mod files are extracted to the cache dir,
+  then (inside the extract mutex) the Steam install's top-level files and `miles\` are **copied** (never `servercache.dat`, logs, `instscript.vdf`, `steam_appid.txt`;
+  never over a mod file; `mss32.dll` -> `mss32_orig.dll`) and `main\*.iwd` are **hard-linked** (no copy, no admin, read-only use). The cache dir is the game's
+  fs_basepath; the DLL points fs_homepath to `Documents\My Games\CoD2-Online`, so nothing is written to the Steam folder (same approach as the DLL test folder).
+- Cache on another volume than the Steam library (hard link fails): no links; the game gets `+set fs_cdpath "<steam install>"` (the engine reads paks from
+  fs_cdpath in FS_Startup, `0x00425486`, and never writes there). Our iwd still comes from the cache dir (fs_basepath).
+- Deleting a cache never touches link targets (read-only attribute is only cleared when a delete fails).
+- The child environment never carries `SteamAppId`/`SteamGameId`/`SteamOverlayGameId` other than 2630 (docs\STEAM.md, AppID).
 ## Tests (background only; see CLAUDE.md)
+`tests\run_background_test.ps1` case `launcher` (dummy game + fake Steam folder: links, cdpath fallback, env, rename, Steam folder unchanged; real Steam install --verify-only), `-FullExe` (full exe --verify-only into a scratch cache).
 Packer/extractor tested with fake stage (random + compressible + empty + unicode names + excluded files), corruption repair, deleted-file restore, old-cache cleanup,
 dummy exe start with arg passthrough (exit code propagated), mod-only and no-payload modes, plus one full-size pack/extract/verify. `build\launcher\CoD2MP_s.exe` is the dummy game.

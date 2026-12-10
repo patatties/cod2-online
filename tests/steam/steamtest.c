@@ -348,13 +348,22 @@ static void test_online(void)
     si.players = 3;
     cod2steam_host_update(&si);
 
-    cod2steam_browse_refresh();
-    CHECK(wait_event(COD2STEAM_EV_BROWSE_DONE, &ev, 20000) &&
-          cod2steam_browse_state() == COD2STEAM_BROWSE_READY, "lobby list ready (%d entries)", cod2steam_browse_count());
-    for (i = 0; cod2steam_browse_get(i, &e); i++) {
-        printf("       #%d %s %s %s %d/%d ping=%d friend=%d ver=%s relay=%d\n", i, e.hostname, e.map,
-               e.gametype, e.players, e.max_players, e.ping_ms, e.friend_lobby, e.version, e.relay);
-        if (e.lobby == cod2steam_host_lobby()) found = i;
+    /* Steam's lobby search index lags a few seconds behind CreateLobby/SetLobbyData:
+     * refresh up to 6 times, 3 s apart. */
+    {
+        int attempt, ready = 0;
+        for (attempt = 0; attempt < 6 && found < 0; attempt++) {
+            if (attempt) { DWORD t0 = GetTickCount(); while (GetTickCount() - t0 < 3000) { cod2steam_run_frame(); Sleep(20); } }
+            cod2steam_browse_refresh();
+            ready = wait_event(COD2STEAM_EV_BROWSE_DONE, &ev, 20000) && cod2steam_browse_state() == COD2STEAM_BROWSE_READY;
+            for (i = 0; cod2steam_browse_get(i, &e); i++) {
+                printf("       #%d %s %s %s %d/%d ping=%d friend=%d ver=%s relay=%d\n", i, e.hostname, e.map,
+                       e.gametype, e.players, e.max_players, e.ping_ms, e.friend_lobby, e.version, e.relay);
+                if (e.lobby == cod2steam_host_lobby()) found = i;
+            }
+            printf("       refresh %d: %d entries\n", attempt + 1, cod2steam_browse_count());
+        }
+        CHECK(ready, "lobby list ready (%d entries)", cod2steam_browse_count());
     }
     CHECK(found >= 0, "own lobby in list");
     if (found >= 0) {

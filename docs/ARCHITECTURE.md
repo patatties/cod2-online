@@ -56,7 +56,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -139,6 +139,12 @@ self-test (`COD2ONLINE_SELFTEST=1`) reports them without starting the game.
 | `0x00466200` | crash marker file name (`"__%s"` pushed at `0x0046624F`, buffer `0x00D53E88`) |
 | `0x004B8DD0` | voice mixer init (black-screen fix) |
 | `0x004BB730` / `0x004BD3E0` | PunkBuster client / server DLL loader |
+| `0x00537470` / `537600` / `537B00` | UI_FeederCount / FeederItemText / FeederSelection (Steam tab, see docs/STEAM.md) |
+| `0x0053AC30` / `0x0053E4E0` | Menus_FindByName(dc, name) / Menus_Open(dc, menu) |
+| `0x00609FE0` | client connection state (8 = active) |
+| `0x0068A410` | cls.servername (last `connect` address) |
+| `0x004346B2` / `0x004326C0` | `push` imm of the `quit` handler / Com_Quit_f |
+| `0x00B1A4A0` | dvar_t* fs_cdpath (INIT, read-only pak path, used by the launcher fallback) |
 
 gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 
@@ -161,4 +167,5 @@ powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1
 ```
 See the header of `tests\run_background_test.ps1` for what runs where. Environment
 variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
-`COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit).
+`COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit),
+`COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).

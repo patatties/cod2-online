@@ -23,13 +23,35 @@ compiles `cod2steam.c` and `tunnel.c` into its own build with `/std:c11`.
 Runtime: `steam_api.dll` (from `third_party/steamworks/redistributable_bin`, gitignored) must ship
 next to the patch DLL/launcher; pass its full path in `steam_api_path`.
 
-## AppID
+## AppID: Spacewar 480 next to the Steam DRM of AppID 2630
 
-`cod2steam_init` sets the `SteamAppId` and `SteamGameId` environment variables (default 480)
-before `SteamAPI_InitFlat`, and writes `steam_appid.txt` into `cache_dir`
-(use `%USERPROFILE%\Documents\My Games\CoD2-Online\steam`). Nothing is written to the game folder.
-We never start Steam: if `SteamAPI_IsSteamRunning()` is false we don't call init.
+The Steam build of `CoD2MP_s.exe` is wrapped in SteamStub DRM for **AppID 2630**. The stub runs
+before WinMain: it unpacks the image, loads the imports (our `mss32.dll` DllMain runs here, it only
+installs the WinMain hook), checks the Steam client and only then starts the CRT/WinMain. If the
+stub saw AppID 480 at that moment (env `SteamAppId`/`SteamGameId`, or a `steam_appid.txt` in the
+game's working folder, which steam_api-style code reads) it could check the wrong app and refuse
+to start. So:
 
+- `cod2steam_init` is called from `hooks::onComInitDone` (src/mod/steam.cpp), long after the DRM
+  check passed. Only then does it set `SteamAppId`/`SteamGameId`=480, **in-process**
+  (`SetEnvironmentVariable`), right before `SteamAPI_InitFlat`. The game starts no child processes.
+- `steam_appid.txt` is written only to `cache_dir` = `Documents\My Games\CoD2-Online\steam`, never
+  to the game/cache folder. The DLL logs an error if a `steam_appid.txt` sits next to the exe;
+  `pack.exe` excludes it by default and the launcher deletes it from the cache game folder.
+- The launcher never sets these variables and strips `SteamAppId`/`SteamGameId`/`SteamOverlayGameId`
+  from the child environment unless they say 2630 (e.g. when the launcher itself was started by Steam
+  as a non-Steam shortcut). Tested (`tests\run_background_test.ps1`, case launcher).
+- `steam_api.dll` is loaded by full path (`<game dir>\steam_api.dll`) with `LoadLibrary` at init
+  time, not imported, so it plays no part in the DRM start-up.
+- We never start Steam: if `SteamAPI_IsSteamRunning()` is false we don't call init.
+
+Observed 2026-12-10 (Steam running, logged in): `steamtest --online` (Spacewar 480) works: init,
+lobby create, lobby list (own lobby appears after 1-2 refreshes, Steam's search index lags a few
+seconds), lobby data round trip, join own lobby. The game itself could not be run in the background
+test: on an invisible desktop the DRM stub shows "Failed to find Steam" even with Steam running
+(it does not see the Steam client from another desktop). Game runs therefore need the user's
+desktop (`run_background_test.ps1 -UserDesktop`, owner's decision); the DRM interplay with 480 in
+a running game is still unverified.
 ## API (cod2steam.h)
 
 All calls on the game's main thread. Every function is safe when inactive.
@@ -67,25 +89,50 @@ Events (`cod2steam_event.type`):
 
 Logging goes through `params.log` (route to `Com_Printf`).
 
+## Integration in the patch DLL (src/mod/steam.cpp)
+
+| What | How |
+|---|---|
+| Init | `onComInitDone`: `cod2steam_handle_cmdline(GetCommandLineA())` (+connect_lobby), then `cod2steam_init` (480, `<exe dir>\steam_api.dll`, cache `<home>\steam`, log -> cod2online.log/console). |
+| Frame | `onFrame`: `set_join_mode(steam_joinmode)`, `run_frame`, events, hosting, client state. |
+| CONNECT | `Cbuf_AddText("connect <addr>")`; with `password` flag first the popup `cod2o_steam_password` (opened via `Menus_FindByName`/`Menus_Open`), OK -> connect. In game the current `password` dvar is used. |
+| JOIN_FAILED | shown in the browser status line (`cod2o_steam_status`) and the log. |
+| Hosting | while `sv_running` and `steam_host` (default 1): the local server's own `getinfo` answer (UDP to 127.0.0.1:`net_port` every 2 s) gives players/hostname/map/gametype/password; first -> `host_begin`, any change (map, players, `steam_friendsonly`) -> `host_update`, server gone -> `host_end`. Listen and dedicated servers. |
+| Client | client state `0x00609FE0` reaches 8 (active) -> `client_connected(cls.servername @0x0068A410)` (not when hosting); state < 3 -> `client_disconnected`. |
+| Shutdown | the `quit` command handler (push imm at `0x004346B2`, Com_Quit_f `0x004326C0`) is wrapped: `host_end` + `cod2steam_shutdown`, then the original. On a crash Steam drops the lobby when the process dies. |
+
+Dvars: `steam_host` (1), `steam_friendsonly` (1), `steam_joinmode` (0), `steam_publicaddr` (""),
+UI: `cod2o_steam_status`, `cod2o_steam_selected`, `cod2o_steam_selpw`.
+Commands: `steam_status`, `steam_refresh`, `steam_list`, `steam_join <row>`, `steam_invite`, `connect_lobby <id>`.
+
 ## Menu: "Steam" tab in the original server browser
 
-The browser keeps its stock look; the DLL adds a fourth source next to Local/Internet/Favorites.
-Proposed hooks (the DLL agent owns them):
+`assets/zz_cod2online/ui_mp/joinserver.menu` = the stock 1.3 menu (iw_15.iwd) with our edits; built into
+`build\mod\main\zz_cod2online.iwd` by `tools\make_iwd.ps1` (`zz_` sorts last, so it overrides the stock
+file). Only that edited menu text is in git, no stock iwd.
 
-- Source button "Steam" -> command `steam_refresh` -> `cod2steam_browse_refresh()`.
-  While `cod2steam_browse_state()` is PENDING show "Refreshing..."; if Steam is inactive, show
-  `cod2steam_status()` in the status line instead of a list.
-- Feeder rows come from `cod2steam_browse_get(i)`, already sorted: friends first, then matching
-  mod version, then ping, then player count. Columns map to the stock ones:
-  server name = `hostname` (prefix a friend marker when `friend_lobby`), map = `map`,
-  players = `players/max_players`, type = `gametype`, ping = `ping_ms` (`-1` -> "?"),
-  password lock = `password`. Grey out rows with `version_match == 0`.
-- "Join" / double click -> command `steam_join <row>` -> `cod2steam_join_index(row)`; the CONNECT
-  event does the rest.
-- In the host / pause menu: "Invite friends" -> `steam_invite` -> `cod2steam_invite_overlay()`;
-  cvar `steam_friendsonly` (0/1) feeds `info.friends_only`.
-- Small status text (main menu, next to the mod version): `cod2steam_status()`.
+- Two tab buttons top left: **Servers** (stock view) and **Steam**. The menu always opens on Servers;
+  the Steam tab hides the stock items (groups `grpStock`, `grpTabs`, `grpColumn`, `grpIcons`) and shows `grpSteam`.
+- Steam view, same fonts/colours/geometry as the stock list: a stock `ITEM_TYPE_LISTBOX` with
+  **`feeder 64`**, column outlines and headers: friend marker (`*`), password, server name, map,
+  players, gametype, mod version (red if different), ping. Rows are pre-sorted (friends, version, ping, players).
+- Buttons: Refresh List (`uiScript steamRefresh`), Host via Steam (`setdvar steam_host 1; open createserver`),
+  Invite Friends (`uiScript steamInvite`, needs our hosted lobby and the Steam overlay), Join / double click
+  (`uiScript steamJoin`), friends-only/public toggle (`steam_friendsonly`), status line (`cod2o_steam_status`).
+- Feeder: the UI listbox calls three exe functions that compare the float feeder id. Each is detoured
+  with a 5-byte jmp; the naked hook checks `feederID == 64.0f` (`0x42800000`) and otherwise jumps to a
+  trampoline that replays the stolen `fld dword ptr ds:[005C3D8Ch]` and continues at +6:
 
+| Address | Function | Arguments |
+|---|---|---|
+| `0x00537470` | UI_FeederCount | `[esp+4]` float feederID; returns int |
+| `0x00537600` | UI_FeederItemText | `[esp+4]` feederID, `[esp+8]` int* handle (0 = text), eax = column, ecx = row; returns char* |
+| `0x00537B00` | UI_FeederSelection | `[esp+4]` feederID, eax = row |
+| `0x0053AC30` / `0x0053E4E0` | Menus_FindByName(dc, name) / Menus_Open(dc, menu) | cdecl, dc = `*(0x005DCB10)` |
+
+  Found from the stock server feeder (FEEDER_SERVERS = 2.0 at `0x005C3E38`, display list `0x019800DC`,
+  count `0x0199395C`); callers in Item_ListBox_Paint at `0x00541304`/`0x005413F4` (item+0x2D8 = feeder id).
+  The self-test checks all prologues. The DLL logs `menu: Steam browser tab loaded` when the menu is present.
 ## Lobby data (keys)
 
 The lobby is an advert, not a room: clients read it and leave immediately, so when the host leaves,
@@ -190,6 +237,11 @@ FriendGameInfo_t (lobby @16, 24 B), CallbackMsg_t (16 B), SteamAPICallCompleted_
   needs two Steam accounts on two machines (Steam can't message yourself).
 
 ## Open issues
+
+- Game runtime with Steam (DRM 2630 + SteamAPI 480 in one process, Steam tab, hosting, joining) is unverified:
+  the background test cannot start the game on an invisible desktop (DRM "Failed to find Steam"); needs a run on
+  the user's desktop (`run_background_test.ps1 -UserDesktop`) or manual play.
+- The invite overlay only works if Steam injected its overlay (games launched by Steam); otherwise invite from the friends list.
 
 - Run `build\steam\steamtest.exe --online` once with Steam running; then a two-account test of
   the relay (friend behind NAT, no port forwarding).

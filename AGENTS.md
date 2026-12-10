@@ -27,6 +27,10 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
   (voor vrienden die CoD2 zelf bezitten). `.gitignore` bewaakt dit.
 - Mod-state (config, saves, Steam-instellingen) in `%USERPROFILE%\Documents\My Games\CoD2-Online\`.
 
+## Releases
+
+- **Alle releases lopen via de ene vaste release-agent** (`.claude/agents/release-agent.md`, procedure in `docs\RELEASING.md`). De coordinator en bouw/feature-agents releasen nooit zelf; zij leveren gepushte commits op en vragen daarna de release-agent om een release.
+
 ## Build
 
 - Toolchain: MSVC 2022 BuildTools, x86 (het spel is 32-bit). `vcvars32.bat` staat in

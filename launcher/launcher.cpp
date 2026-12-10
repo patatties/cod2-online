@@ -2,7 +2,7 @@
 //
 // Single native exe. The payload (game + mod) is appended to this exe as an overlay (see pak_format.h).
 // On start: extract/verify the payload into %LOCALAPPDATA%\CoD2-Online\cache\<payload-id>\, start the
-// game from there, wait, exit. The launcher itself writes nothing outside that cache.
+// game from there, wait, exit. Writes only under %LOCALAPPDATA%\CoD2-Online\ (cache\, mod\ for updates).
 #include "pak_format.h"
 #include "version.h"
 #include <compressapi.h>
@@ -141,6 +141,7 @@ struct Ui {
     void Stop() { if (th.joinable()) { if (hwnd) PostMessageW(hwnd, WM_APP, 0, 0); th.join(); } if (ready) CloseHandle(ready); ready = nullptr; }
 };
 
+static bool IsOverlayPath(const std::string& rel);   // update.h
 // ------------------------------------------------------------------ payload
 struct Payload { ws exe; uint64_t exeSize = 0; Index ix; std::string id; };
 
@@ -168,6 +169,7 @@ static bool OpenPayload(Payload& p) {
 // Extract (or verify) a single file. fullVerify: hash existing file instead of trusting its size.
 static bool DoFile(const Payload& p, size_t fi, const ws& root, bool fullVerify, DECOMPRESSOR_HANDLE dec, HANDLE src, std::vector<uint8_t>& cbuf, std::vector<uint8_t>& ubuf, std::string& err) {
     const FileEnt& f = p.ix.files[fi];
+    if (IsOverlayPath(f.path)) { g_prog.done += f.size; return true; }   // replaced by the installed mod update
     ws dst = root + L"\\" + W(f.path);
     uint64_t have;
     if (FileSize(dst, have) && have == f.size) {
@@ -219,7 +221,7 @@ static bool DoFile(const Payload& p, size_t fi, const ws& root, bool fullVerify,
 
 // Quick check: every file present with the right size.
 static bool QuickComplete(const Payload& p, const ws& root) {
-    for (auto& f : p.ix.files) { uint64_t s; if (!FileSize(root + L"\\" + W(f.path), s) || s != f.size) return false; }
+    for (auto& f : p.ix.files) { if (IsOverlayPath(f.path)) continue; uint64_t s; if (!FileSize(root + L"\\" + W(f.path), s) || s != f.size) return false; }
     return true;
 }
 
@@ -388,16 +390,11 @@ static std::vector<wchar_t> ChildEnvironment() {
     return env;
 }
 
-// ------------------------------------------------------------------ update hook
-// UpdateCheck(): AUTO-UPDATE HOOK (not implemented yet; no network code on purpose).
-// Called first thing on start, before the payload is touched. A later step fills this in:
-//   1. query the release feed (public repo) for the newest launcher/mod version,
-//   2. if newer: download the new CoD2Online.exe to a temp file next to... (never into the game dir),
-//      verify its hash/signature, start it with the same command line, and return true.
-//   3. return true  => caller exits immediately (a newer launcher took over)
-//      return false => carry on with this exe.
-// Failures (offline etc.) must return false so the game still starts.
-static bool UpdateCheck(const ws& /*selfExe*/, const std::string& /*currentVersion*/) { return false; }
+// ------------------------------------------------------------------ mod auto-update
+// UpdateCheck() (update.h): checks the public release feed, installs a newer mod package into
+// %LOCALAPPDATA%\CoD2-Online\mod\<version>\; the active version is overlaid on the run dir below.
+// Updating the launcher exe itself is out of scope (docs\LAUNCHER.md, "Auto-update").
+#include "update.h"
 
 // ------------------------------------------------------------------ main
 static void Die(bool ui, const std::string& msg) {
@@ -412,12 +409,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (AttachConsole(ATTACH_PARENT_PROCESS)) g_out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     }
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true;
+    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false;
     ws cacheOverride, gameDirOverride, pass;
     for (int i = 1; i < argc; i++) {
         ws a = argv[i];
         if (a == L"--verify-only") verifyOnly = true;
         else if (a == L"--no-ui") noUi = true;
+        else if (a == L"--no-update") noUpdate = true;
         else if (a == L"--repair") repair = true;
         else if (a == L"--sp") sp = true;
         else if (a == L"--mp") sp = false;
@@ -427,12 +425,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else { if (!pass.empty()) pass += L' '; pass += Quote(a); }
     }
     if (verifyOnly || noUi) wantUi = false;
-    if (UpdateCheck(L"", LAUNCHER_VERSION)) return 0;
-
     Payload p; bool hasPayload = OpenPayload(p);
     ws cacheRoot = cacheOverride;
     if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }
     while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
+
+    // Mod auto-update (payload mode only). The mod dir sits next to the cache dir. --verify-only does not go online
+    // (unless a test feed is set) but still applies an already installed update.
+    ModDir activeMod; bool haveMod = false;
+    if (hasPayload) {
+        size_t sl = cacheRoot.find_last_of(L'\\'); ws modRoot = (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod";
+        bool skipNet = noUpdate || (verifyOnly && EnvVar(L"COD2O_TEST_UPDATE_URL").empty());
+        haveMod = UpdateCheck(modRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod);
+        if (haveMod) for (auto& f : activeMod.files) g_overlay.push_back(Lower(W(f.path)));
+    }
 
     ws gameDir, extra; bool steamMode = false;
     if (hasPayload) {
@@ -441,6 +447,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         MkDirs(root);
         HANDLE mtx = CreateMutexW(nullptr, FALSE, (L"Local\\CoD2OnlineExtract-" + W(p.id)).c_str());
         WaitForSingleObject(mtx, INFINITE);
+        PrepareOverlay(root);
         bool complete = !repair && QuickComplete(p, root);
         if (!complete || repair || verifyOnly) {
             // verifyOnly/repair hash every file; otherwise only missing/short files are (re)extracted.
@@ -453,6 +460,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             if (!ok) { Die(wantUi, "Could not prepare the game files: " + err); ReleaseMutex(mtx); return 1; }
             Log("payload %s ready (%llu bytes) in %.1fs", p.id.c_str(), (unsigned long long)tot, (GetTickCount() - t0) / 1000.0);
         } else Log("payload %s already extracted", p.id.c_str());
+        if (haveMod) ApplyOverlay(activeMod, root);
         gameDir = root;
         if (p.ix.flags & kFlagNeedsSteamBase) {
             ws steam = FindSteamGame(gameDirOverride);

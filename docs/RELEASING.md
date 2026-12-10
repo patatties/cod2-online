@@ -1,0 +1,38 @@
+# Releasing (for the release agent)
+
+Public repo: `github.com/patatties/cod2-online`. It holds only our own files. A release carries two assets that the
+launchers (private `CoD2Online.exe` and the public variant) fetch at every start (`launcher\update.h`, docs\LAUNCHER.md):
+
+| Asset | Content |
+|---|---|
+| `manifest.json` | format, version, package name/size/SHA-256, file list (path, size, SHA-256) |
+| `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `main\zz_cod2online.iwd` |
+
+Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (3.4 GB, game inside).
+The launcher accepts only `mss32.dll` and `main\zz_*.iwd` from a manifest, whatever it says.
+
+## Procedure
+1. Bump `VERSION` (e.g. `0.2.0`); it must be greater than the last release. Commit it.
+2. `build.bat` (builds `build\mss32.dll` with that version, stages `build\mod`).
+3. `tools\release\make-modpkg.bat` -> `build\release\cod2online-mod-0.2.0.pkg` + `manifest.json`.
+   It refuses to run if `mss32.dll` does not contain the VERSION string (stale build) or if a file is missing.
+4. Test offline first: `powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -Mode update`.
+5. Tag and release (the tag must equal the manifest version, `v` + VERSION; /releases/latest ignores drafts and pre-releases):
+   ```
+   git tag v0.2.0
+   git push origin main v0.2.0
+   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes "..."
+   ```
+6. Optionally build the private exe (`tools\pack\make-full.bat`) for the owner's friends. A new exe is only needed to change the game
+   payload or the launcher; mod changes reach existing exes through the release above.
+
+Before pushing run the audit: `git log --all --stat` and `git ls-files` show no `*.iwd`, `*.exe`, `*.dll`, `steam_api.dll`, no Activision files.
+
+## Behaviour and rollback
+- A launcher uses a release only if its version is newer than the mod it already has; the check happens on every start (3 s timeouts, offline = skip).
+- Installed versions live in `%LOCALAPPDATA%\CoD2-Online\mod\<version>\`; the newest two valid ones are kept. A damaged one is skipped
+  automatically (falls back to the previous one, then to the payload's own mod).
+- Rolling back a bad release: publish a NEW higher version containing the old files (launchers never downgrade); to get a single machine
+  back, delete its `mod\<version>` folder and start with `--no-update`.
+- Trust: integrity comes from the HTTPS release feed + SHA-256 in the manifest. There is no code signing yet; whoever controls the repo
+  controls the DLL users run. Protect the repo accordingly (2FA, no untrusted collaborators).

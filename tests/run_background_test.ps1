@@ -48,7 +48,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "client", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "client", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
@@ -311,7 +311,7 @@ if (Want "launcher") {
 
     # (a) cache on the same volume: hard links, no fs_cdpath, Steam AppID env not inherited
     $cache = Join-Path $lt "cache"
-    $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$cache`" --game-dir `"$fake`" +set test 1" $lt @{ SteamAppId = "480"; SteamGameId = "480" }
+    $res = Invoke-Hidden $pack "--no-ui --no-update --cache-dir `"$cache`" --game-dir `"$fake`" +set test 1" $lt @{ SteamAppId = "480"; SteamGameId = "480" }
     $args_ = Read-Args $cache
     $root = (Get-ChildItem $cache -Directory | Select-Object -First 1).FullName
     Check ($res -eq "exit:7") "game (dummy) started from the cache dir, exit code passed through"
@@ -331,7 +331,7 @@ if (Want "launcher") {
     $xcache = Join-Path $repo "build\test-xvol-cache"
     if ((Split-Path -Qualifier $xcache) -ne (Split-Path -Qualifier $lt)) {
         if (Test-Path $xcache) { Remove-Item $xcache -Recurse -Force }
-        $res = Invoke-Hidden $pack "--no-ui --cache-dir `"$xcache`" --game-dir `"$fake`"" $lt @{}
+        $res = Invoke-Hidden $pack "--no-ui --no-update --cache-dir `"$xcache`" --game-dir `"$fake`"" $lt @{}
         $args_ = Read-Args $xcache
         $xroot = (Get-ChildItem $xcache -Directory | Select-Object -First 1).FullName
         Check ($res -eq "exit:7" -and $args_ -match ([regex]::Escape("+set fs_cdpath `"$fake`""))) "other volume: +set fs_cdpath <steam> fallback"
@@ -343,7 +343,7 @@ if (Want "launcher") {
     if (Test-Path (Join-Path $GameDir "CoD2MP_s.exe")) {
         $steamBefore = Get-Snapshot $GameDir
         $rcache = Join-Path $lt "realcache"
-        $res = Invoke-Hidden $pack "--verify-only --cache-dir `"$rcache`" --game-dir `"$GameDir`"" $lt @{}
+        $res = Invoke-Hidden $pack "--verify-only --no-update --cache-dir `"$rcache`" --game-dir `"$GameDir`"" $lt @{}
         $rroot = (Get-ChildItem $rcache -Directory | Select-Object -First 1).FullName
         $iwds = Get-ChildItem (Join-Path $GameDir "main") -Filter *.iwd
         $linked = @($iwds | Where-Object { [FileId]::Id($_.FullName) -eq [FileId]::Id("$rroot\main\$($_.Name)") })
@@ -354,6 +354,126 @@ if (Want "launcher") {
         $diff = Get-NewFiles $steamBefore (Get-Snapshot $GameDir)
         Check ($diff.Count -eq 0) "Steam folder unchanged (also after deleting the cache)$(if ($diff.Count) { ': ' + ($diff -join ', ') })"
     } else { Skip "launcher on the real Steam install (not found)" }
+}
+
+# ---------------------------------------------------------------- mod auto-update (offline, fake release feed on 127.0.0.1)
+if (Want "update") {
+    Write-Host "== update: mod auto-update against a fake local release feed"
+    $ut = Join-Path $TestRoot "update"
+    if (Test-Path $ut) { Remove-Item $ut -Recurse -Force }
+    New-Item -ItemType Directory -Force $ut | Out-Null
+    $mk = Join-Path $repo "tools\release\make-modpkg.ps1"
+    function New-FakeMod($dir, $tag) {
+        New-Item -ItemType Directory -Force "$dir\main" | Out-Null
+        [IO.File]::WriteAllText("$dir\mss32.dll", "proxy dll $tag")
+        [IO.File]::WriteAllText("$dir\main\zz_cod2online.iwd", "iwd $tag")
+    }
+    # payload mod = 0.1.0 (small fake stage; real launcher stub, dummy game, fake Steam folder)
+    $stage0 = Join-Path $ut "stage0"; New-FakeMod $stage0 "0.1.0"; [IO.File]::WriteAllText("$stage0\steam_api.dll", "steam api")
+    $upack = Join-Path $ut "CoD2Online-public.exe"
+    Invoke-Native (Join-Path $launcherDir "pack.exe") @("--stub", (Join-Path $launcherDir "launcher.exe"), "--out", $upack, "--stage", $stage0, "--mod-version", "0.1.0") | Out-Null
+    $ufake = Join-Path $ut "fake steam"; New-FakeSteam $ufake
+    $fakeBefore = Get-Snapshot $ufake
+    $feed = Join-Path $ut "feed"; New-Item -ItemType Directory -Force $feed | Out-Null
+    # a scenario = feed\<name>\api.json + files\ (manifest.json + package built by make-modpkg)
+    function New-Scenario($name, $ver, $tag, [scriptblock]$tamper) {
+        $d = Join-Path $feed $name; New-Item -ItemType Directory -Force "$d\files" | Out-Null
+        $m = Join-Path $ut "m-$name"; New-FakeMod $m $tag
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck | Out-Null
+        if ($tamper) { & $tamper "$d\files" }
+        $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name
+        $api = @{ tag_name = "v$ver"; assets = @(
+            @{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" },
+            @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" }) } | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText("$d\api.json", $api)
+    }
+    function Edit-Bytes($file, $offsetFromEnd) { $b = [IO.File]::ReadAllBytes($file); $b[$b.Length - $offsetFromEnd] = $b[$b.Length - $offsetFromEnd] -bxor 0xFF; [IO.File]::WriteAllBytes($file, $b) }
+    New-Scenario "v020" "0.2.0" "0.2.0"
+    New-Scenario "v010" "0.1.0" "0.1.0-same"
+    New-Scenario "v030" "0.3.0" "0.3.0"
+    New-Scenario "v040" "0.4.0" "0.4.0"
+    New-Scenario "v050" "0.5.0" "0.5.0"
+    New-Scenario "badfile" "0.9.0" "0.9.0" { param($d)   # a file inside the package differs from the manifest, but the package hash itself is made consistent
+        $p = (Get-ChildItem $d -Filter *.pkg).FullName; Edit-Bytes $p 3
+        $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower(); $mf = "$d\manifest.json"
+        [IO.File]::WriteAllText($mf, [regex]::Replace((Get-Content $mf -Raw), '"package_sha256":\s*"[0-9a-f]{64}"', "`"package_sha256`": `"$h`"")) }
+    New-Scenario "badpkg" "0.9.1" "0.9.1" { param($d) $f = "$d\manifest.json"; $t = Get-Content $f -Raw; $m = [regex]::Match($t, '"package_sha256":\s*"([0-9a-f]{2})'); [IO.File]::WriteAllText($f, $t.Replace($m.Value, $m.Value.Substring(0, $m.Value.Length - 2) + $(if ($m.Groups[1].Value -eq "00") { "11" } else { "00" }))) }   # package hash wrong
+    New-Scenario "badpath" "0.9.2" "0.9.2" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, (Get-Content $f -Raw).Replace('"mss32.dll"', '"steam_api.dll"')) }  # path outside the whitelist
+
+    $port = Get-Random -Minimum 20000 -Maximum 40000
+    $srv = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $port)
+    try {
+        for ($i = 0; $i -lt 50 -and -not (Test-Path "$feed\ready"); $i++) { Start-Sleep -Milliseconds 200 }
+        Check (Test-Path "$feed\ready") "fake feed server listening on 127.0.0.1:$port"
+        $cache = Join-Path $ut "work\cache"; $modRoot = Join-Path $ut "work\mod"
+        function Start-Launcher($scenario, $extra = "") {
+            $envv = @{}; if ($scenario) { $envv["COD2O_TEST_UPDATE_URL"] = "http://127.0.0.1:$port/$scenario/api" }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Hidden $upack "--no-ui --cache-dir `"$cache`" --game-dir `"$ufake`" $extra" $ut $envv
+            $script:lastMs = $sw.ElapsedMilliseconds
+            $root = (Get-ChildItem $cache -Directory | Select-Object -First 1).FullName
+            return @{ Res = $r; Root = $root; Dll = (Get-Content "$root\mss32.dll" -Raw); Iwd = (Get-Content "$root\main\zz_cod2online.iwd" -Raw) }
+        }
+        function Mod-Dirs { @(Get-ChildItem $modRoot -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object Name) }
+        function Pkg-Requests($name) { @((Get-Content "$feed\requests.log" -ErrorAction SilentlyContinue) | Where-Object { $_ -like "*/files/*$name*.pkg" }).Count }
+
+        # (1) offline: feed unreachable (closed port) and name that does not resolve -> game starts with the payload's mod
+        $closed = Get-Random -Minimum 41000 -Maximum 42000
+        $envv = @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$closed/x/api" }
+        $r = Invoke-Hidden $upack "--no-ui --cache-dir `"$cache`" --game-dir `"$ufake`"" $ut $envv
+        $root = (Get-ChildItem $cache -Directory | Select-Object -First 1).FullName
+        Check ($r -eq "exit:7") "offline (connection refused): game still starts"
+        Check ((Get-Content "$root\mss32.dll" -Raw) -eq "proxy dll 0.1.0" -and -not (Test-Path $modRoot)) "offline: payload mod in use, no update dir"
+        $r = Invoke-Hidden $upack "--no-ui --cache-dir `"$cache`" --game-dir `"$ufake`"" $ut @{ COD2O_TEST_UPDATE_URL = "https://cod2o-no-such-host.invalid/api" }
+        Check ($r -eq "exit:7") "offline (name does not resolve): game still starts"
+
+        # (2) newer version -> installed + overlaid
+        $s = Start-Launcher "v020"
+        Check ($s.Res -eq "exit:7") "newer release: game starts"
+        Check ($s.Dll -eq "proxy dll 0.2.0" -and $s.Iwd -eq "iwd 0.2.0") "newer release: 0.2.0 files overlaid onto the run dir"
+        Check ((Mod-Dirs) -join "," -eq "0.2.0" -and (Test-Path "$modRoot\0.2.0\.manifest.json")) "newer release: installed to mod\0.2.0 (no .stage leftovers)"
+        Check (-not (Test-Path "$modRoot\0.2.0\steam_api.dll")) "update dir holds no steam_api.dll"
+
+        # (3) same version / older feed -> nothing downloaded, overlay stays (and the cache is not re-extracted)
+        $n = Pkg-Requests "0.2.0"
+        $s = Start-Launcher "v020"
+        Check ($s.Dll -eq "proxy dll 0.2.0" -and (Pkg-Requests "0.2.0") -eq $n) "same version: no package download, 0.2.0 still active"
+        $s = Start-Launcher "v010"
+        Check ($s.Dll -eq "proxy dll 0.2.0" -and (Pkg-Requests "0.1.0") -eq 0) "older release on the feed: ignored"
+
+        # (4) rejected updates: bad file hash, bad package hash, path outside the whitelist
+        foreach ($b in @(@("badfile", "0.9.0", "file in package differs from manifest"), @("badpkg", "0.9.1", "package hash wrong"), @("badpath", "0.9.2", "steam_api.dll in the manifest"))) {
+            $s = Start-Launcher $b[0]
+            Check ($s.Res -eq "exit:7" -and $s.Dll -eq "proxy dll 0.2.0" -and (Mod-Dirs) -join "," -eq "0.2.0") "rejected ($($b[2])): game starts, 0.2.0 stays, nothing installed"
+        }
+
+        # (5) --no-update ignores a newer feed
+        $s = Start-Launcher "v030" "--no-update"
+        Check ($s.Dll -eq "proxy dll 0.2.0" -and (Mod-Dirs) -join "," -eq "0.2.0") "--no-update: newer feed ignored"
+
+        # (6) install 0.3.0, 0.4.0, 0.5.0: previous version kept, older cleaned
+        $s = Start-Launcher "v030"; Check ($s.Dll -eq "proxy dll 0.3.0") "0.3.0 installed"
+        $s = Start-Launcher "v040"; Check ($s.Dll -eq "proxy dll 0.4.0") "0.4.0 installed"
+        Check ((Mod-Dirs) -join "," -eq "0.3.0,0.4.0") "0.2.0 cleaned, previous (0.3.0) kept for rollback: $((Mod-Dirs) -join ',')"
+
+        # (7) rollback: current update damaged on disk -> previous one is used (still offline-safe, --no-update)
+        Edit-Bytes "$modRoot\0.4.0\mss32.dll" 1
+        $s = Start-Launcher "" "--no-update"
+        Check ($s.Res -eq "exit:7" -and $s.Dll -eq "proxy dll 0.3.0") "damaged 0.4.0: falls back to 0.3.0"
+        $s = Start-Launcher "v050"
+        Check ($s.Dll -eq "proxy dll 0.5.0" -and (Mod-Dirs) -join "," -eq "0.3.0,0.5.0") "damaged 0.4.0 removed on the next online start, 0.5.0 installed: $((Mod-Dirs) -join ',')"
+
+        # (8) deleting the update dirs returns to the payload's mod (the cache restores its files)
+        Remove-Item $modRoot -Recurse -Force
+        $s = Start-Launcher "" "--no-update"
+        Check ($s.Dll -eq "proxy dll 0.1.0" -and $s.Iwd -eq "iwd 0.1.0") "no update dirs: payload's own mod files restored"
+        Check (-not (Test-Path "$ut\work\mod")) "no-update start created no mod dir"
+        Check (@(Get-NewFiles $fakeBefore (Get-Snapshot $ufake)).Count -eq 0) "fake Steam folder unchanged"
+    } finally {
+        Set-Content "$feed\stop" "x"
+        if (-not $srv.WaitForExit(5000)) { Stop-Process -Id $srv.Id -Force }
+    }
+    Remove-Item $ut -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------- full exe verify (offline, opt-in)

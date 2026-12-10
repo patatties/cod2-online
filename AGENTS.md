@@ -1,6 +1,6 @@
-# CoD2 Online
+﻿# CoD2 Online
 
-Mod voor Call of Duty 2 (1.3) die het spel betrouwbaar laat draaien op Windows 11, alles in één .exe verpakt,
+Mod voor Call of Duty 2 (1.3) die het spel betrouwbaar laat draaien op Windows 11, alles in Ã©Ã©n .exe verpakt,
 met Steam-lobby's (Spacewar, AppID 480) en een serverbrowser zodat vrienden makkelijk bij elkaar kunnen joinen.
 
 ## Programmeerregels van Peter
@@ -23,7 +23,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
   `W:\Call of Duty 2` is een onvolledige oude kopie; die gebruiken we alleen voor profielen/saves. Beide mappen nooit wijzigen.
 - Geen third-party mods meegeleverd. Geen anti-cheat (PunkBuster valt weg).
 - Spelbestanden (iwd's, exe's, dll's van Activision) komen NOOIT in git of in een publieke release.
-  De publieke repo + auto-update bevatten alleen de mod/patch-DLL en launcher; de complete 1-exe build is privé
+  De publieke repo + auto-update bevatten alleen de mod/patch-DLL en launcher; de complete 1-exe build is privÃ©
   (voor vrienden die CoD2 zelf bezitten). `.gitignore` bewaakt dit.
 - Mod-state (config, saves, Steam-instellingen) in `%USERPROFILE%\Documents\My Games\CoD2-Online\`.
 
@@ -31,12 +31,16 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 
 - Toolchain: MSVC 2022 BuildTools, x86 (het spel is 32-bit). `vcvars32.bat` staat in
   `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\`.
-- Uitvoer in `build\` (genegeerd door git). Bouwen: `build.bat` -> `build\mss32.dll` (versie uit `VERSION`).
-- Architectuur, hookpunten en exe-adressen: `docs/ARCHITECTURE.md`; fixes: `docs/FIXES.md`.
+- `build.bat` bouwt alles naar `build\mod\` (proxy `mss32.dll` met Steam-module, `main\zz_cod2online.iwd` uit `assets\`;
+  `steam_api.dll` uit `third_party\steamworks\`, niet in git). Versie uit `VERSION`.
+- `tools\pack\make-full.bat` -> `build\CoD2Online.exe` (privé, bevat spelbestanden; `mss32.dll` van het spel wordt `mss32_orig.dll`).
+- Docs: `docs\ARCHITECTURE.md` (hooks, exe-adressen), `docs\FIXES.md`, `docs\STEAM.md`, `docs\LAUNCHER.md`.
 
 ## Testen
 
 - Automatische tests draaien het spel windowed, zonder geluid, zonder muis/toetsenbord-grab en bij voorkeur
   verborgen/offscreen, of als dedicated server. Nooit fullscreen spelen tijdens achtergrondtests.
-- `tests\run_background_test.ps1`: self-test (zonder Steam) + client/dedicated op een onzichtbare desktop.
-  De Steam-exe heeft Steam DRM: client/dedicated tests draaien alleen als de Steam-client al draait.
+- Steam mag voor tests stil gestart worden: `steam.exe -silent` (akkoord Peter); nooit inloggen/uitloggen, Steam laten draaien.
+- `tests\run_background_test.ps1`: self-test, steamtest, launcher. LET OP: de Steam-DRM van CoD2MP_s.exe weigert op een
+  onzichtbare desktop ("Failed to find Steam"), dus speltests in het echte spel vragen de gebruiker (`-UserDesktop`) of Peter zelf.
+- `build\steam\steamtest.exe --online` test lobby maken/zoeken/joinen met echte Steam.

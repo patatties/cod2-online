@@ -1,6 +1,6 @@
-﻿# CoD2 Online
+# CoD2 Online
 
-Mod voor Call of Duty 2 (1.3) die het spel betrouwbaar laat draaien op Windows 11, alles in Ã©Ã©n .exe verpakt,
+Mod voor Call of Duty 2 (1.3) die het spel betrouwbaar laat draaien op Windows 11, alles in één .exe verpakt,
 met Steam-lobby's (Spacewar, AppID 480) en een serverbrowser zodat vrienden makkelijk bij elkaar kunnen joinen.
 
 ## Programmeerregels van Peter
@@ -14,7 +14,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 - Games die naar 1 .exe worden gerepackt zijn stateless: game-instellingen en stateful informatie worden opgeslagen in de gebruikersprofielmap Documenten\My Games\.
 - Games worden gemoderniseerd met courante LAN- en Steam-communicatie. De interface past bij hoe het spel altijd was, maar maakt online spelen via Steam makkelijk. Voor games die niet (of lastig) op Steam te krijgen zijn of niet Steam-native zijn: gebruik Spacewar (AppID 480). Voeg een lobby-browser toe zodat mensen makkelijk lopende games vinden.
 - Testruns die de gebruiker NIET betrekken draaien zelfstandig in de achtergrond: zonder geluid en zonder muis/toetsenbord te grabben, zodat de gebruiker ongestoord op de ontwikkelserver kan doorwerken.
-- Releases worden aangemaakt via een losse release-agent.
+- Releases worden uitsluitend uitgevoerd door één dedicated release manager-thread ("Releases beheren als release manager"). Andere threads/agents maken alleen PR's en mergen of releasen niet zelf.
 - Deze regels horen ook in CLAUDE.md / AGENTS.md van elke repo in dit project; een thread die in een repo werkt voegt ze toe als ze ontbreken.
 
 ## Projectbesluiten (Peter, 2026-12-10)
@@ -24,13 +24,18 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 - **Steam alleen voor Steam-bezitters (Peter, 2026-12-10).** Wie CoD2 niet op Steam heeft, doet niet mee via Steam; het spel blijft werken in LAN/IP-modus voor wie een eigen retail-CD-key heeft. Nooit kopieerbeveiliging omzeilen (geen DRM-bypass, geen Steam-stub uitpakken/patchen, geen keygen, geen cracked/no-CD exe). Alleen de officiële retail-exe (SHA-256-check) wordt in LAN-modus gestart; de CD-key wordt nooit gelezen, gelogd of verstuurd. Details: `docs\LAUNCHER.md` "Play modes", `docs\STEAM.md`.
 - Geen third-party mods meegeleverd. Geen anti-cheat (PunkBuster valt weg).
 - Spelbestanden (iwd's, exe's, dll's van Activision) komen NOOIT in git of in een publieke release.
-  De publieke repo + auto-update bevatten alleen de mod/patch-DLL en launcher; de complete 1-exe build is privÃ©
+  De publieke repo + auto-update bevatten alleen de mod/patch-DLL en launcher; de complete 1-exe build is privé
   (voor vrienden die CoD2 zelf bezitten). `.gitignore` bewaakt dit.
 - Mod-state (config, saves, Steam-instellingen) in `%USERPROFILE%\Documents\My Games\CoD2-Online\`.
 
 ## Releases
 
-- **Alle releases lopen via de ene vaste release-agent** (`.claude/agents/release-agent.md`, procedure in `docs\RELEASING.md`). De coordinator en bouw/feature-agents releasen nooit zelf; zij leveren gepushte commits op en vragen daarna de release-agent om een release.
+Rolverdeling (Peter, 2026-12-11):
+
+- **Feature/bouw-threads en sub-agents** werken op een eigen branch, testen op de achtergrond en openen een PR naar `main`. Ze pushen nooit direct naar `main`, mergen geen PR's, maken geen tags of GitHub-releases en uploaden geen release-assets. In de PR staat wat getest is en of er een nieuwe privé-exe nodig is.
+- **De release manager** (één vaste thread, "Releases beheren als release manager"; werkinstructie `.claude/agents/release-agent.md`, procedure `docs\RELEASING.md`) is de enige die PR's merget, `VERSION`/prelauncher-versie bumpt, tagt, `gh release create`/`gh release upload` doet en de assets verifieert.
+- **Peter keurt elke merge en elke release goed.** Releases zijn publiek en gaan via auto-update naar iedereen; de release manager vraagt per release akkoord en gaat pas daarna door.
+- De coordinator start threads en communiceert; hij merget en releaset ook niet zelf.
 
 ## Build
 

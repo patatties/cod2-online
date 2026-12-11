@@ -667,7 +667,7 @@ if (Want "update") {
     function New-Scenario($name, $ver, $tag, [scriptblock]$tamper, $launcher) {
         $d = Join-Path $feed $name; New-Item -ItemType Directory -Force "$d\files" | Out-Null
         $m = Join-Path $ut "m-$name"; New-FakeMod $m $tag
-        $la = if ($launcher) { @("-Launcher", $launcher) } else { @("-NoLauncher") }
+        $la = @(if ($launcher) { "-Launcher", $launcher } else { "-NoLauncher" })   # @(): a lone string would be splatted char by char
         & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck -NoPrelauncher @la | Out-Null
         if ($tamper) { & $tamper "$d\files" }
         $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name

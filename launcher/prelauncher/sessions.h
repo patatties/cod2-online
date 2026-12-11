@@ -8,6 +8,7 @@
 //   config_mp.cfg    the newest player profile config (passwords blanked on upload)
 // Only on request (button, or "yes" after a crash) are they sent to the Discord webhook. Newest 30 sessions are kept.
 #pragma once
+#include "cdkey.h"
 #include "common.h"
 #include "feed.h"
 
@@ -142,6 +143,7 @@ static std::string Redact(const std::string& text) {
         if (!lprof.empty()) for (size_t p; (p = l.find(lprof)) != std::string::npos;) { line.replace(p, prof.size(), "%USERPROFILE%"); l.replace(p, prof.size(), "%userprofile%"); }
         out += line;
     }
+    cdkey::Scrub(out);   // the player's own key itself, wherever it appears (plain or dashed)
     return out;
 }
 

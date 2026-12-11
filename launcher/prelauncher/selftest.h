@@ -43,6 +43,24 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
               Fmt("%zu entries", rc.size()));
         if (had) WriteWhole(RecentPath(), old.data(), old.size()); else DeleteFileW(RecentPath().c_str());
     }
+    // CD key: format, DPAPI round trip, hand-over to a fake registry key, scrubbed from uploads (a made-up key; the real file is put back)
+    {
+        check("cd key format", cdkey::Clean("abcd-1234 efgh-5678-ijkl") == "ABCD1234EFGH5678IJKL" && cdkey::Valid("ABCD1234EFGH5678IJKL") &&
+              !cdkey::Valid("ABCD1234") && cdkey::Dashed("ABCD1234EFGH5678IJKL") == "ABCD-1234-EFGH-5678-IJKL");
+        bool had = FileExists(cdkey::KeyFile()); std::string old = ReadWholeFile(cdkey::KeyFile(), 4096);
+        bool sv = cdkey::Save("ABCD1234EFGH5678IJKL"); std::string raw = ReadWholeFile(cdkey::KeyFile(), 4096);
+        check("cd key stored encrypted", sv && cdkey::Load() == "ABCD1234EFGH5678IJKL" && raw.find("ABCD") == std::string::npos);
+        std::string red = Redact("seta x \"abcd-1234-efgh-5678-ijkl\"\r\nkey ABCD1234EFGH5678IJKL here\r\n");
+        check("cd key scrubbed from uploads", red.find("ABCD") == std::string::npos && red.find("abcd") == std::string::npos && red.find("[CD key]") != std::string::npos, red);
+        ws treg = L"Software\\CoD2OnlineSelftest\\Call of Duty 2"; SetEnvironmentVariableW(L"COD2O_TEST_ACTIVISION_REG", treg.c_str());
+        std::string where = cdkey::GiveToGame(cdkey::Load());
+        wchar_t buf[64] = {}; DWORD sz = sizeof buf, ty = 0; HKEY k; bool got = false;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, treg.c_str(), 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) { got = RegQueryValueExW(k, L"codkey", nullptr, &ty, (BYTE*)buf, &sz) == ERROR_SUCCESS; RegCloseKey(k); }
+        check("cd key handed to the game's codkey value", where == "test key" && got && ty == REG_SZ && ws(buf) == L"ABCD1234EFGH5678IJKL", where);
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\CoD2OnlineSelftest"); SetEnvironmentVariableW(L"COD2O_TEST_ACTIVISION_REG", nullptr);
+        if (had) WriteWhole(cdkey::KeyFile(), old.data(), old.size()); else cdkey::Save("");
+        check("cd key removed", had || cdkey::Load().empty());
+    }
     // server names: UTF-8, Cyrillic 1251, Latin 1252, colour codes and control chars
     check("display name utf-8", DisplayName("^2Caf\xc3\xa9") == L"Café");
     check("display name 1251", DisplayName("\xd1\xe5\xf0\xe2\xe5\xf0") == L"Сервер");

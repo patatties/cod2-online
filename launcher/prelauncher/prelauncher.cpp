@@ -1,7 +1,7 @@
 // CoD2 Online prelauncher (CoD2Online-Prelauncher.exe). See docs\PRELAUNCHER.md.
 //
 // A window in front of CoD2Online.exe, in the dark olive look of the CoD menus (same set-up as the cod4-online prelauncher):
-//   PLAY      update status, mod version (newest or pinned), play mode, options (borderless, debug logs, skip this window),
+//   PLAY      update status, mod version (newest or pinned), play mode, CD key (cdkey.h), options (borderless, debug logs, skip this window),
 //             OPEN LOGS / ZIP LOGS, start the game
 //   SERVERS   favorites, internet (master server), LAN, Steam lobbies (friends first) and recent servers; search, filters,
 //             sort, join, right-click menu, direct address
@@ -26,7 +26,7 @@
 enum {
     IDC_TAB0 = 100, IDC_TAB1, IDC_TAB2, IDC_TAB3, IDC_STATUS,
     IDC_VER = 200, IDC_VERREFRESH, IDC_NOTES, IDC_MODE, IDC_DEBUG, IDC_EXTRA, IDC_INFO, IDC_BROWSE, IDC_PLAY, IDC_UPD, IDC_UPDLBL,
-    IDC_BORDERLESS, IDC_SKIP, IDC_OPENLOGS, IDC_ZIPLOGS, IDC_GOFEEDBACK,
+    IDC_BORDERLESS, IDC_SKIP, IDC_OPENLOGS, IDC_ZIPLOGS, IDC_GOFEEDBACK, IDC_KEYLBL, IDC_KEY0, IDC_KEY1, IDC_KEY2, IDC_KEY3, IDC_KEY4, IDC_KEYINFO,
     IDC_SRC = 300, IDC_REFRESH, IDC_FILTER, IDC_HIDEEMPTY, IDC_HIDEFULL, IDC_HIDEPW, IDC_HIDEMOD, IDC_F_GT, IDC_F_MAP, IDC_F_PING, IDC_LIST, IDC_PASS, IDC_JOIN, IDC_FAV, IDC_IP, IDC_IPJOIN, IDC_IPFAV,
     IDC_H_NAME = 400, IDC_H_MAP, IDC_H_GT, IDC_H_MAX, IDC_H_PW, IDC_H_PORT, IDC_H_DEDI, IDC_H_SELFJOIN, IDC_H_STEAM, IDC_H_FRIENDS, IDC_H_START,
     IDC_SESS = 500, IDC_COMMENT, IDC_NAME, IDC_ASKCRASH, IDC_SEND, IDC_OPENDIR, IDC_INCLOGS, IDC_FBZIP,
@@ -203,10 +203,45 @@ static std::vector<ws> BaseArgs(bool debug, bool client = true) {
 static void SteamOff();
 static void RefreshSessions();
 
+// ------------------------------------------------------------------ CD key boxes (PLAY tab)
+static bool g_keyBusy = false;
+static std::string KeyFromBoxes() {
+    std::string k; for (int i = 0; i < cdkey::kGroups; i++) { ws t = GetText(IDC_KEY0 + i); std::string a = A(t); k += cdkey::Clean(a); cdkey::Wipe(a); SecureZeroMemory(&t[0], t.size() * sizeof(wchar_t)); }
+    return k;
+}
+static void KeyInfo(const std::string& k) {
+    SetWindowTextW(H(IDC_KEYINFO), k.empty() ? L"Only needed for LAN / IP play with the retail game."
+                                 : cdkey::Valid(k) ? L"Saved encrypted on this PC. Never logged or sent."
+                                                   : L"Enter all 20 characters (5 x 4).");
+}
+static void OnKeyChange(int idx) {
+    if (g_keyBusy) return;
+    g_keyBusy = true;
+    HWND box = H(IDC_KEY0 + idx); ws raw = GetText(IDC_KEY0 + idx); std::string a = A(raw), t = cdkey::Clean(a);
+    if (t.size() > (size_t)cdkey::kGroupLen) {   // a pasted key (with or without dashes): spread it over this and the next boxes
+        int i = idx; size_t p = 0;
+        for (; i < cdkey::kGroups && p < t.size(); i++, p += cdkey::kGroupLen) SetWindowTextW(H(IDC_KEY0 + i), W(t.substr(p, cdkey::kGroupLen)).c_str());
+        HWND next = H(IDC_KEY0 + std::min(i, cdkey::kGroups - 1)); SetFocus(next); SendMessageW(next, EM_SETSEL, 0, -1);
+    } else {
+        if (W(t) != raw) { SetWindowTextW(box, W(t).c_str()); SendMessageW(box, EM_SETSEL, t.size(), t.size()); }   // dashes, spaces, lower case
+        if (t.size() == (size_t)cdkey::kGroupLen && GetFocus() == box && idx + 1 < cdkey::kGroups) { HWND n = H(IDC_KEY0 + idx + 1); SetFocus(n); SendMessageW(n, EM_SETSEL, 0, -1); }
+    }
+    std::string k = KeyFromBoxes();
+    if (k.empty() || cdkey::Valid(k)) { if (!cdkey::Save(k)) Status(L"Could not save the CD key."); }
+    KeyInfo(k);
+    cdkey::Wipe(k); cdkey::Wipe(t); cdkey::Wipe(a); if (!raw.empty()) SecureZeroMemory(&raw[0], raw.size() * sizeof(wchar_t));
+    g_keyBusy = false;
+}
+
 static bool StartSession(const Launch& L) {
     if (!FileExists(g_gameExe)) { Status(L"CoD2Online.exe not found."); return false; }
     if (L.client && g_clientRunning) { Status(L"The game is already running."); return false; }
     SteamOff();   // the game itself runs the Steam layer; the prelauncher lets go of Spacewar first
+    if (L.client) {   // the player's own CD key, where the stock game keeps it (cdkey.h); never logged
+        std::string k = cdkey::Load();
+        if (!k.empty()) { std::string where = cdkey::GiveToGame(k); Log(where.empty() ? "CD key: could not hand it to the game (registry)" : "CD key handed to the game (%s)", where.c_str()); }
+        cdkey::Wipe(k);
+    }
     const char* modes[] = {"auto", "steam", "lan"}; int m = ComboBox_GetCurSel(H(IDC_MODE));
     SessionStart st; st.kind = L.kind; st.args = L.args; st.debug = Checked(IDC_DEBUG); st.mode = modes[m < 0 || m > 2 ? 0 : m];
     st.pin = PinnedChoice(); st.expectedMod = ExpectedMod(); st.gameExe = g_gameExe; st.exe = g_exe;
@@ -528,7 +563,21 @@ static void BuildUi() {
     Label(L"Mod version:", 26, 114, 100);
     Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 110, 400, 300, IDC_VER), 1, 0);
     Anch(Btn(L"REFRESH", 540, 109, 150, 26, IDC_VERREFRESH), 2, 0);
-    Anch(Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 26, 144, 664, 140, IDC_NOTES), 1, 1);
+    Anch(Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 26, 144, 664, 106, IDC_NOTES), 1, 1);
+    // CD key: five boxes of four, kept encrypted (cdkey.h), handed to the game before it starts
+    Anch(Label(L"CD key:", 26, 264, 100, 20, IDC_KEYLBL), 0, 2);
+    {
+        std::string k = cdkey::Load();
+        for (int i = 0; i < cdkey::kGroups; i++) {
+            ws part = k.size() == (size_t)cdkey::kLen ? W(k.substr(i * cdkey::kGroupLen, cdkey::kGroupLen)) : ws();
+            HWND e = Anch(Ctl(L"EDIT", part.c_str(), ES_UPPERCASE | ES_CENTER | WS_BORDER | WS_TABSTOP, 130 + i * 60, 260, 54, 24, IDC_KEY0 + i), 0, 2);
+            SendMessageW(e, EM_LIMITTEXT, 29, 0);   // room for a whole pasted key; spread over the boxes on EN_CHANGE
+            if (!part.empty()) SecureZeroMemory(&part[0], part.size() * sizeof(wchar_t));
+        }
+        cdkey::Wipe(k);
+    }
+    Anch(Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 436, 264, 254, 20, IDC_KEYINFO), 1, 2);
+    { std::string k = cdkey::Load(); KeyInfo(k); cdkey::Wipe(k); }
     Anch(Label(L"Play mode:", 26, 298, 100), 0, 2);
     HWND mode = Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 130, 294, 260, 200, IDC_MODE), 0, 2);
     ComboBox_AddString(mode, L"Automatic (Steam when possible)"); ComboBox_AddString(mode, L"Steam"); ComboBox_AddString(mode, L"LAN / IP (own CD key)");
@@ -664,7 +713,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         HDC dc = (HDC)w; int id = GetDlgCtrlID((HWND)l);
         if (id == IDC_NOTES) { SetTextColor(dc, kText); SetBkColor(dc, kPanel); return (LRESULT)g_panel; }
         SetBkMode(dc, TRANSPARENT); SetBkColor(dc, kBg);
-        SetTextColor(dc, id == IDC_UPDLBL ? kAccent : (id == IDC_STATUS || id == IDC_INFO || id == IDC_UPD) ? kDim : kText);
+        SetTextColor(dc, id == IDC_UPDLBL ? kAccent : (id == IDC_STATUS || id == IDC_INFO || id == IDC_UPD || id == IDC_KEYINFO) ? kDim : kText);
         return (LRESULT)g_bg; }
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         HDC dc = (HDC)w; SetTextColor(dc, kText); SetBkColor(dc, kPanel); return (LRESULT)g_panel; }
@@ -723,6 +772,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_SRC: if (code == CBN_SELCHANGE) { IniSet(L"server_source", std::to_wstring(ComboBox_GetCurSel(H(IDC_SRC)))); RefreshServers(); } break;
         case IDC_REFRESH: RefreshServers(); break;
         case IDC_FILTER: if (code == EN_CHANGE) RebuildList(); break;
+        case IDC_KEY0: case IDC_KEY1: case IDC_KEY2: case IDC_KEY3: case IDC_KEY4: if (code == EN_CHANGE) OnKeyChange(id - IDC_KEY0); break;
         case IDC_HIDEEMPTY: case IDC_HIDEFULL: case IDC_HIDEPW: case IDC_HIDEMOD: RebuildList(); break;
         case IDC_F_GT: case IDC_F_MAP: case IDC_F_PING: if (code == CBN_SELCHANGE) RebuildList(); break;
         case IDC_JOIN: SaveSettings(); JoinServer(SelectedServer()); break;

@@ -23,7 +23,8 @@ Rules:
 - Commit "Release X.Y.Z", annotated tag `vX.Y.Z`, push main + tag, `gh release create` with the assets and short notes
   in Dutch and English (what changed since the previous tag: read `git log vPREV..HEAD`).
 - Download the assets with gh and verify SHA-256 against the local build.
-- Retry network errors up to 4 times with backoff. Don't touch `W:\CoD2Online.exe` unless asked
-  (the private exe gets mod and launcher updates via auto-update; only exes older than launcher 0.2.2 or a payload change need a new private exe, say so).
+- Retry network errors up to 4 times with backoff.
+- Never put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Peter's exe updates itself
+  (mod, prelauncher and launcher) through the updater. Only a payload change (game files) needs a new private exe: report it, don't build or copy it unasked.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Report in under 120 words: release URL, assets, verification, anything skipped.

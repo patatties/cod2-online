@@ -29,8 +29,9 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    git push origin main v0.2.0
    gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes "..."
    ```
-6. Optionally build the private exe (`tools\pack\make-full.bat`) for the owner's friends. A new exe is only needed to change the game
-   payload or the launcher; mod changes reach existing exes through the release above.
+6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
+   (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new
+   private exe (`tools\pack\make-full.bat`); report that instead of building or copying it unasked.
 
 Before pushing run the audit: `git log --all --stat` and `git ls-files` show no `*.iwd`, `*.menu`, `*.exe`, `*.dll`, `steam_api.dll`, no Activision files
 (`git rev-list --all --objects | findstr /i "\.menu \.iwd"` must print nothing).

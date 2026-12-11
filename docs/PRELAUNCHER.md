@@ -5,8 +5,11 @@
 place instead of digging through the CoD2 menus. It is our own code only (no Activision files), so it ships publicly as a
 release asset and updates itself.
 
-Put it next to `CoD2Online.exe` (e.g. `W:\CoD2Online-Prelauncher.exe`) and start that instead. `Other exe...` picks another
-`CoD2Online.exe`; the choice is remembered.
+Just start `CoD2Online.exe` (launcher 0.2.1+): a plain start (no arguments) opens the prelauncher, fetching it from the latest
+release the first time (see `docs\LAUNCHER.md` "Prelauncher"). Every game start from the prelauncher runs `CoD2Online.exe`
+again with `COD2O_FROM_PRELAUNCHER=1`, which starts the game. `CoD2Online.exe --no-prelauncher` (or any game argument such as
+`+connect`) skips the prelauncher. Starting `CoD2Online-Prelauncher.exe` directly still works. `Other exe...` picks another
+`CoD2Online.exe`; the choice is remembered (a start via `CoD2Online.exe` passes `--game-exe` with that exe).
 
 ## Tabs
 The whole interface is in English, like the game (Peter, 2026-12-11). The window can be resized and maximized (lists grow

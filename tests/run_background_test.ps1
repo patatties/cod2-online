@@ -827,6 +827,47 @@ if (Want "prelauncher") {
         $started = [regex]::Escape("$local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe")
         Check ($r -eq "exit:0" -and $log -match "prelauncher 9\.0\.0 start: $started \(origin ") "original prelauncher hands over to the installed 9.0.0 copy"
         Check ($log -match "handed over to .*9\.0\.0") "hand-over logged"
+
+        # CoD2Online.exe opens the prelauncher on a plain start (launcher\prelaunch.h). COD2O_TEST_PRELAUNCH_ONLY: the launcher
+        # decides, opens and exits (0 opened, 5 not wanted, 6 none found), it never starts the game. The stand-in prelauncher
+        # (dummy game) writes args.txt into its own folder.
+        Write-Host "== launcher opens the prelauncher"
+        $dummy = Join-Path $launcherDir "CoD2MP_s.exe"; $dh = (Get-FileHash $dummy -Algorithm SHA256).Hash.ToLower(); $dlen = (Get-Item $dummy).Length
+        $lx = Join-Path $pr "lx"; $lx2 = Join-Path $pr "lx2"
+        New-Item -ItemType Directory -Force $lx, $lx2, "$pr\l1", "$pr\l3", "$pr\l4", "$pr\l2\prelauncher\1.0.0", "$pr\l2\prelauncher\2.0.0" | Out-Null
+        foreach ($d in @($lx, $lx2)) { Copy-Item (Join-Path $launcherDir "launcher.exe") "$d\CoD2Online.exe" }
+        Copy-Item $dummy "$lx\CoD2Online-Prelauncher.exe"
+        Copy-Item $dummy "$pr\l2\prelauncher\1.0.0\CoD2Online-Prelauncher.exe"; [IO.File]::WriteAllText("$pr\l2\prelauncher\1.0.0\.sha256", $dh)
+        Copy-Item $dummy "$pr\l2\prelauncher\2.0.0\CoD2Online-Prelauncher.exe"; [IO.File]::WriteAllText("$pr\l2\prelauncher\2.0.0\.sha256", ("0" * 64))   # damaged: skipped
+        New-Item -ItemType Directory -Force "$feed\lp\files" | Out-Null
+        Copy-Item $dummy "$feed\lp\files\CoD2Online-Prelauncher.exe"
+        [IO.File]::WriteAllText("$feed\lp\files\manifest.json", ([ordered]@{ format = 1; version = "0.9.0"; prelauncher = [ordered]@{ file = "CoD2Online-Prelauncher.exe"; version = "1.5.0"; size = $dlen; sha256 = $dh } } | ConvertTo-Json -Depth 4))
+        [IO.File]::WriteAllText("$feed\lp\api.json", (@{ tag_name = "v0.9.0"; assets = @(
+            @{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" },
+            @{ name = "CoD2Online-Prelauncher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Prelauncher.exe" }) } | ConvertTo-Json -Depth 4))
+        $noFeed = "http://127.0.0.1:$fport/nothing/api"
+        function Open-Pl($exe, $exeArgs, $envv) { $envv["COD2O_TEST_PRELAUNCH_ONLY"] = "1"; return Invoke-Hidden $exe $exeArgs (Split-Path $exe) $envv }
+        function Pl-Args($dir) { for ($i = 0; $i -lt 25 -and -not (Test-Path "$dir\args.txt"); $i++) { Start-Sleep -Milliseconds 200 }; if (Test-Path "$dir\args.txt") { Get-Content "$dir\args.txt" -Raw } else { "" } }
+        $selfRx = "--game-exe `"?" + [regex]::Escape("$lx\CoD2Online.exe") + "`"?(\s|$)"   # Quote() adds quotes only for paths with spaces
+        $r = Open-Pl "$lx\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l1"; COD2O_TEST_UPDATE_URL = $noFeed }
+        Check ($r -eq "exit:0" -and (Pl-Args $lx) -match $selfRx) "plain start opens CoD2Online-Prelauncher.exe next to the exe, with --game-exe <this exe>"
+        Remove-Item "$lx\args.txt" -ErrorAction SilentlyContinue
+        $r = Open-Pl "$lx\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l2"; COD2O_TEST_UPDATE_URL = $noFeed }
+        Check ($r -eq "exit:0" -and (Pl-Args "$pr\l2\prelauncher\1.0.0") -match $selfRx -and -not (Test-Path "$lx\args.txt") -and -not (Test-Path "$pr\l2\prelauncher\2.0.0\args.txt")) "installed copy (valid SHA-256) wins over the one next to the exe; a damaged copy is skipped"
+        $r = Open-Pl "$lx2\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l3"; COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$fport/lp/api" }
+        Check ($r -eq "exit:0" -and (Test-Path "$pr\l3\prelauncher\1.5.0\.sha256") -and (Pl-Args "$pr\l3\prelauncher\1.5.0") -match ("--game-exe `"?" + [regex]::Escape("$lx2\CoD2Online.exe") + "`"?(\s|$)")) "no prelauncher yet: downloaded from the release (manifest size + SHA-256), installed and opened"
+        $r = Open-Pl "$lx2\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l4"; COD2O_TEST_UPDATE_URL = $noFeed }
+        Check ($r -eq "exit:6") "no prelauncher anywhere and no feed: the game starts directly"
+        foreach ($t in @(@("", @{ COD2O_FROM_PRELAUNCHER = "1" }, "started by the prelauncher (COD2O_FROM_PRELAUNCHER)"),
+                         @("", @{ COD2O_LAUNCHER_LOG = "$pr\lx-launcher.log" }, "started by an older prelauncher (COD2O_LAUNCHER_LOG)"),
+                         @("", @{ COD2O_NO_PRELAUNCHER = "1" }, "COD2O_NO_PRELAUNCHER=1"),
+                         @("--no-prelauncher", @{}, "--no-prelauncher"), @("+connect 127.0.0.1:28960", @{}, "game arguments (+connect)"),
+                         @("--no-ui", @{}, "--no-ui"))) {
+            $e = $t[1]; $e["COD2O_LOCAL_ROOT"] = "$pr\l2"; $e["COD2O_TEST_UPDATE_URL"] = $noFeed
+            Remove-Item "$pr\l2\prelauncher\1.0.0\args.txt" -ErrorAction SilentlyContinue
+            $r = Open-Pl "$lx\CoD2Online.exe" $t[0] $e
+            Check ($r -eq "exit:5" -and -not (Test-Path "$pr\l2\prelauncher\1.0.0\args.txt")) "no prelauncher when $($t[2])"
+        }
     } finally {
         Set-Content "$feed\stop" "x"; Set-Content "$fk\stop" "x"
         foreach ($p in @($srv, $fks)) { if (-not $p.WaitForExit(5000)) { Stop-Process -Id $p.Id -Force } }

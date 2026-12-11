@@ -103,6 +103,17 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
 - Tests: `tests\run_background_test.ps1 -Mode update` (fake feed `tests\update_feed_server.ps1` on 127.0.0.1): offline, newer, same/older, bad file hash,
   bad package hash, path outside the whitelist (steam_api.dll, an iwd), `--no-update`, prune/rollback, damaged update dir.
 
+## Prelauncher (launcher\prelaunch.h)
+A plain start of `CoD2Online.exe` (no arguments, UI allowed) opens `CoD2Online-Prelauncher.exe` with `--game-exe <this exe>`
+and exits (Peter, 2026-12-11: the normal exe must show the prelauncher). Where it comes from, first hit wins: the newest valid
+copy in `%LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\` (exe + `.sha256`, the layout of the prelauncher's own
+self-update), `CoD2Online-Prelauncher.exe` next to the exe, or a download of the `prelauncher` entry of `manifest.json` in the
+latest release (size + SHA-256 checked, installed into that folder). Any failure: logged, the game starts directly.
+No prelauncher when: `--no-prelauncher`, `--no-ui`/`--verify-only`/`--detect-only`, any other argument (e.g. `+connect` from
+a shortcut), env `COD2O_NO_PRELAUNCHER=1`, or the start comes from the prelauncher (`COD2O_FROM_PRELAUNCHER=1`, and
+`COD2O_LAUNCHER_LOG`, which prelauncher 0.1/0.2 already set). Tests: `COD2O_TEST_PRELAUNCH_ONLY=1` decides, opens and exits
+(0 opened, 5 not wanted, 6 none found); `run_background_test.ps1 -Mode prelauncher` covers all of this.
+
 ## Menus (Steam tab): generated on the user's machine
 Neither git nor a release (nor the private exe) carries an Activision-derived menu: our edits ship as `patches\*.patch` (from `assets\patches`,
 payload or mod update). After extraction/overlay/Steam seeding, inside the extract mutex, `GenerateMenus` (`launcher\menupatch.h`):

@@ -544,6 +544,7 @@ static const char* kNeedOwnership =
 // %LOCALAPPDATA%\CoD2-Online\mod\<version>\; the active version is overlaid on the run dir below.
 // Updating the launcher exe itself is out of scope (docs\LAUNCHER.md, "Auto-update").
 #include "update.h"
+#include "prelaunch.h"
 
 // ------------------------------------------------------------------ menus (Steam tab)
 // Our menu edits ship as patches (run dir patches\*.patch, from the payload or a mod update), never as Activision-derived
@@ -570,7 +571,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (AttachConsole(ATTACH_PARENT_PROCESS)) g_out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     }
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false, detectOnly = false;
+    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false, detectOnly = false, noPrelauncher = false;
     mode::Forced forced = mode::kAuto;
     ws cacheOverride, gameDirOverride, pass; std::string pinVer;
     for (int i = 1; i < argc; i++) {
@@ -581,6 +582,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else if (a == L"--detect-only") { detectOnly = true; noUi = true; }
         else if (a == L"--no-ui") noUi = true;
         else if (a == L"--no-update") noUpdate = true;
+        else if (a == L"--no-prelauncher") noPrelauncher = true;   // start the game directly (prelaunch.h)
         else if (a == L"--repair") repair = true;
         else if (a == L"--sp") sp = true;
         else if (a == L"--mp") sp = false;
@@ -591,6 +593,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else { if (!pass.empty()) pass += L' '; pass += Quote(a); }
     }
     if (verifyOnly || noUi) wantUi = false;
+    // A plain start (no arguments) opens the prelauncher; it starts this exe again with COD2O_FROM_PRELAUNCHER=1 (prelaunch.h).
+    // COD2O_LAUNCHER_LOG is set by every prelauncher session too (also by prelauncher 0.1/0.2, which predate the flag).
+    {
+        bool test = !EnvVar(L"COD2O_TEST_PRELAUNCH_ONLY").empty();   // tests: decide, open, exit (0 opened, 5 not wanted, 6 none found)
+        bool want = argc <= 1 && wantUi && !noPrelauncher && EnvVar(L"COD2O_FROM_PRELAUNCHER").empty() && EnvVar(L"COD2O_LAUNCHER_LOG").empty()
+            && EnvVar(L"COD2O_NO_PRELAUNCHER").empty();
+        if (want && OpenPrelauncher(wantUi, false)) return 0;
+        if (test) return want ? 6 : 5;
+    }
     Payload p; bool hasPayload = OpenPayload(p);
     ws cacheRoot = cacheOverride;
     if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }

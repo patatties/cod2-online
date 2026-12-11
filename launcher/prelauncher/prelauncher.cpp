@@ -210,8 +210,8 @@ static std::string KeyFromBoxes() {
     return k;
 }
 static void KeyInfo(const std::string& k) {
-    SetWindowTextW(H(IDC_KEYINFO), k.empty() ? L"Only needed for LAN / IP play with the retail game."
-                                 : cdkey::Valid(k) ? L"Saved encrypted on this PC. Never logged or sent."
+    SetWindowTextW(H(IDC_KEYINFO), k.empty() ? L"Only for LAN / IP play (retail game)."
+                                 : cdkey::Valid(k) ? L"Saved encrypted. Never logged or sent."
                                                    : L"Enter all 20 characters (5 x 4).");
 }
 static void OnKeyChange(int idx) {

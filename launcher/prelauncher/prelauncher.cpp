@@ -357,9 +357,9 @@ static void SelectTab(int t) {
 }
 static void SetGameExe(const ws& p) {
     g_gameExe = p; g_exe = ReadGameExe(p); IniSet(L"game_exe", p);
-    if (HICON big = nullptr, small = nullptr; ExtractIconExW(p.c_str(), 0, &big, &small, 1) > 0) {
+    if (HICON big = nullptr, sml = nullptr; ExtractIconExW(p.c_str(), 0, &big, &sml, 1) > 0) {
         if (big) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
-        if (small) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small);
+        if (sml) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)sml);
     }
     FillVersions(); UpdateInfo();
 }

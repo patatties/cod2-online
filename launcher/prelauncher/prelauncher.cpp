@@ -13,6 +13,8 @@
 #include "sessions.h"
 #include "servers.h"
 #include "selftest.h"
+#include <shlwapi.h>
+#pragma comment(lib, "shlwapi.lib")
 #include "theme.h"
 #include "../../src/steam/cod2steam.h"
 #include <commctrl.h>
@@ -91,10 +93,21 @@ static void UpdateStatusLine() {
     if (!g_pendingSelfUpdate.empty()) t += "  |  prelauncher " + g_pendingSelfUpdate + " ready for the next start";
     SetWindowTextW(H(IDC_UPD), W(t).c_str());
 }
+// The path, shortened with "..." so "CoD2Online.exe: <path>" fits on the first line of the info label (it does not wrap).
+static ws FitPath(HWND label, const ws& prefix, const ws& path) {
+    if (!label || path.size() >= MAX_PATH) return path;
+    RECT rc; GetClientRect(label, &rc); HDC dc = GetDC(label);
+    HGDIOBJ old = SelectObject(dc, (HFONT)SendMessageW(label, WM_GETFONT, 0, 0));
+    SIZE sz = {}; GetTextExtentPoint32W(dc, prefix.c_str(), (int)prefix.size(), &sz);
+    wchar_t b[MAX_PATH]; wcscpy_s(b, path.c_str());
+    if (rc.right - sz.cx > 40) PathCompactPathW(dc, b, (UINT)(rc.right - sz.cx - 4));
+    SelectObject(dc, old); ReleaseDC(label, dc);
+    return b;
+}
 static void UpdateInfo() {
     std::string inst; for (auto& v : InstalledMods()) inst += (inst.empty() ? "" : ", ") + v;
     ws t = g_exe.exists
-        ? W(Fmt("CoD2Online.exe: %s\nlauncher %s, mod inside the exe %s, downloaded mods: %s", A(g_gameExe).c_str(), g_exe.launcherVer.empty() ? "?" : g_exe.launcherVer.c_str(),
+        ? W(Fmt("CoD2Online.exe: %s\nlauncher %s, mod inside the exe %s, downloaded mods: %s", A(FitPath(H(IDC_INFO), L"CoD2Online.exe: ", g_gameExe)).c_str(), g_exe.launcherVer.empty() ? "?" : g_exe.launcherVer.c_str(),
                 g_exe.payloadMod.empty() ? "?" : g_exe.payloadMod.c_str(), inst.empty() ? "none" : inst.c_str()))
         : W("CoD2Online.exe not found: " + A(g_gameExe) + "\nPick it with 'OTHER EXE...'.");
     SetWindowTextW(H(IDC_INFO), t.c_str());
@@ -559,7 +572,7 @@ static void BuildUi() {
     Check(L"Hide password-protected", 264, 150, 190, IDC_HIDEPW, IniGet(L"hide_pw", L"0") == L"1");
     Check(L"Hide modded", 458, 150, 130, IDC_HIDEMOD, IniGet(L"hide_mod", L"0") == L"1");
     HWND lv = Anch(Ctl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, 26, 180, 664, 252, IDC_LIST), 1, 1);
-    Columns(lv, {{L"★", 44}, {L"Server", 190}, {L"Map", 96}, {L"Type", 44}, {L"Mod", 60}, {L"Players", 56}, {L"Ping", 40}, {L"Source", 76}, {L"Address", 120}});
+    Columns(lv, {{L"★", 30}, {L"Server", 176}, {L"Map", 92}, {L"Type", 42}, {L"Mod", 48}, {L"Players", 56}, {L"Ping", 40}, {L"Source", 64}, {L"Address", 112}});   // fits the default width without a scrollbar
     Anch(Label(L"Password:", 26, 446, 84), 0, 2);
     Anch(Ctl(L"EDIT", L"", ES_AUTOHSCROLL | ES_PASSWORD | WS_BORDER | WS_TABSTOP, 112, 442, 150, 24, IDC_PASS), 0, 2);
     Anch(Btn(L"JOIN", 272, 441, 100, 26, IDC_JOIN, true), 0, 2);
@@ -642,7 +655,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     using namespace theme;
     switch (m) {
     case WM_CREATE: DarkTitle(h); return 0;
-    case WM_SIZE: if (w != SIZE_MINIMIZED && g_status) LayoutUi(); return 0;
+    case WM_SIZE: if (w != SIZE_MINIMIZED && g_status) { LayoutUi(); UpdateInfo(); } return 0;
     case WM_GETMINMAXINFO: {
         RECT r = {0, 0, S(kBaseW), S(kBaseH)}; AdjustWindowRect(&r, GetWindowLongW(h, GWL_STYLE), FALSE);
         ((MINMAXINFO*)l)->ptMinTrackSize = {r.right - r.left, r.bottom - r.top}; return 0; }

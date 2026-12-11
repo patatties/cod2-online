@@ -21,12 +21,14 @@
 enum {
     IDC_TAB = 100, IDC_STATUS,
     IDC_VER = 200, IDC_VERREFRESH, IDC_NOTES, IDC_MODE, IDC_DEBUG, IDC_EXTRA, IDC_INFO, IDC_BROWSE, IDC_PLAY,
-    IDC_SRC = 300, IDC_REFRESH, IDC_FILTER, IDC_HIDEEMPTY, IDC_LIST, IDC_PASS, IDC_JOIN, IDC_FAV, IDC_IP, IDC_IPJOIN, IDC_IPFAV,
+    IDC_SRC = 300, IDC_REFRESH, IDC_FILTER, IDC_HIDEEMPTY, IDC_HIDEFULL, IDC_HIDEPW, IDC_HIDEMOD, IDC_F_GT, IDC_F_MAP, IDC_F_PING, IDC_LIST, IDC_PASS, IDC_JOIN, IDC_FAV, IDC_IP, IDC_IPJOIN, IDC_IPFAV,
     IDC_H_NAME = 400, IDC_H_MAP, IDC_H_GT, IDC_H_MAX, IDC_H_PW, IDC_H_PORT, IDC_H_DEDI, IDC_H_SELFJOIN, IDC_H_STEAM, IDC_H_FRIENDS, IDC_H_START,
     IDC_SESS = 500, IDC_COMMENT, IDC_NAME, IDC_ASKCRASH, IDC_SEND, IDC_OPENDIR,
 };
 enum { WM_APP_RELEASES = WM_APP + 1, WM_APP_SELFUPDATED, WM_APP_SESSION_DONE, WM_APP_SERVER, WM_APP_SERVERS_DONE, WM_APP_SENT };
 enum { TIMER_STEAM = 1, TIMER_SELFJOIN = 2 };
+static const wchar_t* const kStockMaps[] = {L"mp_breakout", L"mp_brecourt", L"mp_burgundy", L"mp_carentan", L"mp_dawnville", L"mp_decoy", L"mp_downtown",
+                                            L"mp_farmhouse", L"mp_harbor", L"mp_leningrad", L"mp_matmata", L"mp_railyard", L"mp_rhine", L"mp_toujane", L"mp_trainstation"};
 
 // ------------------------------------------------------------------ state (UI thread unless noted)
 static HWND g_hwnd, g_tab, g_status;
@@ -45,7 +47,7 @@ static int g_clientRunning = 0, g_serverRunning = 0; static bool g_sending = fal
 static std::string g_pendingSelfUpdate;
 
 static std::vector<ServerInfo> g_servers; static std::vector<int> g_view; static int g_gen = 0;
-static int g_sortCol = 4; static bool g_sortDesc = true; static bool g_refreshing = false;
+static int g_sortCol = 5; static bool g_sortDesc = true; static bool g_refreshing = false;
 static std::atomic<bool> g_cancelQuery{false};
 static std::vector<SessionInfo> g_sessions;
 static bool g_steamOn = false, g_steamBrowsing = false;
@@ -197,6 +199,14 @@ static bool IsFav(const std::string& addr) { for (auto& f : g_favs) if (f.addr =
 static bool PassesFilter(const ServerInfo& s) {
     ws f = Lower(GetText(IDC_FILTER));
     if (Checked(IDC_HIDEEMPTY) && s.responded && s.players <= 0) return false;
+    if (Checked(IDC_HIDEFULL) && s.responded && s.maxPlayers > 0 && s.players >= s.maxPlayers) return false;
+    if (Checked(IDC_HIDEPW) && s.password) return false;
+    if (Checked(IDC_HIDEMOD) && !s.mod.empty()) return false;
+    int gt = ComboBox_GetCurSel(H(IDC_F_GT));
+    if (gt > 0) { static const char* g[] = {"", "dm", "tdm", "sd", "ctf", "hq"}; if (_stricmp(s.gametype.c_str(), g[gt]) != 0) return false; }
+    if (ComboBox_GetCurSel(H(IDC_F_MAP)) > 0 && Lower(W(s.map)) != Lower(GetText(IDC_F_MAP))) return false;
+    int pi = ComboBox_GetCurSel(H(IDC_F_PING)); static const int pmax[] = {0, 50, 100, 150, 250};
+    if (pi > 0 && s.responded && (s.ping < 0 || s.ping > pmax[pi])) return false;
     if (f.empty()) return true;
     ws hay = Lower(W(StripColors(s.name) + " " + s.map + " " + s.gametype + " " + s.addr + " " + s.persona));
     return hay.find(f) != ws::npos;
@@ -207,8 +217,9 @@ static int CmpServers(const ServerInfo& a, const ServerInfo& b, int col) {
     case 1: return _stricmp(StripColors(a.name).c_str(), StripColors(b.name).c_str());
     case 2: return _stricmp(a.map.c_str(), b.map.c_str());
     case 3: return _stricmp(a.gametype.c_str(), b.gametype.c_str());
-    case 4: return a.players - b.players;
-    case 5: { int x = a.ping < 0 ? 99999 : a.ping, y = b.ping < 0 ? 99999 : b.ping; return x - y; }
+    case 4: return _stricmp(a.mod.c_str(), b.mod.c_str());
+    case 5: return a.players - b.players;
+    case 6: { int x = a.ping < 0 ? 99999 : a.ping, y = b.ping < 0 ? 99999 : b.ping; return x - y; }
     default: return a.addr.compare(b.addr);
     }
 }
@@ -219,10 +230,10 @@ static void AddRow(int idx) {
     it.pszText = (LPWSTR)c0.c_str(); int row = ListView_InsertItem(lv, &it);
     ws name = W(StripColors(s.name.empty() ? s.addr : s.name)); if (!s.responded && s.source == kSrcFav) name += L"  (no answer)";
     if (s.source == kSrcSteam && !s.persona.empty()) name += L"  [" + W(s.persona) + L"]";
-    ws cols[] = {name, W(s.map), W(s.gametype + (s.source == kSrcSteam && !s.version.empty() ? " v" + s.version : "")),
+    ws cols[] = {name, W(s.map), W(s.gametype), W(s.source == kSrcSteam && !s.version.empty() ? "v" + s.version : s.mod),
                  s.players >= 0 ? W(Fmt("%d/%d", s.players, s.maxPlayers)) : ws(L"-"), s.ping >= 0 ? std::to_wstring(s.ping) : ws(L"-"),
-                 W(s.addr.empty() ? std::string("Steam-relay") : s.addr)};
-    for (int c = 0; c < 6; c++) ListView_SetItemText(lv, row, c + 1, (LPWSTR)cols[c].c_str());
+                 W(s.addr.empty() ? std::string("Steam relay") : s.addr)};
+    for (int c = 0; c < 7; c++) ListView_SetItemText(lv, row, c + 1, (LPWSTR)cols[c].c_str());
 }
 static void RebuildList() {
     HWND lv = H(IDC_LIST); SendMessageW(lv, WM_SETREDRAW, FALSE, 0); ListView_DeleteAllItems(lv);
@@ -366,9 +377,35 @@ static void SetGameExe(const ws& p) {
 
 // ------------------------------------------------------------------ building the window
 static int g_curPage = 0;
+// Resizable window: every control keeps its rect at the base size (720x552 at 96 dpi, scaled) and an anchor per axis:
+// 0 = stays left/top, 1 = stretches with the window, 2 = moves with the right/bottom edge.
+struct Anchor { HWND h; RECT r; int ax, ay; };
+static std::vector<Anchor> g_anchors;
+static HWND Anchored(HWND c, int x, int y, int w, int h) { g_anchors.push_back({c, {S(x), S(y), S(x + w), S(y + h)}, 0, 0}); return c; }
+static void Anch(HWND c, int ax, int ay) { for (auto& a : g_anchors) if (a.h == c) { a.ax = ax; a.ay = ay; } }
 static HWND Ctl(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, DWORD ex = 0) {
     HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | style, S(x), S(y), S(w), S(h), g_hwnd, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
-    SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE); g_page[g_curPage].push_back(c); return c;
+    SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE); g_page[g_curPage].push_back(c); return Anchored(c, x, y, w, h);
+}
+static void LayoutUi() {
+    RECT rc; GetClientRect(g_hwnd, &rc);
+    int dx = std::max(0, (int)rc.right - S(720)), dy = std::max(0, (int)rc.bottom - S(552));
+    HDWP dw = BeginDeferWindowPos((int)g_anchors.size());
+    for (auto& a : g_anchors) {
+        int x = a.r.left + (a.ax == 2 ? dx : 0), y = a.r.top + (a.ay == 2 ? dy : 0);
+        int w = a.r.right - a.r.left + (a.ax == 1 ? dx : 0), h = a.r.bottom - a.r.top + (a.ay == 1 ? dy : 0);
+        if (dw) dw = DeferWindowPos(dw, a.h, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (dw) EndDeferWindowPos(dw);
+    // the name / result columns take the extra width
+    static int lastDx = 0;
+    if (dx != lastDx) {
+        HWND lv = H(IDC_LIST), sl = H(IDC_SESS);
+        if (lv) ListView_SetColumnWidth(lv, 1, ListView_GetColumnWidth(lv, 1) + dx - lastDx);
+        if (sl) ListView_SetColumnWidth(sl, 3, ListView_GetColumnWidth(sl, 3) + dx - lastDx);
+        lastDx = dx;
+    }
+    InvalidateRect(g_hwnd, nullptr, TRUE);
 }
 static HWND Label(const wchar_t* t, int x, int y, int w, int h = 20) { return Ctl(L"STATIC", t, SS_LEFT, x, y, w, h, -1); }
 static HWND Check(const wchar_t* t, int x, int y, int w, int id, bool on) { HWND c = Ctl(L"BUTTON", t, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, 22, id); Button_SetCheck(c, on ? BST_CHECKED : BST_UNCHECKED); return c; }
@@ -378,28 +415,30 @@ static void Columns(HWND lv, const std::vector<std::pair<const wchar_t*, int>>& 
 }
 static void BuildUi() {
     g_tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, S(12), S(72), S(696), S(446), g_hwnd, (HMENU)IDC_TAB, GetModuleHandleW(nullptr), nullptr);
+    Anchored(g_tab, 12, 72, 696, 446); Anch(g_tab, 1, 1);
     SendMessageW(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
     const wchar_t* names[] = {L"Play", L"Servers", L"Host", L"Debug logs"};
     for (int i = 0; i < 4; i++) { TCITEMW t = {}; t.mask = TCIF_TEXT; t.pszText = (LPWSTR)names[i]; TabCtrl_InsertItem(g_tab, i, &t); }
     g_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, S(14), S(526), S(520), S(20), g_hwnd, (HMENU)IDC_STATUS, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(g_status, WM_SETFONT, (WPARAM)g_font, TRUE);
+    Anchored(g_status, 14, 526, 520, 20); Anch(g_status, 1, 2);
 
     // --- Spelen
     g_curPage = 0;
     Label(L"Mod version:", 26, 114, 100);
-    Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 110, 400, 300, IDC_VER);
-    Ctl(L"BUTTON", L"Refresh", BS_PUSHBUTTON | WS_TABSTOP, 540, 109, 150, 26, IDC_VERREFRESH);
-    Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 26, 144, 664, 140, IDC_NOTES);
-    Label(L"Play mode:", 26, 298, 100);
-    HWND mode = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 130, 294, 260, 200, IDC_MODE);
+    Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 110, 400, 300, IDC_VER), 1, 0);
+    Anch(Ctl(L"BUTTON", L"Refresh", BS_PUSHBUTTON | WS_TABSTOP, 540, 109, 150, 26, IDC_VERREFRESH), 2, 0);
+    Anch(Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 26, 144, 664, 140, IDC_NOTES), 1, 1);
+    Anch(Label(L"Play mode:", 26, 298, 100), 0, 2);
+    HWND mode = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 130, 294, 260, 200, IDC_MODE); Anch(mode, 0, 2);
     ComboBox_AddString(mode, L"Automatic (Steam when possible)"); ComboBox_AddString(mode, L"Steam"); ComboBox_AddString(mode, L"LAN / IP (own CD key)");
     ComboBox_SetCurSel(mode, std::min(2, std::max(0, _wtoi(IniGet(L"mode", L"0").c_str()))));
-    Check(L"Create debug logs (recommended; needed to send logs to Discord)", 26, 326, 600, IDC_DEBUG, IniGet(L"debug", L"1") == L"1");
-    Label(L"Extra options:", 26, 360, 100);
-    Ctl(L"EDIT", IniGet(L"extra_args", L"").c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 130, 356, 400, 24, IDC_EXTRA);
-    Ctl(L"STATIC", L"", SS_LEFT, 26, 392, 504, 54, IDC_INFO);
-    Ctl(L"BUTTON", L"Other exe...", BS_PUSHBUTTON | WS_TABSTOP, 540, 355, 150, 26, IDC_BROWSE);
-    HWND play = Ctl(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 540, 452, 150, 54, IDC_PLAY);
+    Anch(Check(L"Create debug logs (recommended; needed to send logs to Discord)", 26, 326, 600, IDC_DEBUG, IniGet(L"debug", L"1") == L"1"), 0, 2);
+    Anch(Label(L"Extra options:", 26, 360, 100), 0, 2);
+    Anch(Ctl(L"EDIT", IniGet(L"extra_args", L"").c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 130, 356, 400, 24, IDC_EXTRA), 1, 2);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT, 26, 392, 504, 54, IDC_INFO), 1, 2);
+    Anch(Ctl(L"BUTTON", L"Other exe...", BS_PUSHBUTTON | WS_TABSTOP, 540, 355, 150, 26, IDC_BROWSE), 2, 2);
+    HWND play = Ctl(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 540, 452, 150, 54, IDC_PLAY); Anch(play, 2, 2);
     SendMessageW(play, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
 
     // --- Servers
@@ -409,18 +448,36 @@ static void BuildUi() {
     ComboBox_SetCurSel(src, std::min(3, std::max(0, _wtoi(IniGet(L"server_source", L"0").c_str()))));
     Ctl(L"BUTTON", L"Refresh", BS_PUSHBUTTON | WS_TABSTOP, 204, 109, 100, 26, IDC_REFRESH);
     Label(L"Search:", 318, 114, 56);
-    Ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 376, 110, 170, 24, IDC_FILTER);
-    Check(L"Hide empty", 556, 111, 134, IDC_HIDEEMPTY, IniGet(L"hide_empty", L"0") == L"1");
-    HWND lv = Ctl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 26, 142, 664, 290, IDC_LIST);
-    Columns(lv, {{L"", 64}, {L"Name", 230}, {L"Map", 100}, {L"Type", 70}, {L"Players", 56}, {L"Ping", 44}, {L"Address", 120}});
-    Label(L"Password:", 26, 446, 84);
-    Ctl(L"EDIT", L"", ES_AUTOHSCROLL | ES_PASSWORD | WS_BORDER | WS_TABSTOP, 112, 442, 150, 24, IDC_PASS);
-    Ctl(L"BUTTON", L"Join", BS_PUSHBUTTON | WS_TABSTOP, 272, 441, 100, 26, IDC_JOIN);
-    Ctl(L"BUTTON", L"★ Favorite on/off", BS_PUSHBUTTON | WS_TABSTOP, 380, 441, 150, 26, IDC_FAV);
-    Label(L"Direct IP:", 26, 480, 84);
-    Ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 112, 476, 150, 24, IDC_IP);
-    Ctl(L"BUTTON", L"Connect", BS_PUSHBUTTON | WS_TABSTOP, 272, 475, 100, 26, IDC_IPJOIN);
-    Ctl(L"BUTTON", L"Add favorite", BS_PUSHBUTTON | WS_TABSTOP, 380, 475, 150, 26, IDC_IPFAV);
+    Anch(Ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 376, 110, 314, 24, IDC_FILTER), 1, 0);
+    // filters, as in the game's own server browser
+    Label(L"Type:", 26, 146, 40);
+    HWND fgt = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 68, 142, 92, 200, IDC_F_GT);
+    for (auto g : {L"All", L"dm", L"tdm", L"sd", L"ctf", L"hq"}) ComboBox_AddString(fgt, g);
+    ComboBox_SetCurSel(fgt, std::min(5, std::max(0, _wtoi(IniGet(L"f_gt", L"0").c_str()))));
+    Label(L"Map:", 172, 146, 34);
+    HWND fmap = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | CBS_SORT | WS_VSCROLL | WS_TABSTOP, 208, 142, 150, 300, IDC_F_MAP);
+    for (auto m : kStockMaps) ComboBox_AddString(fmap, m);
+    ComboBox_InsertString(fmap, 0, L"All maps");
+    { ws want = IniGet(L"f_map", L""); int i = want.empty() ? -1 : ComboBox_FindStringExact(fmap, -1, want.c_str()); if (i < 0 && !want.empty()) i = ComboBox_AddString(fmap, want.c_str()); ComboBox_SetCurSel(fmap, i < 0 ? 0 : i); }
+    Label(L"Max ping:", 370, 146, 64);
+    HWND fping = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 436, 142, 90, 200, IDC_F_PING);
+    for (auto p : {L"Any", L"50", L"100", L"150", L"250"}) ComboBox_AddString(fping, p);
+    ComboBox_SetCurSel(fping, std::min(4, std::max(0, _wtoi(IniGet(L"f_ping", L"0").c_str()))));
+    Check(L"Hide empty", 26, 172, 120, IDC_HIDEEMPTY, IniGet(L"hide_empty", L"0") == L"1");
+    Check(L"Hide full", 150, 172, 110, IDC_HIDEFULL, IniGet(L"hide_full", L"0") == L"1");
+    Check(L"Hide password protected", 264, 172, 190, IDC_HIDEPW, IniGet(L"hide_pw", L"0") == L"1");
+    Check(L"Hide modded", 458, 172, 130, IDC_HIDEMOD, IniGet(L"hide_mod", L"0") == L"1");
+    HWND lv = Ctl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 26, 200, 664, 232, IDC_LIST);
+    Anch(lv, 1, 1);
+    Columns(lv, {{L"", 64}, {L"Name", 184}, {L"Map", 100}, {L"Type", 50}, {L"Mod", 70}, {L"Players", 56}, {L"Ping", 40}, {L"Address", 120}});
+    Anch(Label(L"Password:", 26, 446, 84), 0, 2);
+    Anch(Ctl(L"EDIT", L"", ES_AUTOHSCROLL | ES_PASSWORD | WS_BORDER | WS_TABSTOP, 112, 442, 150, 24, IDC_PASS), 0, 2);
+    Anch(Ctl(L"BUTTON", L"Join", BS_PUSHBUTTON | WS_TABSTOP, 272, 441, 100, 26, IDC_JOIN), 0, 2);
+    Anch(Ctl(L"BUTTON", L"\u2605 Favorite on/off", BS_PUSHBUTTON | WS_TABSTOP, 380, 441, 150, 26, IDC_FAV), 0, 2);
+    Anch(Label(L"Direct IP:", 26, 480, 84), 0, 2);
+    Anch(Ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 112, 476, 150, 24, IDC_IP), 0, 2);
+    Anch(Ctl(L"BUTTON", L"Connect", BS_PUSHBUTTON | WS_TABSTOP, 272, 475, 100, 26, IDC_IPJOIN), 0, 2);
+    Anch(Ctl(L"BUTTON", L"Add favorite", BS_PUSHBUTTON | WS_TABSTOP, 380, 475, 150, 26, IDC_IPFAV), 0, 2);
 
     // --- Hosten
     g_curPage = 2;
@@ -428,8 +485,7 @@ static void BuildUi() {
     Label(L"Server name:", 26, y + 4, 110); Ctl(L"EDIT", IniGet(L"host_name", L"CoD2 Online server").c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 150, y, 300, 24, IDC_H_NAME); y += 34;
     Label(L"Map:", 26, y + 4, 110);
     HWND map = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, 150, y, 220, 300, IDC_H_MAP);
-    for (auto m : {L"mp_breakout", L"mp_brecourt", L"mp_burgundy", L"mp_carentan", L"mp_dawnville", L"mp_decoy", L"mp_downtown", L"mp_farmhouse", L"mp_harbor",
-                   L"mp_leningrad", L"mp_matmata", L"mp_railyard", L"mp_rhine", L"mp_toujane", L"mp_trainstation"}) ComboBox_AddString(map, m);
+    for (auto m : kStockMaps) ComboBox_AddString(map, m);
     SetWindowTextW(map, IniGet(L"host_map", L"mp_toujane").c_str()); y += 34;
     Label(L"Game type:", 26, y + 4, 110);
     HWND gt = Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 150, y, 220, 200, IDC_H_GT);
@@ -445,20 +501,20 @@ static void BuildUi() {
     Check(L"Join it myself afterwards", 46, y, 640, IDC_H_SELFJOIN, IniGet(L"host_selfjoin", L"1") == L"1"); y += 30;
     Ctl(L"STATIC", L"Without dedicated, the game starts with you as the host. Steam lobbies are only for players who own CoD2 on Steam; in LAN mode "
                    L"your server is only reachable via LAN or your IP address (open the UDP port).", SS_LEFT, 26, y, 500, 60, -1);
-    HWND hs = Ctl(L"BUTTON", L"START SERVER", BS_PUSHBUTTON | WS_TABSTOP, 540, 452, 150, 54, IDC_H_START);
+    HWND hs = Ctl(L"BUTTON", L"START SERVER", BS_PUSHBUTTON | WS_TABSTOP, 540, 452, 150, 54, IDC_H_START); Anch(hs, 2, 2);
     SendMessageW(hs, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
 
     // --- Debuglogs
     g_curPage = 3;
-    HWND sl = Ctl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 26, 110, 664, 210, IDC_SESS);
+    HWND sl = Ctl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 26, 110, 664, 210, IDC_SESS); Anch(sl, 1, 1);
     Columns(sl, {{L"Start", 130}, {L"Kind", 140}, {L"Mod", 56}, {L"Result", 240}, {L"Discord", 74}});
-    Label(L"What went wrong? (sent along with the logs)", 26, 330, 500);
-    Ctl(L"EDIT", L"", ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, 26, 350, 664, 64, IDC_COMMENT);
-    Label(L"Your name:", 26, 428, 70);
-    Ctl(L"EDIT", IniGet(L"name", EnvVar(L"USERNAME")).c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 100, 424, 180, 24, IDC_NAME);
-    Check(L"After a crash, ask whether to send the logs to Discord", 296, 425, 394, IDC_ASKCRASH, IniGet(L"ask_after_crash", L"1") == L"1");
-    Ctl(L"BUTTON", L"Open log folder", BS_PUSHBUTTON | WS_TABSTOP, 26, 470, 150, 30, IDC_OPENDIR);
-    HWND send = Ctl(L"BUTTON", L"Send to Discord", BS_PUSHBUTTON | WS_TABSTOP, 490, 462, 200, 44, IDC_SEND);
+    Anch(Label(L"What went wrong? (sent along with the logs)", 26, 330, 500), 0, 2);
+    Anch(Ctl(L"EDIT", L"", ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, 26, 350, 664, 64, IDC_COMMENT), 1, 2);
+    Anch(Label(L"Your name:", 26, 428, 70), 0, 2);
+    Anch(Ctl(L"EDIT", IniGet(L"name", EnvVar(L"USERNAME")).c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 100, 424, 180, 24, IDC_NAME), 0, 2);
+    Anch(Check(L"After a crash, ask whether to send the logs to Discord", 296, 425, 394, IDC_ASKCRASH, IniGet(L"ask_after_crash", L"1") == L"1"), 0, 2);
+    Anch(Ctl(L"BUTTON", L"Open log folder", BS_PUSHBUTTON | WS_TABSTOP, 26, 470, 150, 30, IDC_OPENDIR), 0, 2);
+    HWND send = Ctl(L"BUTTON", L"Send to Discord", BS_PUSHBUTTON | WS_TABSTOP, 490, 462, 200, 44, IDC_SEND); Anch(send, 2, 2);
     SendMessageW(send, WM_SETFONT, (WPARAM)g_fontBig, TRUE);
 
     SetWindowPos(g_tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -467,7 +523,15 @@ static void SaveSettings() {
     IniSet(L"mode", std::to_wstring(ComboBox_GetCurSel(H(IDC_MODE)))); IniSet(L"debug", Checked(IDC_DEBUG) ? L"1" : L"0");
     IniSet(L"extra_args", GetText(IDC_EXTRA)); IniSet(L"mod_version", W(PinnedChoice()));
     IniSet(L"server_source", std::to_wstring(ComboBox_GetCurSel(H(IDC_SRC)))); IniSet(L"hide_empty", Checked(IDC_HIDEEMPTY) ? L"1" : L"0");
+    IniSet(L"hide_full", Checked(IDC_HIDEFULL) ? L"1" : L"0"); IniSet(L"hide_pw", Checked(IDC_HIDEPW) ? L"1" : L"0"); IniSet(L"hide_mod", Checked(IDC_HIDEMOD) ? L"1" : L"0");
+    IniSet(L"f_gt", std::to_wstring(ComboBox_GetCurSel(H(IDC_F_GT)))); IniSet(L"f_ping", std::to_wstring(ComboBox_GetCurSel(H(IDC_F_PING))));
+    IniSet(L"f_map", ComboBox_GetCurSel(H(IDC_F_MAP)) > 0 ? GetText(IDC_F_MAP) : ws());
     IniSet(L"name", GetText(IDC_NAME)); IniSet(L"ask_after_crash", Checked(IDC_ASKCRASH) ? L"1" : L"0");
+    WINDOWPLACEMENT wp = {sizeof wp};
+    if (GetWindowPlacement(g_hwnd, &wp)) {
+        IniSet(L"win_max", wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED) ? L"1" : L"0");
+        IniSet(L"win_w", std::to_wstring(wp.rcNormalPosition.right - wp.rcNormalPosition.left)); IniSet(L"win_h", std::to_wstring(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top));
+    }
 }
 
 // ------------------------------------------------------------------ window procedure
@@ -475,6 +539,10 @@ static HBRUSH g_pageBrush;
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CREATE: return 0;
+    case WM_SIZE: if (w != SIZE_MINIMIZED && g_tab) LayoutUi(); return 0;
+    case WM_GETMINMAXINFO: {
+        RECT r = {0, 0, S(720), S(552)}; AdjustWindowRect(&r, GetWindowLongW(h, GWL_STYLE), FALSE);
+        ((MINMAXINFO*)l)->ptMinTrackSize = {r.right - r.left, r.bottom - r.top}; return 0; }
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)w; HWND c = (HWND)l;
         if (c == g_status) { SetBkMode(dc, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE); }
@@ -488,14 +556,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SelectObject(dc, g_font); SetTextColor(dc, RGB(150, 148, 128)); TextOutW(dc, S(22), S(42), L"prelauncher", 11);
         ws v = ws(L"prelauncher ") + PRELAUNCHER_VERSION_W + L"  |  launcher " + W(g_exe.launcherVer.empty() ? "?" : g_exe.launcherVer) + L"  |  mod " + W(ExpectedMod().empty() ? "?" : ExpectedMod());
         SelectObject(dc, g_fontSmall); SetTextColor(dc, RGB(120, 120, 120)); SIZE sz; GetTextExtentPoint32W(dc, v.c_str(), (int)v.size(), &sz);
-        RECT foot = {S(540), S(524), rc.right, rc.bottom}; FillRect(dc, &foot, GetSysColorBrush(COLOR_BTNFACE));
-        TextOutW(dc, rc.right - S(14) - sz.cx, S(529), v.c_str(), (int)v.size());
+        RECT foot = {rc.right - sz.cx - S(20), rc.bottom - S(28), rc.right, rc.bottom}; FillRect(dc, &foot, GetSysColorBrush(COLOR_BTNFACE));
+        TextOutW(dc, rc.right - S(14) - sz.cx, rc.bottom - S(23), v.c_str(), (int)v.size());
         EndPaint(h, &ps); return 0; }
     case WM_NOTIFY: {
         NMHDR* n = (NMHDR*)l;
         if (n->idFrom == IDC_TAB && n->code == TCN_SELCHANGE) SelectTab(TabCtrl_GetCurSel(g_tab));
         else if (n->idFrom == IDC_LIST && n->code == NM_DBLCLK) JoinSelected();
-        else if (n->idFrom == IDC_LIST && n->code == LVN_COLUMNCLICK) { int c = ((NMLISTVIEW*)l)->iSubItem; if (c == g_sortCol) g_sortDesc = !g_sortDesc; else { g_sortCol = c; g_sortDesc = c == 0 || c == 4; } RebuildList(); }
+        else if (n->idFrom == IDC_LIST && n->code == LVN_COLUMNCLICK) { int c = ((NMLISTVIEW*)l)->iSubItem; if (c == g_sortCol) g_sortDesc = !g_sortDesc; else { g_sortCol = c; g_sortDesc = c == 0 || c == 5; } RebuildList(); }
         else if (n->idFrom == IDC_SESS && n->code == NM_DBLCLK) { int i = SelectedSession(); if (i >= 0) ShellExecuteW(h, L"open", g_sessions[i].dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
         return 0; }
     case WM_COMMAND: {
@@ -513,7 +581,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case IDC_SRC: if (code == CBN_SELCHANGE) { IniSet(L"server_source", std::to_wstring(ComboBox_GetCurSel(H(IDC_SRC)))); RefreshServers(); } break;
         case IDC_REFRESH: RefreshServers(); break;
         case IDC_FILTER: if (code == EN_CHANGE) RebuildList(); break;
-        case IDC_HIDEEMPTY: RebuildList(); break;
+        case IDC_HIDEEMPTY: case IDC_HIDEFULL: case IDC_HIDEPW: case IDC_HIDEMOD: RebuildList(); break;
+        case IDC_F_GT: case IDC_F_MAP: case IDC_F_PING: if (code == CBN_SELCHANGE) RebuildList(); break;
         case IDC_JOIN: SaveSettings(); JoinSelected(); break;
         case IDC_FAV: { int i = SelectedServer(); if (i < 0) Status(L"Select a server in the list first."); else ToggleFav(g_servers[i].addr, g_servers[i].name); break; }
         case IDC_IPJOIN: case IDC_IPFAV: {
@@ -632,7 +701,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
 
     WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"CoD2OnlinePrelauncher";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&wc);
-    RECT r = {0, 0, S(720), S(552)}; DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN; AdjustWindowRect(&r, style, FALSE);
+    RECT r = {0, 0, S(720), S(552)}; DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN; AdjustWindowRect(&r, style, FALSE);
     ws title = ws(L"CoD2 Online ") + PRELAUNCHER_VERSION_W;
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, hi, nullptr);
     BuildUi();
@@ -641,6 +710,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (!FileExists(exe) && FileExists(g_selfDir + L"\\CoD2Online.exe")) exe = g_selfDir + L"\\CoD2Online.exe";
     SetGameExe(exe);
     SelectTab(0);
+    {   // window size and maximized state from the last session
+        int ww = _wtoi(IniGet(L"win_w", L"0").c_str()), wh = _wtoi(IniGet(L"win_h", L"0").c_str());
+        if (ww > 0 && wh > 0) SetWindowPos(g_hwnd, nullptr, 0, 0, ww, wh, SWP_NOMOVE | SWP_NOZORDER);
+        if (IniGet(L"win_max", L"0") == L"1" && show != SW_SHOWMINIMIZED && show != SW_MINIMIZE) show = SW_SHOWMAXIMIZED;
+    }
+    LayoutUi();
     ShowWindow(g_hwnd, show == SW_HIDE ? SW_SHOWNORMAL : show); UpdateWindow(g_hwnd);
     if (!g_exe.exists) Status(L"CoD2Online.exe not found. Put the prelauncher next to CoD2Online.exe or pick it with 'Other exe...'.");
     else Status(L"Ready.");

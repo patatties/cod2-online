@@ -9,7 +9,7 @@
 enum Source { kSrcFav = 0, kSrcInternet = 1, kSrcLan = 2, kSrcSteam = 3 };
 struct ServerInfo {
     std::string addr;          // "a.b.c.d:port" ("" for a Steam lobby without a direct address)
-    std::string name, map, gametype, version, persona;
+    std::string name, map, gametype, version, persona, mod;   // mod: fs_game of a modded server ("" = stock)
     int players = -1, maxPlayers = 0, ping = -1, protocol = 0;
     bool password = false, responded = false, isFriend = false;
     int source = kSrcInternet;
@@ -51,6 +51,9 @@ static bool ParseInfoResponse(const char* d, int n, ServerInfo& si) {
     si.name = InfoValue(info, "hostname"); si.map = InfoValue(info, "mapname"); si.gametype = InfoValue(info, "gametype");
     si.players = atoi(InfoValue(info, "clients").c_str()); si.maxPlayers = atoi(InfoValue(info, "sv_maxclients").c_str());
     si.password = atoi(InfoValue(info, "pswrd").c_str()) != 0; si.protocol = atoi(InfoValue(info, "protocol").c_str());
+    std::string fs = InfoValue(info, "fs_game"); if (fs.empty()) fs = InfoValue(info, "game");
+    for (auto p : {"mods/", "mods\\"}) if (LowerA(fs).compare(0, 5, p) == 0) fs = fs.substr(5);
+    si.mod = !fs.empty() && LowerA(fs) != "main" ? fs : (InfoValue(info, "mod") == "1" ? std::string("mod") : std::string());
     si.responded = true; return true;
 }
 

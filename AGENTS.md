@@ -34,7 +34,7 @@ Rolverdeling (Peter, 2026-12-11):
 
 - **Feature/bouw-threads en sub-agents** werken op een eigen branch, testen op de achtergrond en openen een PR naar `main`. Ze pushen nooit direct naar `main`, mergen geen PR's, maken geen tags of GitHub-releases en uploaden geen release-assets. In de PR staat wat getest is en of er een nieuwe privé-exe nodig is.
 - **De release manager** (één vaste thread, "Releases beheren als release manager"; werkinstructie `.claude/agents/release-agent.md`, procedure `docs\RELEASING.md`) is de enige die PR's merget, `VERSION`/prelauncher-versie bumpt, tagt, `gh release create`/`gh release upload` doet en de assets verifieert.
-- **Peter keurt elke merge en elke release goed.** Releases zijn publiek en gaan via auto-update naar iedereen; de release manager vraagt per release akkoord en gaat pas daarna door.
+- **Akkoord (Peter, 2026-12-11):** alles wat de coordinator bij de release manager neerlegt mag de release manager mergen en releasen zonder verder akkoord; de coordinator doet de QA-checks. Wat niet via de coordinator komt, eerst aan Peter vragen.
 - De coordinator start threads en communiceert; hij merget en releaset ook niet zelf.
 
 ## Build

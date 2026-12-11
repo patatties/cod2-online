@@ -19,11 +19,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\tools\gen_webhook.p
 set "PLDIR=%~dp0prelauncher"
 cl /nologo /c /O2 /MT /std:c11 /W3 /D_CRT_SECURE_NO_WARNINGS "%~dp0..\src\steam\cod2steam.c" "%~dp0..\src\steam\tunnel.c" >nul || exit /b 1
 rc /nologo /fo prelauncher.res "%PLDIR%\prelauncher.rc" || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /I"%OUT%\gen" "%PLDIR%\prelauncher.cpp" cod2steam.obj tunnel.obj prelauncher.res /Fe:CoD2Online-Prelauncher.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"%PLDIR%\prelauncher.manifest" /MANIFESTUAC:NO || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /utf-8 /I"%OUT%\gen" "%PLDIR%\prelauncher.cpp" cod2steam.obj tunnel.obj prelauncher.res /Fe:CoD2Online-Prelauncher.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"%PLDIR%\prelauncher.manifest" /MANIFESTUAC:NO || exit /b 1
 rem test copy with version 9.0.0 (self-update test only, never shipped)
 if not exist pltest mkdir pltest
 rc /nologo /d PRELAUNCHER_TEST_BUILD /fo pltest\prelauncher.res "%PLDIR%\prelauncher.rc" || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /DPRELAUNCHER_TEST_BUILD /I"%OUT%\gen" "%PLDIR%\prelauncher.cpp" cod2steam.obj tunnel.obj pltest\prelauncher.res /Fo:pltest\ /Fe:pltest\CoD2Online-Prelauncher.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"%PLDIR%\prelauncher.manifest" /MANIFESTUAC:NO >nul || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /utf-8 /DPRELAUNCHER_TEST_BUILD /I"%OUT%\gen" "%PLDIR%\prelauncher.cpp" cod2steam.obj tunnel.obj pltest\prelauncher.res /Fo:pltest\ /Fe:pltest\CoD2Online-Prelauncher.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"%PLDIR%\prelauncher.manifest" /MANIFESTUAC:NO >nul || exit /b 1
 del cod2steam.obj tunnel.obj prelauncher.res pltest\*.obj pltest\prelauncher.res 2>nul
 popd
 call "%VS%\vcvars64.bat" >nul || exit /b 1

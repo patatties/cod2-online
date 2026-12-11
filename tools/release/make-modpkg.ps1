@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Builds the public "mod package" + manifest for a GitHub release, from build\mod\ (run build.bat first).
-  Output (build\release\): cod2online-mod-<version>.pkg, manifest.json, CoD2Online-Prelauncher.exe -> the release assets.
+  Output (build\release\): cod2online-mod-<version>.pkg, manifest.json, CoD2Online-Prelauncher.exe, CoD2Online-Launcher.exe -> the release assets.
   Only our own files go in: mss32.dll (proxy) and patches\*.patch (menu patches; the launcher applies them to the
   user's own stock menus). Never steam_api.dll, never an iwd or any other Activision(-derived) file.
 .PARAMETER Version
@@ -18,7 +18,9 @@ param(
     [string]$ModDir,          # tests: alternate stage instead of build\mod
     [switch]$NoVersionCheck,  # tests: skip the "DLL contains this version" check
     [string]$Prelauncher,     # default build\launcher\CoD2Online-Prelauncher.exe
-    [switch]$NoPrelauncher    # tests / mod-only: no prelauncher asset
+    [switch]$NoPrelauncher,   # tests / mod-only: no prelauncher asset
+    [string]$Launcher,        # default build\launcher\launcher.exe (the bare stub, no payload)
+    [switch]$NoLauncher       # tests / mod-only: no launcher asset
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -80,6 +82,19 @@ if ((Test-Path $Prelauncher) -and -not $NoPrelauncher) {
     $manifest["prelauncher"] = [ordered]@{ file = "CoD2Online-Prelauncher.exe"; version = $pv; size = $pb.Length; sha256 = (Hex $sha.ComputeHash($pb)) }
     Write-Host "  prelauncher $pv ($($pb.Length) bytes) -> CoD2Online-Prelauncher.exe (third release asset)"
 } elseif (-not $NoPrelauncher) { throw "$Prelauncher missing - run build.bat first (or pass -NoPrelauncher)" }
+# Launcher stub (launcher\selfupdate.h): fourth release asset CoD2Online-Launcher.exe + "launcher" entry. Existing
+# CoD2Online.exe files rebuild themselves around it (stub swap, payload kept). Our own exe, no payload, no Activision code.
+if (-not $Launcher) { $Launcher = Join-Path $repo "build\launcher\launcher.exe" }
+if ((Test-Path $Launcher) -and -not $NoLauncher) {
+    $lb = [IO.File]::ReadAllBytes($Launcher)
+    $tail = [Text.Encoding]::ASCII.GetString($lb, $lb.Length - 8, 8)
+    if ($tail -eq "COD2ONLP") { throw "$Launcher carries a payload - use the bare stub build\launcher\launcher.exe" }
+    $fv = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $Launcher).Path)
+    $lv = "$($fv.FileMajorPart).$($fv.FileMinorPart).$($fv.FileBuildPart)"
+    Copy-Item $Launcher (Join-Path $Out "CoD2Online-Launcher.exe") -Force
+    $manifest["launcher"] = [ordered]@{ file = "CoD2Online-Launcher.exe"; version = $lv; size = $lb.Length; sha256 = (Hex $sha.ComputeHash($lb)) }
+    Write-Host "  launcher $lv ($($lb.Length) bytes) -> CoD2Online-Launcher.exe (fourth release asset)"
+} elseif (-not $NoLauncher) { throw "$Launcher missing - run launcher\build.bat first (or pass -NoLauncher)" }
 $json = $manifest | ConvertTo-Json -Depth 5
 [IO.File]::WriteAllText((Join-Path $Out "manifest.json"), $json, (New-Object Text.UTF8Encoding($false)))
 Write-Host "mod package $Version -> $Out"

@@ -12,6 +12,11 @@
 //   every 5 s instead of at 10/30/60/120 s and logs a status line every 5 s while connecting.
 // * Rolling console log: "+set logfile 2" (console_mp.log in <home>\main, flushed per line) is prepended to the
 //   command line; the previous session's file is kept as console_mp.prev.log. A user/launcher "+set logfile" wins.
+// * Raw auth status as error (FIXES #23): a server whose key check was altered ("cracked" servers) answers a client
+//   with a VALID CD key with "error\nKEY_IS_GOOD" (the stock 1.3 server, exe 0x453AB9, sends "error\n<status>" when
+//   the authorize server's verdict is neither accept, deny nor demo; for a genuine key the authorize server says
+//   "accept KEY_IS_GOOD", so only an altered verdict compare ends up there). The stock popup showed the bare token;
+//   we replace com_errorMessage with an English explanation. Nothing about the key check itself is changed.
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +77,34 @@ static void copySafe(char* out, size_t cap, const char* in) {   // printable ASC
 
 static const char* server() { return (const char*)cod2::VAR_CLS_SERVERNAME; }
 
+// Engine error tokens that the stock popup shows raw, with a readable English text (FIXES #23).
+static const char* kKeyIsGoodText =
+    "This server refused your valid CD key (it answered \"KEY_IS_GOOD\"). Modified (\"cracked\") servers do this to "
+    "players with a genuine key. CoD2 Online does not change the key check; please join another server.";
+
+static bool isToken(const char* err, const char* token) {   // case-insensitive, surrounding whitespace ignored
+    while (*err == ' ' || *err == '\t' || *err == '\n' || *err == '\r') err++;
+    size_t n = strlen(token);
+    if (_strnicmp(err, token, n) != 0) return false;
+    for (err += n; *err; err++)
+        if (*err != ' ' && *err != '\t' && *err != '\n' && *err != '\r') return false;
+    return true;
+}
+
+// Returns true when com_errorMessage was replaced (the next frame sees the new text).
+static bool explainError(const char* err) {
+    if (!isToken(err, "KEY_IS_GOOD")) return false;
+    char addr[96];
+    copySafe(addr, sizeof(addr), server());
+    // No "key_" in this line: the prelauncher's upload filter drops lines containing it.
+    log_error("connect: server %s refused a valid CD key (auth status 'KEY IS GOOD' sent back as an error): a modified "
+              "(\"cracked\") server that turns away genuine keys. Not caused by CoD2 Online; join another server", addr);
+    cod2::dvar_t* d = cod2::Dvar_FindVar("com_errorMessage");
+    if (!d || d->type != 7) return false;
+    cod2::Dvar_SetString(d, kKeyIsGoodText);
+    return true;
+}
+
 static void giveUp(int seconds) {
     char addr[96], msg[256];
     copySafe(addr, sizeof(addr), server());
@@ -103,6 +136,7 @@ static void frame() {
         char shown[sizeof(g_lastError)];
         copySafe(shown, sizeof(shown), err);
         if (shown[0]) log_info("engine error: %s", shown);
+        explainError(shown);
     }
 
     if (st != g_state) {

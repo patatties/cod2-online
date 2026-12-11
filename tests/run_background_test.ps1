@@ -1276,6 +1276,32 @@ if ($runtime -contains "connect") {
     Check ($r.Log -match "engine error: Server 127\.0\.0\.1:28999 does not answer \(8 seconds\)\.") "stock error popup message set (Com_Error drop)"
     Check ($r.Log -match "connect: after the timeout: client state disconnected, open menus \[[^\]]*error_popmenu[^\]]*\]") "client back in the menus with the error popup (no endless black screen)"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "connect:|engine error" })
+
+    Write-Host "== connect: server that refuses a valid CD key with 'error KEY_IS_GOOD' (FIXES #23)"
+    # Owner 2026-12-11 (Taszar_Lan): a modified server answers genuine keys with "error\nKEY_IS_GOOD" and the stock
+    # popup showed the bare token. A fake server on 127.0.0.1 (in-process runspace, no window) answers every
+    # connectionless packet from the client (getchallenge) with exactly that; no CD key is involved (LAN address).
+    $fake = [powershell]::Create().AddScript({
+        $u = New-Object System.Net.Sockets.UdpClient (New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Loopback), 28997)
+        $u.Client.ReceiveTimeout = 1000; $seen = @(); $until = (Get-Date).AddSeconds(50)
+        while ((Get-Date) -lt $until) {
+            try { $from = New-Object System.Net.IPEndPoint ([System.Net.IPAddress]::Any), 0; $d = $u.Receive([ref]$from) } catch { continue }
+            $seen += [Text.Encoding]::ASCII.GetString($d, 4, [Math]::Max(0, $d.Length - 4)).Split(" `n")[0]
+            $b = [byte[]](255, 255, 255, 255) + [Text.Encoding]::ASCII.GetBytes("error`nKEY_IS_GOOD")
+            [void]$u.Send($b, $b.Length, $from)
+        }
+        $u.Close(); $seen
+    })
+    $fakeRun = $fake.BeginInvoke()
+    $savedTimeout = $TimeoutSec; $TimeoutSec = 30
+    try {
+        $r = Invoke-Game "home-cn-kg" "$common +set r_fullscreen 0 +set r_mode 640x480 +wait 300 +connect 127.0.0.1:28997" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
+    } finally { $TimeoutSec = $savedTimeout; $fakeSeen = $fake.EndInvoke($fakeRun); $fake.Dispose() }
+    Check ($fakeSeen -contains "getchallenge") "fake server got the client's getchallenge (seen: $($fakeSeen | Select-Object -Unique))"
+    Check ($r.Log -match "engine error: KEY_IS_GOOD") "client dropped with the server's KEY_IS_GOOD error"
+    Check ($r.Log -match "connect: server 127\.0\.0\.1:28997 refused a valid CD key \(auth status 'KEY IS GOOD'") "log: explained (no 'key_' in the line, survives the upload filter)"
+    Check ($r.Log -match "engine error: This server refused your valid CD key") "error popup text replaced by the English explanation"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "connect:|engine error" })
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {

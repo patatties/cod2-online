@@ -164,7 +164,7 @@ public static class HiddenLauncher {
         si.lpDesktop = desktopName; si.dwFlags = 1; si.wShowWindow = showCmd;
         PROCESS_INFORMATION pi;
         var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
-        if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4, IntPtr.Zero, cwd, ref si, out pi))
+        if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000 /*CREATE_SUSPENDED | CREATE_NO_WINDOW*/, IntPtr.Zero, cwd, ref si, out pi))
             throw new Exception("CreateProcess failed: " + Marshal.GetLastWin32Error());
         AssignProcessToJobObject(p.Job, pi.hProcess); ResumeThread(pi.hThread); CloseHandle(pi.hThread);
         p.Process = pi.hProcess; p.Pid = pi.dwProcessId;
@@ -199,7 +199,7 @@ public static class HiddenLauncher {
             si.dwFlags = 1; si.wShowWindow = showCmd; // STARTF_USESHOWWINDOW: 7 SW_SHOWMINNOACTIVE, 4 SW_SHOWNOACTIVATE
             PROCESS_INFORMATION pi;
             var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
-            if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 /*CREATE_SUSPENDED*/, IntPtr.Zero, cwd, ref si, out pi))
+            if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000 /*CREATE_SUSPENDED | CREATE_NO_WINDOW: a console exe must never get a (Windows Terminal) window on the real desktop*/, IntPtr.Zero, cwd, ref si, out pi))
                 throw new Exception("CreateProcess failed: " + Marshal.GetLastWin32Error());
             pid = pi.dwProcessId;
             AssignProcessToJobObject(job, pi.hProcess);
@@ -284,6 +284,13 @@ function Get-SteamClientDir {
     return $null
 }
 
+# Starts a console helper (fake servers) with CREATE_NO_WINDOW: never a console or Windows Terminal window on the real desktop.
+function Start-NoWindow($exe, [string[]]$argList) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $exe
+    $psi.Arguments = ($argList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    return [System.Diagnostics.Process]::Start($psi)
+}
 function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Show = 7) {
     $desk = if ($Game -and ($UserDesktop -or $envVars["COD2ONLINE_TESTMODE"])) { $null } else { "CoD2OnlineTest_$PID" }
     $saved = @{}
@@ -677,7 +684,7 @@ if (Want "update") {
     New-Scenario "iwdpath" "0.9.3" "0.9.3" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, (Get-Content $f -Raw).Replace('"patches/joinserver.menu.patch"', '"main/zz_cod2online.iwd"')) }  # an iwd is no longer accepted (Activision-derived)
 
     $port = Get-Random -Minimum 20000 -Maximum 40000
-    $srv = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $port)
+    $srv = Start-NoWindow powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $port)
     try {
         for ($i = 0; $i -lt 50 -and -not (Test-Path "$feed\ready"); $i++) { Start-Sleep -Milliseconds 200 }
         Check (Test-Path "$feed\ready") "fake feed server listening on 127.0.0.1:$port"
@@ -788,8 +795,8 @@ if (Want "prelauncher") {
             @{ name = "CoD2Online-Prelauncher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Prelauncher.exe"; size = $len }) } | ConvertTo-Json -Depth 4)) -join ",") + "]"
     [IO.File]::WriteAllText("$feed\pl\api.json", $api)
     $fport = Get-Random -Minimum 20000 -Maximum 30000; $hport = $fport + 1; $uport = $fport + 2
-    $srv = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $fport)
-    $fks = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\prelauncher_fakes.ps1"), "-Root", $fk, "-HttpPort", $hport, "-UdpPort", $uport)
+    $srv = Start-NoWindow powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $fport)
+    $fks = Start-NoWindow powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\prelauncher_fakes.ps1"), "-Root", $fk, "-HttpPort", $hport, "-UdpPort", $uport)
     try {
         for ($i = 0; $i -lt 50 -and -not ((Test-Path "$feed\ready") -and (Test-Path "$fk\ready")); $i++) { Start-Sleep -Milliseconds 200 }
         Check ((Test-Path "$feed\ready") -and (Test-Path "$fk\ready")) "fake feed, fake Discord and fake CoD2 server listening"

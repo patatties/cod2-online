@@ -848,14 +848,14 @@ if (Want "prelauncher") {
         $noFeed = "http://127.0.0.1:$fport/nothing/api"
         function Open-Pl($exe, $exeArgs, $envv) { $envv["COD2O_TEST_PRELAUNCH_ONLY"] = "1"; return Invoke-Hidden $exe $exeArgs (Split-Path $exe) $envv }
         function Pl-Args($dir) { for ($i = 0; $i -lt 25 -and -not (Test-Path "$dir\args.txt"); $i++) { Start-Sleep -Milliseconds 200 }; if (Test-Path "$dir\args.txt") { Get-Content "$dir\args.txt" -Raw } else { "" } }
-        $selfRx = [regex]::Escape("--game-exe `"$lx\CoD2Online.exe`"")
+        $selfRx = "--game-exe `"?" + [regex]::Escape("$lx\CoD2Online.exe") + "`"?(\s|$)"   # Quote() adds quotes only for paths with spaces
         $r = Open-Pl "$lx\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l1"; COD2O_TEST_UPDATE_URL = $noFeed }
         Check ($r -eq "exit:0" -and (Pl-Args $lx) -match $selfRx) "plain start opens CoD2Online-Prelauncher.exe next to the exe, with --game-exe <this exe>"
         Remove-Item "$lx\args.txt" -ErrorAction SilentlyContinue
         $r = Open-Pl "$lx\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l2"; COD2O_TEST_UPDATE_URL = $noFeed }
         Check ($r -eq "exit:0" -and (Pl-Args "$pr\l2\prelauncher\1.0.0") -match $selfRx -and -not (Test-Path "$lx\args.txt") -and -not (Test-Path "$pr\l2\prelauncher\2.0.0\args.txt")) "installed copy (valid SHA-256) wins over the one next to the exe; a damaged copy is skipped"
         $r = Open-Pl "$lx2\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l3"; COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$fport/lp/api" }
-        Check ($r -eq "exit:0" -and (Test-Path "$pr\l3\prelauncher\1.5.0\.sha256") -and (Pl-Args "$pr\l3\prelauncher\1.5.0") -match [regex]::Escape("--game-exe `"$lx2\CoD2Online.exe`"")) "no prelauncher yet: downloaded from the release (manifest size + SHA-256), installed and opened"
+        Check ($r -eq "exit:0" -and (Test-Path "$pr\l3\prelauncher\1.5.0\.sha256") -and (Pl-Args "$pr\l3\prelauncher\1.5.0") -match ("--game-exe `"?" + [regex]::Escape("$lx2\CoD2Online.exe") + "`"?(\s|$)")) "no prelauncher yet: downloaded from the release (manifest size + SHA-256), installed and opened"
         $r = Open-Pl "$lx2\CoD2Online.exe" "" @{ COD2O_LOCAL_ROOT = "$pr\l4"; COD2O_TEST_UPDATE_URL = $noFeed }
         Check ($r -eq "exit:6") "no prelauncher anywhere and no feed: the game starts directly"
         foreach ($t in @(@("", @{ COD2O_FROM_PRELAUNCHER = "1" }, "started by the prelauncher (COD2O_FROM_PRELAUNCHER)"),

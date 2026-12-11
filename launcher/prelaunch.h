@@ -97,6 +97,8 @@ static bool OpenPrelauncher(bool wantUi, bool noNet) {
     }
     AllowSetForegroundWindow(pi.dwProcessId);
     WaitForInputIdle(pi.hProcess, 3000);   // let its window come up before this exe vanishes
+    // tests: the hidden test runner's job ends every process in it once this exe exits, so let the stand-in finish first
+    if (!EnvVar(L"COD2O_TEST_PRELAUNCH_ONLY").empty()) WaitForSingleObject(pi.hProcess, 10000);
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     Log("prelauncher: opened %s", A(exe).c_str());
     return true;

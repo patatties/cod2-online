@@ -65,8 +65,10 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         std::string argsTxt = ReadWholeFile(DirOf(gameExe) + L"\\args.txt");
         check("arguments reach the game", argsTxt.find("+connect 127.0.0.1:28960") != std::string::npos, argsTxt.substr(0, 300));
         AppendText(sp.dir + L"\\cod2online.log", "fake mod log line\r\nseta rcon_password \"geheim\"\r\n");
-        if (!EnvVar(L"COD2O_TEST_WEBHOOK").empty()) {
-            SendResult sr = SendSession(s, "selftest", "zelftest, @everyone mag niet pingen");
+        bool real = EnvVar(L"COD2O_SELFTEST_REAL_DISCORD") == L"1";   // one-off check of the built-in webhook (posts a TEST message)
+        if (!EnvVar(L"COD2O_TEST_WEBHOOK").empty() || real) {
+            SendResult sr = SendSession(s, "selftest", real ? "TEST: controle van de ingebouwde webhook bij het bouwen van de prelauncher. Mag weg."
+                                                            : "zelftest, @everyone mag niet pingen");
             check("send to (fake) Discord", sr.ok, sr.msg);
             check("session marked as sent", ReadSession(sp.dir, s.id).sent);
         }

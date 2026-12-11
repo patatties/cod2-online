@@ -13,6 +13,7 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
     std::string out; int fails = 0;
     auto check = [&](const char* name, bool ok, const std::string& why = std::string()) {
         out += ok ? Fmt("PASS %s\r\n", name) : Fmt("FAIL %s: %s\r\n", name, why.c_str()); if (!ok) fails++;
+        WriteWhole(outFile, out.data(), out.size());   // keep partial results if a later step crashes
     };
     // privacy filter
     std::string prof = A(EnvVar(L"USERPROFILE"));

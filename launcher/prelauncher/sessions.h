@@ -200,7 +200,7 @@ static SendResult SendSession(const SessionInfo& s, const std::string& name, con
     std::string pj = "{\"username\":\"CoD2 Online\",\"content\":\"" + JsonEsc(text) + "\",\"allowed_mentions\":{\"parse\":[]},\"attachments\":[";
     for (size_t i = 0; i < fs.size(); i++) pj += Fmt("%s{\"id\":%zu,\"filename\":\"%s\"}", i ? "," : "", i, fs[i].name.c_str());
     pj += "]}";
-    uint8_t rnd[12]; pak::Sha256Buf(&s, sizeof s, rnd); std::string boundary = "----cod2o" + pak::Hex(rnd, 12) + Fmt("%lu", GetTickCount());
+    uint8_t rnd[32]; pak::Sha256Buf(&s, sizeof s, rnd); std::string boundary = "----cod2o" + pak::Hex(rnd, 12) + Fmt("%lu", GetTickCount());
     std::string body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" + pj + "\r\n";
     for (size_t i = 0; i < fs.size(); i++)
         body += "--" + boundary + Fmt("\r\nContent-Disposition: form-data; name=\"files[%zu]\"; filename=\"%s\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n", i, fs[i].name.c_str()) + fs[i].data + "\r\n";

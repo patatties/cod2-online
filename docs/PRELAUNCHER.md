@@ -9,12 +9,13 @@ Put it next to `CoD2Online.exe` (e.g. `W:\CoD2Online-Prelauncher.exe`) and start
 `CoD2Online.exe`; the choice is remembered.
 
 ## Tabs
-The whole interface is in English, like the game (Peter, 2026-12-11).
+The whole interface is in English, like the game (Peter, 2026-12-11). The window can be resized and maximized (lists grow
+with it, to see more servers); size and maximized state are kept in the ini (`win_w`, `win_h`, `win_max`).
 
 | Tab | What |
 |---|---|
 | Play | Mod version: "Newest version" (auto-update as before) or pin a release (`--mod-version X`, launcher >= 0.2.0). Release notes of the selected version. Play mode (auto / `--steam` / `--lan`), debug logs on/off, extra options, info about the exe (launcher version, mod inside the exe, downloaded mods). |
-| Servers | Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963) and Steam lobbies (Spacewar 480, `src\steam\cod2steam.c` compiled in). Join = `+connect ip:port` (with `+set password`), Steam lobby = `+connect_lobby <id>` (the game does the relay). Favorites: toggle from the list or a typed IP, kept in `favorites.txt`. Filter, hide empty, sort by column. |
+| Servers | Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963) and Steam lobbies (Spacewar 480, `src\steam\cod2steam.c` compiled in). Join = `+connect ip:port` (with `+set password`), Steam lobby = `+connect_lobby <id>` (the game does the relay). Favorites: toggle from the list or a typed IP, kept in `favorites.txt`. Filters like the in-game browser: name/map search, game type (dm/tdm/sd/ctf/hq), map, max ping, hide empty / full / password protected / modded (Mod column shows `fs_game`); sort by column. Filters are kept in `prelauncher.ini`. |
 | Host | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
 | Debug logs | One row per session, result (ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). Description + name, "Send to Discord", "Open log folder" (double click opens the session folder). |
 

@@ -140,6 +140,10 @@ build\launcher\menutool.exe apply --stock %TEMP%\stock.menu --patch assets\patch
   (edit %TEMP%\edited.menu)
 build\launcher\menutool.exe make --stock %TEMP%\stock.menu --edited %TEMP%\edited.menu --file ui_mp/joinserver.menu --out assets\patches\joinserver.menu.patch
 ```
+Menu syntax pitfalls (the stock parser, `console_mp.log` shows "Menu load error"): anything after the 4 `rect` values on the
+same line is read as horzAlign/vertAlign, so write `rect` on its own line (no one-line itemDefs); add a `menuDef` only after
+the closing brace of the last stock menu. `run_background_test.ps1 -Mode client` fails on any load error in our menus.
+
 
 - Two tab buttons top left: **Servers** (stock view) and **Steam**. The menu always opens on Servers;
   the Steam tab hides the stock items (groups `grpStock`, `grpTabs`, `grpColumn`, `grpIcons`) and shows `grpSteam`.

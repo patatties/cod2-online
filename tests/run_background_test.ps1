@@ -49,7 +49,8 @@
                firewall on, the first run of a new exe path may raise the firewall prompt.
   Need the Steam client running (Steam DRM of CoD2MP_s.exe; this script never starts Steam):
     client     test layout, main menu: DLL markers, version text, homepath redirect, Steam
-               init online, Steam tab menu loaded, screenshot + config in home, nothing
+               init online, Steam tab menu loaded, Steam tab + password popup (cod2o_menu) back-buffer
+               screenshots, console_mp.log without load errors in our menus, config in home, nothing
                written to the game folder.
     sensitivity Options > Look typed sensitivity field: menu opened via cod2o_menu, typing simulated
                through the field's dvar (live apply, clamp to 1..30 on close), config + back-buffer screenshot.
@@ -866,15 +867,34 @@ if ($runtimeWhy) {
 if ($runtime -contains "client") {
     # "wait N" delays the following startup commands by N frames: main menu first, then a
     # clean quit (which writes config_mp.cfg into the test profile).
-    Run-Case "client (main menu, hidden desktop)" "+set r_fullscreen 0 +set r_mode 640x480 +wait 600 +wait 100 +steam_status +quit" -Client {
-        param($r)
-        Check ($r.Log -match "game window created: 640x480 (windowed|offscreen)") "windowed renderer started"
-        Check ($r.Result -like "exit:*") "game quit by itself (no hang)"
-        Check ($r.Log -match "steam: shutting down") "Steam shut down on quit"
-        $cfg = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
-        Check ($cfg) "config_mp.cfg written to the home folder"
-        # no screenshot here: the window is minimized and screenshotJpeg cannot capture it (see the sensitivity case)
+    # Main menu, then the server browser's Steam tab (injected click) and the password popup (opened via cod2o_menu, the
+    # test-only path: a real one needs a passworded lobby). Back-buffer screenshots steamtab.bmp / steampw.bmp in <home>;
+    # console_mp.log must hold no menu parse error from our generated menus (zz_cod2online.iwd).
+    Write-Host "== client (main menu, Steam tab, password popup; offscreen)"
+    $cfg = @("cod2o_menu open joinserver", "wait 60", "cod2o_testcursor item tab_steam", "wait 5", "cod2o_testkey 200 1", "wait 2",
+             "cod2o_testkey 200 0", "wait 30", "cod2o_screenshot steamtab", "wait 10", "cod2o_menu open cod2o_steam_password", "wait 30",
+             "cod2o_screenshot steampw", "wait 10", "cod2o_menus", "cod2o_menu close cod2o_steam_password", "wait 10", "steam_status", "wait 10", "quit")
+    $r = Invoke-Game "home" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 1 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n")
+    Check-GameLog $r -Client
+    Check ($r.New.Count -eq 0) "nothing written into the game folder$(if ($r.New.Count) { ': ' + ($r.New -join ', ') })"
+    Check ($r.Log -match "game window created: 640x480 (windowed|offscreen)") "windowed renderer started"
+    Check ($r.Result -like "exit:*") "game quit by itself (no hang)"
+    Check ($r.Log -match "steam: shutting down") "Steam shut down on quit"
+    $cfgFile = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+    Check ($cfgFile) "config_mp.cfg written to the home folder"
+    Check ($r.Log -match "cod2o_testcursor: item tab_steam") "Steam tab clicked"
+    Check ($r.Log -match "cod2o_menu: opened cod2o_steam_password" -and $r.Log -match "cod2o_menus: \d+ open \[[^\]]*joinserver[^\]]*cod2o_steam_password\]") "password popup opened on top of the server browser"
+    $con = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
+    $conText = if ($con) { Get-Content $con[0].FullName -Raw } else { "" }
+    # only the menus our patches touch (the stock 1.3 data has its own load errors, e.g. ui_mp/main.menu, settings_dm.menu)
+    $ours = @(Get-ChildItem (Join-Path $repo "assets\patches") -Filter *.patch | ForEach-Object { ([regex]::Match((Get-Content $_.FullName -Raw), "(?m)^file (\S+)")).Groups[1].Value })
+    $menuErr = @($conText -split "`n" | Where-Object { $l = $_; $l -match "(?i)error|expected|unknown menu" -and ($ours | Where-Object { $l -match [regex]::Escape($_) }) } | ForEach-Object { $_.Trim() })
+    Check ($con -and $conText -match "Loading 'ui_mp/joinserver.menu'" -and $menuErr.Count -eq 0) "console_mp.log: our menus load without errors$(if ($menuErr.Count) { ': ' + (($menuErr | Select-Object -First 5) -join ' | ') })"
+    foreach ($s in "steamtab", "steampw") {
+        $shot = Get-ChildItem $r.Home -Filter "$s.bmp" -ErrorAction SilentlyContinue
+        Check ($shot) "back-buffer screenshot $s$(if ($shot) { ': ' + $shot[0].FullName })"
     }
+    Show-Log $r.Log
 }
 if ($runtime -contains "sensitivity") {
     # Options > Look: the typed sensitivity field (assets\patches\options_look.menu.patch + src\mod\sensitivity.cpp).

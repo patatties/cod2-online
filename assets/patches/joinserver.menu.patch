@@ -3,7 +3,7 @@
 cod2o-menupatch 1
 file ui_mp/joinserver.menu
 stock-sha256 3a4fe661b1ea78c1601593ff27f9289f6168fcee4fcf2979793e6a2820a2c566
-result-sha256 7f2d0c0356aa5f377adc85a161c698396c612c9b70305aca788ec91970df8f30
+result-sha256 0b6a0fff171cc05acf6229522973bdf2471ea175b7085ed6a399e715da2d88b3
 @@ 1 0 01ba4719
 +// CoD2 Online: edited copy of the stock CoD2 1.3 ui_mp/joinserver.menu (iw_15.iwd).
 +// Our changes (marked CoD2 Online below): Servers/Steam tabs, the Steam lobby list (feeder 64,
@@ -245,15 +245,110 @@ result-sha256 7f2d0c0356aa5f377adc85a161c698396c612c9b70305aca788ec91970df8f30
 +}
 +
 +		//	CoD2 Online: STEAM LIST COLUMN OUTLINES (same look as the stock list)	//
++		// one keyword per line: the menu parser reads anything after the 4 rect values on the same line as
++		// horzAlign/vertAlign (one-line itemDefs gave "expected integer" load errors)
 +
-+		itemDef { name steamColFriend group grpSteam rect 10 80 21 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColPassword group grpSteam rect 30 80 21 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColServer group grpSteam rect 50 80 240 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColMap group grpSteam rect 289 80 120 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColPlayers group grpSteam rect 407 80 56 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColType group grpSteam rect 462 80 68 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColVersion group grpSteam rect 529 80 47 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
-+		itemDef { name steamColPing group grpSteam rect 575 80 37 335 style WINDOW_STYLE_FILLED border 1 backcolor 0 0 0 0 bordersize 1 bordercolor .5 .5 .5 .5 visible 0 decoration }
++		itemDef
++		{
++			name steamColFriend
++			group grpSteam
++			rect 10 80 21 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColPassword
++			group grpSteam
++			rect 30 80 21 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColServer
++			group grpSteam
++			rect 50 80 240 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColMap
++			group grpSteam
++			rect 289 80 120 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordersize 1
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColPlayers
++			group grpSteam
++			rect 407 80 56 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordersize 1
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColType
++			group grpSteam
++			rect 462 80 68 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordersize 1
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColVersion
++			group grpSteam
++			rect 529 80 47 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordersize 1
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamColPing
++			group grpSteam
++			rect 575 80 37 335
++			style WINDOW_STYLE_FILLED
++			border 1
++			backcolor 0 0 0 0
++			bordersize 1
++			bordercolor .5 .5 .5 .5
++			visible 0
++			decoration
++		}
 +
 +		//	CoD2 Online: STEAM LIST (rows come from the DLL: feeder 64)	//
 +
@@ -294,14 +389,166 @@ result-sha256 7f2d0c0356aa5f377adc85a161c698396c612c9b70305aca788ec91970df8f30
 +
 +		//	CoD2 Online: STEAM LIST HEADERS (not sortable: friends first, then version, ping, players)	//
 +
-+		itemDef { name steamHdrFriend group grpSteam text "*" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 10 65 19 15 textalign 0 textalignx 6 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrPassword group grpSteam text "pw" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 30 65 19 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrServer group grpSteam text "@MENU_SERVER NAME" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 50 65 238 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrMap group grpSteam text "@MENU_MAP_NAME" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 289 65 118 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrPlayers group grpSteam text "@MENU_NUMPLAYERS" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 408 65 53 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrType group grpSteam text "@MENU_TYPE1" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 462 65 66 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrVersion group grpSteam text "Version" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 530 65 45 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
-+		itemDef { name steamHdrPing group grpSteam text "@MENU_PING" type ITEM_TYPE_TEXT textscale GLOBAL_TEXTSCALE1 textfont UI_FONT_NORMAL style WINDOW_STYLE_FILLED border 1 bordercolor .1 .1 .1 .25 rect 576 65 36 15 textalign 0 textalignx 2 textaligny 10 forecolor 1 1 1 1 backcolor OPTIONS_HEADING_JOIN_COLOR visible 0 decoration }
++		itemDef
++		{
++			name steamHdrFriend
++			group grpSteam
++			text "*"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 10 65 19 15
++			textalign 0
++			textalignx 6
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrPassword
++			group grpSteam
++			text "pw"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 30 65 19 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrServer
++			group grpSteam
++			text "@MENU_SERVER NAME"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 50 65 238 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrMap
++			group grpSteam
++			text "@MENU_MAP_NAME"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 289 65 118 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrPlayers
++			group grpSteam
++			text "@MENU_NUMPLAYERS"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 408 65 53 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrType
++			group grpSteam
++			text "@MENU_TYPE1"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 462 65 66 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrVersion
++			group grpSteam
++			text "Version"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 530 65 45 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
++		itemDef
++		{
++			name steamHdrPing
++			group grpSteam
++			text "@MENU_PING"
++			type ITEM_TYPE_TEXT
++			textscale GLOBAL_TEXTSCALE1
++			textfont UI_FONT_NORMAL
++			style WINDOW_STYLE_FILLED
++			border 1
++			bordercolor .1 .1 .1 .25
++			rect 576 65 36 15
++			textalign 0
++			textalignx 2
++			textaligny 10
++			forecolor 1 1 1 1
++			backcolor OPTIONS_HEADING_JOIN_COLOR
++			visible 0
++			decoration
++		}
 +
 +	itemDef {
 +		name			steam_accept
@@ -335,7 +582,7 @@ result-sha256 7f2d0c0356aa5f377adc85a161c698396c612c9b70305aca788ec91970df8f30
 +		group			grpStock
 @@ 1098 0 c3f0847b
 +		group			grpStock
-@@ 1287 0 67cda82d
+@@ 1288 0 412ca345
 +
 +// CoD2 Online: password prompt for Steam lobbies (opened by the DLL, same look as password_popmenu)
 +menuDef {
@@ -466,6 +713,4 @@ result-sha256 7f2d0c0356aa5f377adc85a161c698396c612c9b70305aca788ec91970df8f30
 +		mouseEnter		{ setitemcolor steamPwCancel backcolor UI_BUTTON_BACK_COLOR_HOVER;play "mouse_over"; }
 +		mouseExit		{ setitemcolor steamPwCancel backcolor UI_BUTTON_BACK_COLOR }
 +	}
-@@ 1288 0 412ca345
-+
 +}

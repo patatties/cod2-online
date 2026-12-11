@@ -20,3 +20,6 @@ mss32.dll
 miles/
 gamedata/
 third_party/steamworks/redistributable_bin/
+
+# Local secrets (Discord webhook for the prelauncher, read by tools\gen_webhook.ps1): NEVER commit
+secrets/

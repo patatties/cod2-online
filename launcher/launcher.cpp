@@ -572,7 +572,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false, detectOnly = false;
     mode::Forced forced = mode::kAuto;
-    ws cacheOverride, gameDirOverride, pass;
+    ws cacheOverride, gameDirOverride, pass; std::string pinVer;
     for (int i = 1; i < argc; i++) {
         ws a = argv[i];
         if (a == L"--verify-only") verifyOnly = true;
@@ -586,6 +586,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else if (a == L"--mp") sp = false;
         else if (a == L"--cache-dir" && i + 1 < argc) cacheOverride = argv[++i];
         else if (a == L"--game-dir" && i + 1 < argc) gameDirOverride = argv[++i];
+        else if (a == L"--mod-version" && i + 1 < argc) pinVer = A(argv[++i]);   // prelauncher: use exactly this mod version
         else if (a == L"--version") { Log("CoD2 Online launcher %s", LAUNCHER_VERSION); return 0; }
         else { if (!pass.empty()) pass += L' '; pass += Quote(a); }
     }
@@ -601,7 +602,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (hasPayload) {
         size_t sl = cacheRoot.find_last_of(L'\\'); ws modRoot = (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod";
         bool skipNet = noUpdate || (verifyOnly && EnvVar(L"COD2O_TEST_UPDATE_URL").empty());
-        haveMod = UpdateCheck(modRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod);
+        haveMod = UpdateCheck(modRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod, pinVer);
         if (haveMod) for (auto& f : activeMod.files) g_overlay.push_back(Lower(W(f.path)));
     }
 

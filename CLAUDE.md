@@ -40,7 +40,11 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
   dev-only `main\zz_cod2online.iwd` gegenereerd uit de stock iwds van de Steam-install, nooit verscheept;
   `steam_api.dll` uit `third_party\steamworks\`, niet in git). Versie uit `VERSION`.
 - `tools\pack\make-full.bat` -> `build\CoD2Online.exe` (privé, bevat spelbestanden; `mss32.dll` van het spel wordt `mss32_orig.dll`; de retail-exe gaat er als `CoD2MP_s_retail.exe` in). Launcher-wijziging = Peter heeft een nieuwe privé-exe nodig (feature-agents vervangen `W:\CoD2Online.exe` niet zelf, maar melden het).
-- Docs: `docs\ARCHITECTURE.md` (hooks, exe-adressen), `docs\FIXES.md`, `docs\STEAM.md`, `docs\LAUNCHER.md`.
+- Docs: `docs\ARCHITECTURE.md` (hooks, exe-adressen), `docs\FIXES.md`, `docs\STEAM.md`, `docs\LAUNCHER.md`, `docs\PRELAUNCHER.md`.
+- Prelauncher (`launcher\prelauncher\`, `CoD2Online-Prelauncher.exe`, Peter 2026-12-11): versies kiezen/vastzetten, server browser/hosten/favorieten,
+  debuglogs per sessie in `Documents\My Games\CoD2-Online\logs\`, op verzoek naar Discord. Zelf-update via de release (derde asset).
+  De Discord-webhook staat NOOIT in git (publieke repo: Discord trekt hem in): `secrets\discord_webhook.txt` (gitignored) of env `COD2O_DISCORD_WEBHOOK`,
+  build zet hem versluierd in de exe (Peter accepteert dat hij eruit te halen is).
 
 ## Testen
 

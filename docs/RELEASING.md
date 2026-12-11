@@ -7,6 +7,7 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 |---|---|
 | `manifest.json` | format, version, package name/size/SHA-256, file list (path, size, SHA-256) |
 | `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `patches\*.patch` (menu patches: `joinserver.menu.patch`, `options_look.menu.patch`, `ingame.menu.patch`, `options.menu.patch`; applied on the user's machine) |
+| `CoD2Online-Prelauncher.exe` | the prelauncher (our own exe, `launcher\prelauncher`); `manifest.json` names it under `prelauncher` (file, version, size, SHA-256). Prelaunchers update themselves from it (docs\PRELAUNCHER.md). Must contain the Discord webhook: `secrets\discord_webhook.txt` present at build time (`build.bat` warns if not). |
 
 Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (3.4 GB, game inside).
 Never an iwd or a (stock or edited) menu: those are Activision-derived; the launcher builds `zz_cod2online.iwd` itself.
@@ -15,14 +16,15 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
 ## Procedure
 1. Bump `VERSION` (e.g. `0.2.0`); it must be greater than the last release. Commit it.
 2. `build.bat` (builds `build\mss32.dll` with that version, stages `build\mod`).
-3. `tools\release\make-modpkg.bat` -> `build\release\cod2online-mod-0.2.0.pkg` + `manifest.json`.
+3. `tools\release\make-modpkg.bat` -> `build\release\cod2online-mod-0.2.0.pkg` + `manifest.json` + `CoD2Online-Prelauncher.exe`.
    It refuses to run if `mss32.dll` does not contain the VERSION string (stale build) or if a file is missing.
-4. Test offline first: `powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -Mode update`.
+4. Test offline first: `powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -Mode update` and `-Mode prelauncher`.
+   A new prelauncher version: bump `launcher\prelauncher\version.h` (the manifest takes the version from the exe).
 5. Tag and release (the tag must equal the manifest version, `v` + VERSION; /releases/latest ignores drafts and pre-releases):
    ```
    git tag v0.2.0
    git push origin main v0.2.0
-   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes "..."
+   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes "..."
    ```
 6. Optionally build the private exe (`tools\pack\make-full.bat`) for the owner's friends. A new exe is only needed to change the game
    payload or the launcher; mod changes reach existing exes through the release above.

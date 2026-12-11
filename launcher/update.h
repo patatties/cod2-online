@@ -15,102 +15,7 @@ static const DWORD kHttpTimeoutMs = 3000;      // resolve / connect / send / rec
 static const DWORD kCheckBudgetMs = 9000;      // whole "ask the API + fetch manifest" phase
 static const DWORD kDownloadBudgetMs = 120000; // package download
 
-// ------------------------------------------------------------------ JSON (just enough for the release feed + manifest)
-struct Json {
-    int t = 0;  // 0 null, 1 bool, 2 number, 3 string, 4 array, 5 object
-    std::string s; double n = 0; std::vector<Json> a; std::vector<std::pair<std::string, Json>> o;
-    const Json* Get(const char* k) const { if (t != 5) return nullptr; for (auto& kv : o) if (kv.first == k) return &kv.second; return nullptr; }
-    std::string Str(const char* k) const { const Json* j = Get(k); return j && j->t == 3 ? j->s : std::string(); }
-};
-static char JAt(const std::string& s, size_t i) { return i < s.size() ? s[i] : 0; }
-static void JWs(const std::string& s, size_t& i) { while (JAt(s, i) == ' ' || JAt(s, i) == '\t' || JAt(s, i) == '\r' || JAt(s, i) == '\n') i++; }
-static void JUtf8(std::string& o, unsigned cp) {
-    if (cp < 0x80) o += (char)cp;
-    else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 63)); }
-    else { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 63)); o += (char)(0x80 | (cp & 63)); }
-}
-static bool JStr(const std::string& s, size_t& i, std::string& out) {
-    if (JAt(s, i) != '"') return false;
-    i++;
-    while (i < s.size()) {
-        char c = s[i++];
-        if (c == '"') return true;
-        if (c != '\\') { out += c; continue; }
-        if (i >= s.size()) return false;
-        char e = s[i++];
-        switch (e) {
-        case 'n': out += '\n'; break; case 't': out += '\t'; break; case 'r': out += '\r'; break;
-        case 'b': out += '\b'; break; case 'f': out += '\f'; break;
-        case 'u': {
-            if (i + 4 > s.size()) return false;
-            unsigned cp = (unsigned)strtoul(s.substr(i, 4).c_str(), nullptr, 16); i += 4;
-            JUtf8(out, (cp >= 0xD800 && cp < 0xE000) ? '?' : cp); break; }
-        default: out += e;
-        }
-    }
-    return false;
-}
-static bool JVal(const std::string& s, size_t& i, Json& j, int depth) {
-    if (depth > 16) return false;
-    JWs(s, i);
-    char c = JAt(s, i);
-    if (c == '{') {
-        j.t = 5; i++; JWs(s, i);
-        if (JAt(s, i) == '}') { i++; return true; }
-        for (;;) {
-            JWs(s, i); std::string k; if (!JStr(s, i, k)) return false;
-            JWs(s, i); if (JAt(s, i) != ':') return false; i++;
-            Json v; if (!JVal(s, i, v, depth + 1)) return false;
-            j.o.emplace_back(k, std::move(v)); JWs(s, i);
-            if (JAt(s, i) == ',') { i++; continue; }
-            if (JAt(s, i) == '}') { i++; return true; }
-            return false;
-        }
-    }
-    if (c == '[') {
-        j.t = 4; i++; JWs(s, i);
-        if (JAt(s, i) == ']') { i++; return true; }
-        for (;;) {
-            Json v; if (!JVal(s, i, v, depth + 1)) return false;
-            j.a.push_back(std::move(v)); JWs(s, i);
-            if (JAt(s, i) == ',') { i++; continue; }
-            if (JAt(s, i) == ']') { i++; return true; }
-            return false;
-        }
-    }
-    if (c == '"') { j.t = 3; return JStr(s, i, j.s); }
-    if (s.compare(i, 4, "true") == 0) { j.t = 1; j.n = 1; i += 4; return true; }
-    if (s.compare(i, 5, "false") == 0) { j.t = 1; j.n = 0; i += 5; return true; }
-    if (s.compare(i, 4, "null") == 0) { j.t = 0; i += 4; return true; }
-    if (c == '-' || (c >= '0' && c <= '9')) { char* e = nullptr; j.n = strtod(s.c_str() + i, &e); if (e == s.c_str() + i) return false; j.t = 2; i = (size_t)(e - s.c_str()); return true; }
-    return false;
-}
-static bool JParse(const std::string& s, Json& j) { size_t i = 0; if (!JVal(s, i, j, 0)) return false; JWs(s, i); return i == s.size(); }
-
-// ------------------------------------------------------------------ versions
-static bool ParseVer(const std::string& v0, std::vector<int>& out) {
-    std::string v = v0; if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) v.erase(0, 1);
-    out.clear(); size_t i = 0; if (v.empty()) return false;
-    for (;;) {
-        size_t st = i; while (i < v.size() && v[i] >= '0' && v[i] <= '9') i++;
-        if (i == st || i - st > 6) return false;
-        out.push_back(atoi(v.substr(st, i - st).c_str()));
-        if (i == v.size()) break;
-        if (v[i] != '.') return false;
-        i++;
-    }
-    return out.size() <= 4;
-}
-static int VerCmp(std::vector<int> a, std::vector<int> b) {
-    size_t n = std::max(a.size(), b.size()); a.resize(n, 0); b.resize(n, 0);
-    for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
-    return 0;
-}
-static std::string VerStr(const std::vector<int>& v) { std::string s; for (size_t i = 0; i < v.size(); i++) { if (i) s += '.'; s += std::to_string(v[i]); } return s; }
-static bool VerNewer(const std::string& a, const std::string& b) {   // a > b ; unparsable b counts as 0
-    std::vector<int> x, y; if (!ParseVer(a, x)) return false; if (!ParseVer(b, y)) y = {0};
-    return VerCmp(x, y) > 0;
-}
+#include "json_ver.h"   // Json, JParse, ParseVer/VerCmp/VerStr/VerNewer
 
 // ------------------------------------------------------------------ HTTP (WinHTTP)
 // Plain https GET into memory. http is accepted for 127.0.0.1 only (tests). Never throws, returns false on any failure.
@@ -227,7 +132,8 @@ static bool ParsePackage(const std::string& d, std::vector<std::pair<std::string
 static bool DirVer(const wchar_t* name, std::vector<int>& v) { return name[0] != L'.' && ParseVer(A(name), v); }
 // Newest valid update (> base) in modRoot, or none. Also removes stale stage dirs, invalid/obsolete versions and all but the
 // 2 newest valid ones (current + previous version for rollback; the payload's own mod version is the final fallback).
-static bool FindInstalled(const ws& modRoot, const std::string& baseVer, ModDir& best, bool prune) {
+// pin (optional): a version chosen in the prelauncher (--mod-version). Its dir is preferred and never pruned.
+static bool FindInstalled(const ws& modRoot, const std::string& baseVer, ModDir& best, bool prune, const std::string& pin = std::string()) {
     struct Ent { std::vector<int> v; ModDir m; }; std::vector<Ent> good; std::vector<ws> trash;
     WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((modRoot + L"\\*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -243,8 +149,11 @@ static bool FindInstalled(const ws& modRoot, const std::string& baseVer, ModDir&
         FindClose(h);
     }
     std::sort(good.begin(), good.end(), [](const Ent& a, const Ent& b) { return VerCmp(a.v, b.v) > 0; });
-    for (size_t i = 2; i < good.size(); i++) trash.push_back(good[i].m.dir);
+    int pinned = -1;
+    if (!pin.empty()) for (size_t i = 0; i < good.size(); i++) if (good[i].m.ver == pin) pinned = (int)i;
+    for (size_t i = 2; i < good.size(); i++) if ((int)i != pinned) trash.push_back(good[i].m.dir);
     if (prune) for (auto& t : trash) { Log("update: removing %s", A(t).c_str()); RemoveTree(t); }
+    if (!pin.empty()) { if (pinned < 0) return false; best = good[pinned].m; return true; }
     if (good.empty()) return false;
     best = good[0].m; return true;
 }
@@ -354,7 +263,34 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
 
 // Returns true if `active` names the mod version to overlay (an installed update newer than the payload's mod).
 // modRoot: %LOCALAPPDATA%\CoD2-Online\mod. baseVer: mod version inside the payload.
-static bool UpdateCheck(const ws& modRoot, const std::string& baseVer, bool wantUi, bool noUpdate, ModDir& active) {
+// Pinned version (--mod-version X, chosen in the prelauncher): use exactly X. X == the payload's mod (or older) -> the payload's
+// own files (no overlay). Else the installed mod\X\, else download release vX (releases/tags/vX) and install it.
+// No newer version is installed while pinned. Failure -> logged, falls back to the payload's mod.
+static bool PinnedVersion(const ws& modRoot, const std::string& baseVer, const std::string& pin0, bool wantUi, bool noNet, ModDir& active) {
+    std::vector<int> pv; if (!ParseVer(pin0, pv)) { Log("update: pinned version '%s' unreadable, ignored", pin0.c_str()); return false; }
+    std::string pin = VerStr(pv);
+    if (!VerNewer(pin, baseVer)) { Log("update: pinned to %s = the payload's own mod (%s)", pin.c_str(), baseVer.c_str()); return false; }
+    if (FindInstalled(modRoot, baseVer, active, false, pin)) { Log("update: pinned to installed mod %s", pin.c_str()); return true; }
+    if (noNet) { Log("update: pinned mod %s is not installed and the network is off: using the payload's mod %s", pin.c_str(), baseVer.c_str()); return false; }
+    ws api = W(std::string(kApiUrl).substr(0, strlen(kApiUrl) - 6) + "tags/v" + pin), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");
+    if (!t.empty()) { api = t; bool h; ws pq; INTERNET_PORT po; UrlParts(t, h, testHost, po, pq); testHost = Lower(testHost); }
+    HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\CoD2OnlineUpdate");
+    if (mtx && WaitForSingleObject(mtx, 15000) == WAIT_TIMEOUT) { CloseHandle(mtx); mtx = nullptr; }
+    bool ok = false; std::string body; DWORD st = 0; Json j;
+    if (FindInstalled(modRoot, baseVer, active, false, pin)) ok = true;
+    else if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st) || !JParse(body, j) || j.t != 5) Log("update: release v%s not available (http %lu)", pin.c_str(), st);
+    else {
+        ModDir nd;
+        if (InstallRelease(j, modRoot, baseVer, testHost, wantUi, GetTickCount(), nd)) Log("update: installed pinned mod %s", nd.ver.c_str());
+        ok = FindInstalled(modRoot, baseVer, active, false, pin);
+    }
+    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (!ok) Log("update: pinned mod %s unavailable, using the payload's mod %s", pin.c_str(), baseVer.c_str());
+    return ok;
+}
+
+static bool UpdateCheck(const ws& modRoot, const std::string& baseVer, bool wantUi, bool noUpdate, ModDir& active, const std::string& pin = std::string()) {
+    if (!pin.empty()) return PinnedVersion(modRoot, baseVer, pin, wantUi, noUpdate, active);
     bool have = FindInstalled(modRoot, baseVer, active, false);
     if (noUpdate) { Log("update: disabled, using mod %s", have ? active.ver.c_str() : baseVer.c_str()); return have; }
     ws api = W(kApiUrl), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");   // test aid: fake release feed on 127.0.0.1

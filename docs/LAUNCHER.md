@@ -34,6 +34,8 @@ file's SHA-256, so the id changes with any content change. Paths are validated (
 Launcher flags (consumed, not passed to the game): `--verify-only` (extract/hash everything, do not start; no UI), `--repair` (hash all existing files and re-extract bad ones),
 `--no-ui`, `--no-update`, `--sp`, `--mp`, `--cache-dir <p>`, `--game-dir <p>` (Steam install override), `--version`,
 `--lan` (force LAN mode), `--steam` (force Steam mode), `--detect-only` (log the mode decision, start nothing).
+`--mod-version X` (launcher >= 0.2.0, set by the prelauncher, docs\PRELAUNCHER.md): use exactly mod X: the payload's own files if X is its version (or older), else the installed
+`mod\X\`, else release `vX` is downloaded (`releases/tags/vX`, same checks as an update). No newer version is installed while pinned; a pinned dir is never pruned. Not available -> logged, payload's mod.
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
 `COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes").
 

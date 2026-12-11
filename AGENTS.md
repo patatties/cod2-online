@@ -45,6 +45,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
   debuglogs per sessie in `Documents\My Games\CoD2-Online\logs\`, op verzoek naar Discord. Zelf-update via de release (derde asset).
   De Discord-webhook staat NOOIT in git (publieke repo: Discord trekt hem in): `secrets\discord_webhook.txt` (gitignored) of env `COD2O_DISCORD_WEBHOOK`,
   build zet hem versluierd in de exe (Peter accepteert dat hij eruit te halen is).
+- Game-interfaces blijven Engelstalig, ook menu's en de prelauncher (Peter, 2026-12-11).
 
 ## Testen
 

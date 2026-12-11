@@ -14,8 +14,8 @@ static ws FeedUrl() { ws t = EnvVar(L"COD2O_PRELAUNCHER_FEED"); return t.empty()
 // Newest first. Drafts never show up in the public API; pre-releases are listed but never used for auto-update.
 static bool FetchReleases(std::vector<Release>& out, std::string& err) {
     HttpResult r = HttpGet(FeedUrl(), 4 << 20, 6000);
-    if (!r.ok || r.status != 200) { err = r.ok ? Fmt("GitHub antwoordde %lu", r.status) : "geen verbinding met GitHub"; return false; }
-    Json j; if (!JParse(r.body, j) || j.t != 4) { err = "onleesbaar antwoord van GitHub"; return false; }
+    if (!r.ok || r.status != 200) { err = r.ok ? Fmt("GitHub answered %lu", r.status) : "could not reach GitHub"; return false; }
+    Json j; if (!JParse(r.body, j) || j.t != 4) { err = "unreadable answer from GitHub"; return false; }
     for (auto& e : j.a) {
         Release rel; std::vector<int> v;
         rel.tag = e.Str("tag_name"); if (!ParseVer(rel.tag, v)) continue;

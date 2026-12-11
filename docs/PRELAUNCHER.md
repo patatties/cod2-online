@@ -5,20 +5,22 @@
 place instead of digging through the CoD2 menus. It is our own code only (no Activision files), so it ships publicly as a
 release asset and updates itself.
 
-Put it next to `CoD2Online.exe` (e.g. `W:\CoD2Online-Prelauncher.exe`) and start that instead. `Andere exe...` picks another
+Put it next to `CoD2Online.exe` (e.g. `W:\CoD2Online-Prelauncher.exe`) and start that instead. `Other exe...` picks another
 `CoD2Online.exe`; the choice is remembered.
 
 ## Tabs
+The whole interface is in English, like the game (Peter, 2026-12-11).
+
 | Tab | What |
 |---|---|
-| Spelen | Mod version: "Nieuwste" (auto-update as before) or pin a release (`--mod-version X`, launcher >= 0.2.0). Release notes of the selected version. Play mode (auto / `--steam` / `--lan`), debug logs on/off, extra options, info about the exe (launcher version, mod inside the exe, downloaded mods). |
+| Play | Mod version: "Newest version" (auto-update as before) or pin a release (`--mod-version X`, launcher >= 0.2.0). Release notes of the selected version. Play mode (auto / `--steam` / `--lan`), debug logs on/off, extra options, info about the exe (launcher version, mod inside the exe, downloaded mods). |
 | Servers | Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963) and Steam lobbies (Spacewar 480, `src\steam\cod2steam.c` compiled in). Join = `+connect ip:port` (with `+set password`), Steam lobby = `+connect_lobby <id>` (the game does the relay). Favorites: toggle from the list or a typed IP, kept in `favorites.txt`. Filter, hide empty, sort by column. |
-| Hosten | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
-| Debuglogs | One row per session, result (ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). Description + name, "Naar Discord sturen", "Logmap openen" (double click opens the session folder). |
+| Host | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
+| Debug logs | One row per session, result (ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). Description + name, "Send to Discord", "Open log folder" (double click opens the session folder). |
 
 Steam lobbies in the prelauncher follow the owner's rule (CLAUDE.md): only when Steam runs, is logged in and knows CoD2 (AppID 2630),
 same heuristic as the launcher. Before the game starts the prelauncher shuts its Steam layer down and never passes a Spacewar AppID on.
-`steam_api.dll` is taken from the launcher's cache (`%LOCALAPPDATA%\CoD2-Online\cache\*\`), so the first start must go through `Spelen`.
+`steam_api.dll` is taken from the launcher's cache (`%LOCALAPPDATA%\CoD2-Online\cache\*\`), so the first start must go through `Play`.
 
 ## Debug logs
 Every start through the prelauncher is a session: `Documents\My Games\CoD2-Online\logs\<yyyy-mm-dd_hh-mm-ss>\`

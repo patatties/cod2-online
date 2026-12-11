@@ -34,13 +34,13 @@ static void PruneSessions(size_t keep) {
     for (size_t i = keep; i < all.size(); i++) RemoveTree(all[i].dir);
 }
 static std::string ExitText(long long code, bool ended) {
-    if (!ended) return "loopt nog / afgebroken";
+    if (!ended) return "running / interrupted";
     unsigned long c = (unsigned long)code;
     if (c == 0) return "ok";
-    if (c == 3) return "niet gestart (geen Steam/CD-key)";
-    if (c == 1) return "gestopt met code 1 (afgesloten of geforceerd beeindigd)";
-    if (c >= 0xC0000000ul) return Fmt("gecrasht (0x%08lX)", c);
-    return Fmt("gestopt met code %lu", c);
+    if (c == 3) return "not started (no Steam / CD key)";
+    if (c == 1) return "exit code 1 (closed or killed)";
+    if (c >= 0xC0000000ul) return Fmt("crashed (0x%08lX)", c);
+    return Fmt("exit code %lu", c);
 }
 
 // ------------------------------------------------------------------ system information
@@ -77,8 +77,8 @@ static BOOL CALLBACK MonEnum(HMONITOR m, HDC, LPRECT, LPARAM lp) {
     typedef HRESULT(WINAPI * GetDpiForMonitor_t)(HMONITOR, int, UINT*, UINT*);
     static GetDpiForMonitor_t gdm = (GetDpiForMonitor_t)GetProcAddress(LoadLibraryW(L"shcore.dll"), "GetDpiForMonitor");
     if (gdm) gdm(m, 0, &dx, &dy);
-    o += Fmt("  monitor %s: %lux%lu @ %lu Hz, %u%% schaal%s\r\n", A(mi.szDevice).c_str(), dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dx * 100 / 96,
-             (mi.dwFlags & MONITORINFOF_PRIMARY) ? " (hoofdscherm)" : "");
+    o += Fmt("  monitor %s: %lux%lu @ %lu Hz, %u%% scaling%s\r\n", A(mi.szDevice).c_str(), dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dx * 100 / 96,
+             (mi.dwFlags & MONITORINFOF_PRIMARY) ? " (primary)" : "");
     return TRUE;
 }
 static std::string SystemInfo() {
@@ -92,16 +92,16 @@ static std::string SystemInfo() {
     SYSTEM_INFO si; GetNativeSystemInfo(&si);
     o += Fmt("CPU: %s (%lu threads)\r\n", RegStrA(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString").c_str(), si.dwNumberOfProcessors);
     MEMORYSTATUSEX ms = {}; ms.dwLength = sizeof ms; GlobalMemoryStatusEx(&ms);
-    o += Fmt("RAM: %.1f GB (%.1f GB vrij)\r\n", ms.ullTotalPhys / 1073741824.0, ms.ullAvailPhys / 1073741824.0);
+    o += Fmt("RAM: %.1f GB (%.1f GB free)\r\n", ms.ullTotalPhys / 1073741824.0, ms.ullAvailPhys / 1073741824.0);
     DISPLAY_DEVICEW dd = {}; dd.cb = sizeof dd; std::vector<std::string> gpus;
     for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); i++, dd.cb = sizeof dd) {
         std::string n = A(dd.DeviceString); if (std::find(gpus.begin(), gpus.end(), n) == gpus.end()) gpus.push_back(n);
     }
     for (auto& g : gpus) o += "GPU: " + g + "\r\n";
-    o += "Beeldschermen:\r\n"; EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&o);
-    o += Fmt("Steam: %s, CoD2 (2630) in bibliotheek: %s\r\n", SteamRunningLoggedIn() ? "draait en ingelogd" : "niet actief", SteamKnowsCod2() ? "ja" : "nee");
+    o += "Displays:\r\n"; EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&o);
+    o += Fmt("Steam: %s, CoD2 (2630) in library: %s\r\n", SteamRunningLoggedIn() ? "running and logged in" : "not active", SteamKnowsCod2() ? "yes" : "no");
     BOOL wow = FALSE; IsWow64Process(GetCurrentProcess(), &wow);
-    o += Fmt("64-bit Windows: %s\r\n", wow ? "ja" : "nee");
+    o += Fmt("64-bit Windows: %s\r\n", wow ? "yes" : "no");
     return o;
 }
 
@@ -138,7 +138,7 @@ static std::string Redact(const std::string& text) {
         bool secret = l.find("cdkey") != std::string::npos || l.find("cd key") != std::string::npos || l.find("codkey") != std::string::npos ||
                       l.find("key_") != std::string::npos ||
                       (l.find("password") != std::string::npos && (l.find("set ") != std::string::npos || l.find("seta ") != std::string::npos || l.find("sets ") != std::string::npos));
-        if (secret) { out += "[regel weggelaten: wachtwoord/CD-key]\r\n"; continue; }
+        if (secret) { out += "[line removed: password/CD key]\r\n"; continue; }
         if (!lprof.empty()) for (size_t p; (p = l.find(lprof)) != std::string::npos;) { line.replace(p, prof.size(), "%USERPROFILE%"); l.replace(p, prof.size(), "%userprofile%"); }
         out += line;
     }
@@ -168,7 +168,7 @@ struct SendResult { bool ok = false; std::string msg; };
 // Uploads one session: a short summary message + the log files (tails if they are too large; Discord allows 10 MB per message).
 static SendResult SendSession(const SessionInfo& s, const std::string& name, const std::string& comment) {
     SendResult res; std::string url = WebhookUrl();
-    if (url.empty()) { res.msg = "Geen Discord-webhook ingebouwd of ingesteld."; return res; }
+    if (url.empty()) { res.msg = "No Discord webhook built in or configured."; return res; }
     static const wchar_t* files[] = {L"system.txt", L"launcher.log", L"cod2online.log", L"console_mp.log", L"config_mp.cfg", L"prelauncher.log"};
     struct F { std::string name, data; }; std::vector<F> fs;
     for (auto f : files) {
@@ -178,22 +178,22 @@ static SendResult SendSession(const SessionInfo& s, const std::string& name, con
         }
         if (!d.empty()) fs.push_back({A(f), Redact(d)});
     }
-    if (fs.empty()) { res.msg = "Deze sessie heeft geen logbestanden."; return res; }
+    if (fs.empty()) { res.msg = "This session has no log files."; return res; }
     // Budget 8 MB in total: find a cap so that sum(min(size, cap)) fits, keep the END of each file (the error is usually there).
     const size_t budget = 8u << 20; size_t total = 0; for (auto& f : fs) total += f.data.size();
     if (total > budget) {
         size_t lo = 0, hi = budget;
         while (lo < hi) { size_t mid = (lo + hi + 1) / 2, sum = 0; for (auto& f : fs) sum += std::min(f.data.size(), mid); if (sum <= budget) lo = mid; else hi = mid - 1; }
         for (auto& f : fs) if (f.data.size() > lo) {
-            size_t cut = f.data.size() - lo; f.data = Fmt("[... eerste %zu bytes weggelaten (Discord-limiet), alleen het einde ...]\r\n", cut) + f.data.substr(cut);
+            size_t cut = f.data.size() - lo; f.data = Fmt("[... first %zu bytes cut (Discord size limit), only the end ...]\r\n", cut) + f.data.substr(cut);
         }
     }
-    std::string who = name.empty() ? "onbekend" : name;
-    std::string text = Fmt("**CoD2 Online debuglogs** van **%s**\n", who.c_str()) +
-        Fmt("Sessie `%s` (%s) - %s\n", A(s.id).c_str(), s.kind.c_str(), ExitText(s.exitCode, s.ended).c_str()) +
-        Fmt("prelauncher %s | launcher %s | mod %s | modus %s%s\n", PRELAUNCHER_VERSION, s.launcherVer.empty() ? "?" : s.launcherVer.c_str(),
+    std::string who = name.empty() ? "unknown" : name;
+    std::string text = Fmt("**CoD2 Online debug logs** from **%s**\n", who.c_str()) +
+        Fmt("Session `%s` (%s) - %s\n", A(s.id).c_str(), s.kind.c_str(), ExitText(s.exitCode, s.ended).c_str()) +
+        Fmt("prelauncher %s | launcher %s | mod %s | mode %s%s\n", PRELAUNCHER_VERSION, s.launcherVer.empty() ? "?" : s.launcherVer.c_str(),
             s.mod.empty() ? "?" : s.mod.c_str(), s.mode.empty() ? "auto" : s.mode.c_str(), s.debug ? " | debug" : "");
-    std::string c = comment.empty() ? std::string("(geen beschrijving)") : comment;
+    std::string c = comment.empty() ? std::string("(no description)") : comment;
     if (c.size() > 1400) c = c.substr(0, 1400) + "...";
     text += "> " + c;
     for (size_t p; (p = text.find("@")) != std::string::npos;) text.replace(p, 1, "(at)");   // no pings, even with allowed_mentions
@@ -209,13 +209,13 @@ static SendResult SendSession(const SessionInfo& s, const std::string& name, con
     std::string full = url + (url.find('?') == std::string::npos ? "?wait=true" : "&wait=true");
     HttpResult r = Http(L"POST", W(full), hdr, body, 60000, 1 << 20);
     if (r.ok && (r.status == 200 || r.status == 204)) {
-        res.ok = true; res.msg = Fmt("Verstuurd naar Discord (%zu bestanden, %.1f MB).", fs.size(), body.size() / 1048576.0);
+        res.ok = true; res.msg = Fmt("Sent to Discord (%zu files, %.1f MB).", fs.size(), body.size() / 1048576.0);
         IniSet(L"sent", L"1", s.dir + L"\\session.ini", L"session");
-    } else if (r.ok && r.status == 429) res.msg = "Discord: te veel berichten achter elkaar. Probeer het over " + (r.retryAfter.empty() ? std::string("een minuut") : r.retryAfter + " s") + " opnieuw.";
-    else if (r.ok && r.status == 413) res.msg = "Discord: de logs zijn te groot.";
-    else if (r.ok && (r.status == 401 || r.status == 404)) res.msg = Fmt("Discord: de webhook bestaat niet meer (http %lu).", r.status);
-    else if (r.ok) res.msg = Fmt("Discord antwoordde met http %lu.", r.status);
-    else res.msg = "Geen verbinding met Discord.";
+    } else if (r.ok && r.status == 429) res.msg = "Discord: too many messages in a row. Try again in " + (r.retryAfter.empty() ? std::string("a minute") : r.retryAfter + " s") + ".";
+    else if (r.ok && r.status == 413) res.msg = "Discord: the logs are too large.";
+    else if (r.ok && (r.status == 401 || r.status == 404)) res.msg = Fmt("Discord: the webhook no longer exists (http %lu).", r.status);
+    else if (r.ok) res.msg = Fmt("Discord answered http %lu.", r.status);
+    else res.msg = "Could not reach Discord.";
     Log("discord: session %s -> %s", A(s.id).c_str(), res.msg.c_str());
     return res;
 }
@@ -255,12 +255,12 @@ static bool BeginSession(const SessionStart& st, SessionProc& out, DWORD& err) {
     IniSet(L"kind", W(st.kind), ini, L"session"); IniSet(L"start", W(NowText()), ini, L"session"); IniSet(L"mod", W(st.expectedMod), ini, L"session");
     IniSet(L"mode", W(st.mode), ini, L"session"); IniSet(L"args", W(args), ini, L"session");
     IniSet(L"launcher", W(st.exe.launcherVer), ini, L"session"); IniSet(L"debug", st.debug ? L"1" : L"0", ini, L"session");
-    std::string sys = "CoD2 Online debuglogs\r\n=====================\r\n" + Fmt("Sessie: %s (%s)\r\n", A(dir.substr(g_logsDir.size() + 1)).c_str(), st.kind.c_str()) +
-        Fmt("Start: %s\r\nPrelauncher %s (%s)\r\nCoD2Online.exe: %s, launcher %s, mod in de exe %s\r\n", NowText().c_str(), PRELAUNCHER_VERSION, A(g_selfPath).c_str(),
+    std::string sys = "CoD2 Online debug logs\r\n======================\r\n" + Fmt("Session: %s (%s)\r\n", A(dir.substr(g_logsDir.size() + 1)).c_str(), st.kind.c_str()) +
+        Fmt("Start: %s\r\nPrelauncher %s (%s)\r\nCoD2Online.exe: %s, launcher %s, mod inside the exe %s\r\n", NowText().c_str(), PRELAUNCHER_VERSION, A(g_selfPath).c_str(),
             A(st.gameExe).c_str(), st.exe.launcherVer.c_str(), st.exe.payloadMod.c_str()) +
-        Fmt("Versiekeuze: %s, verwachte mod %s, modus %s, debug %s\r\nArgumenten: %s\r\n\r\n", st.pin.c_str(), st.expectedMod.c_str(), st.mode.c_str(),
-            st.debug ? "aan" : "uit", args.c_str()) + SystemInfo();
-    std::string inst; for (auto& v : InstalledMods()) inst += " " + v; sys += "Gedownloade mods:" + (inst.empty() ? std::string(" geen") : inst) + "\r\n";
+        Fmt("Version choice: %s, expected mod %s, mode %s, debug %s\r\nArguments: %s\r\n\r\n", st.pin.c_str(), st.expectedMod.c_str(), st.mode.c_str(),
+            st.debug ? "on" : "off", args.c_str()) + SystemInfo();
+    std::string inst; for (auto& v : InstalledMods()) inst += " " + v; sys += "Downloaded mods:" + (inst.empty() ? std::string(" none") : inst) + "\r\n";
     WriteWhole(dir + L"\\system.txt", sys.data(), sys.size());
     Log("session %s: %s %s", A(dir).c_str(), st.kind.c_str(), args.c_str());
     std::vector<wchar_t> env = SessionEnv(dir, st.debug);
@@ -278,7 +278,7 @@ static DWORD FinishSession(const SessionProc& sp) {
     WaitForSingleObject(sp.proc, INFINITE); DWORD code = 0; GetExitCodeProcess(sp.proc, &code); CloseHandle(sp.proc);
     CollectSessionLogs(sp.dir, sp.since);
     std::string end = NowText(); ws ini = sp.dir + L"\\session.ini";
-    AppendText(sp.dir + L"\\system.txt", Fmt("\r\nEinde: %s, exitcode %lu (0x%08lX)\r\n", end.c_str(), code, code));
+    AppendText(sp.dir + L"\\system.txt", Fmt("\r\nEnd: %s, exitcode %lu (0x%08lX)\r\n", end.c_str(), code, code));
     IniSet(L"end", W(end), ini, L"session"); IniSet(L"exit", std::to_wstring((unsigned long)code), ini, L"session");
     Log("session %s ended: exit %lu", A(sp.dir).c_str(), code);
     return code;

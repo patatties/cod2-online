@@ -112,8 +112,8 @@ static std::vector<sockaddr_in> MasterList(const std::string& masters, std::atom
         std::string m = masters.substr(i, e - i); i = e + 1; sockaddr_in a;
         if (!m.empty() && ParseAddr(m, a, 20710)) ms.push_back(a); else if (!m.empty()) Log("servers: master %s not resolved", m.c_str());
     }
-    if (ms.empty()) { err = "masterserver niet gevonden (DNS)"; return out; }
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); if (s == INVALID_SOCKET) { err = "geen UDP-socket"; return out; }
+    if (ms.empty()) { err = "master server not found (DNS)"; return out; }
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); if (s == INVALID_SOCKET) { err = "no UDP socket"; return out; }
     sockaddr_in me = {}; me.sin_family = AF_INET; bind(s, (sockaddr*)&me, sizeof me);
     std::string q = Fmt("\xff\xff\xff\xffgetservers %d full empty", kProtocol);
     for (auto& m : ms) sendto(s, q.data(), (int)q.size(), 0, (sockaddr*)&m, sizeof m);
@@ -136,7 +136,7 @@ static std::vector<sockaddr_in> MasterList(const std::string& masters, std::atom
         }
     }
     closesocket(s);
-    if (out.empty() && err.empty()) err = "de masterserver gaf geen servers terug";
+    if (out.empty() && err.empty()) err = "the master server returned no servers";
     Log("servers: master list %zu servers", out.size());
     return out;
 }

@@ -67,8 +67,8 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         AppendText(sp.dir + L"\\cod2online.log", "fake mod log line\r\nseta rcon_password \"geheim\"\r\n");
         bool real = EnvVar(L"COD2O_SELFTEST_REAL_DISCORD") == L"1";   // one-off check of the built-in webhook (posts a TEST message)
         if (!EnvVar(L"COD2O_TEST_WEBHOOK").empty() || real) {
-            SendResult sr = SendSession(s, "selftest", real ? "TEST: controle van de ingebouwde webhook bij het bouwen van de prelauncher. Mag weg."
-                                                            : "zelftest, @everyone mag niet pingen");
+            SendResult sr = SendSession(s, "selftest", real ? "TEST: check of the built-in webhook while building the prelauncher. Can be deleted."
+                                                            : "selftest, @everyone must not ping");
             check("send to (fake) Discord", sr.ok, sr.msg);
             check("session marked as sent", ReadSession(sp.dir, s.id).sent);
         }

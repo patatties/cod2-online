@@ -66,6 +66,9 @@
     ingameoptions Options in the in-game Esc menu (ingame.menu.patch + options.menu.patch): listen server devmap
                mp_toujane, injected Esc/clicks/key 6/typing; open-menu stack (cod2o_menus) after every step, typed
                sensitivity saved, Main Menu > Options unchanged; back-buffer screenshots at 640x480 and 2560x1080.
+    connect    joining a pure fs_game mod server without our iwd (dedicated, sv_pure 1, own ingame.menu, downloaded by the
+               client): connect/load lines in cod2online.log, watchdog on a blocked main thread (cod2o_teststall), console_mp.log
+               by default + console_mp.prev.log; a server that never answers -> cod2o_connectTimeout drop to the error popup.
     dedicated dedicated LAN server (dedicated 1) loading mp_toujane, console_mp.log in home.
     packed     the public launcher layout on the real Steam install (cache + hard links): game
                boots, version text, homepath redirect, Steam tab menu, Steam folder unchanged.
@@ -84,7 +87,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -218,7 +221,7 @@ public static class HiddenLauncher {
 }
 "@
 
-function Prepare-TestGame($folder = "game") {
+function Prepare-TestGame($folder = "game", [switch]$NoModIwd) {
     $game = Join-Path $TestRoot $folder
     New-Item -ItemType Directory -Force (Join-Path $game "main") | Out-Null
     Copy-Item (Join-Path $GameDir "CoD2MP_s.exe") $game -Force
@@ -228,6 +231,7 @@ function Prepare-TestGame($folder = "game") {
     Copy-Item $dll (Join-Path $game "mss32.dll") -Force
     if (Test-Path "$modStage\steam_api.dll") { Copy-Item "$modStage\steam_api.dll" $game -Force }
     if (Test-Path "$modStage\main\zz_cod2online.iwd") { Copy-Item "$modStage\main\zz_cod2online.iwd" (Join-Path $game "main") -Force }
+    if ($NoModIwd) { Remove-Item (Join-Path $game "main\zz_cod2online.iwd") -Force -ErrorAction SilentlyContinue }   # like a third-party server
     # The Miles providers (miles\): without them the main menu music stream fails to open and the engine's stream
     # update reads a null alias (access violation at 0x44E7F8, exit 0xC0000005) right after the main menu opens.
     # Sound stays off through the snd_* dvars ($common).
@@ -301,10 +305,11 @@ function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Sh
 # Starts the game hidden with the given env vars; returns @{ Result; Log; Home; New }.
 # $exeName: CoD2MP_s.exe (Steam) or CoD2MP_s_retail.exe (official retail 1.3, LAN mode). -Async: returns at once with
 # .Proc set; Complete-Game finishes it (a dedicated server next to a client).
-function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7, $profileConfig, $testCfg, $exeName = "CoD2MP_s.exe", [switch]$Async, $folder = "game") {
-    $game = Prepare-TestGame $folder
+function Invoke-Game($homeName, $gameArgs, $envVars, $profileName, [int16]$Show = 7, $profileConfig, $testCfg, $exeName = "CoD2MP_s.exe", [switch]$Async, $folder = "game", [hashtable]$HomeFiles, [switch]$NoModIwd) {
+    $game = Prepare-TestGame $folder -NoModIwd:$NoModIwd
     $home_ = Join-Path $TestRoot $homeName
     if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
+    if ($HomeFiles) { foreach ($k in $HomeFiles.Keys) { $p = Join-Path $home_ $k; New-Item -ItemType Directory -Force (Split-Path $p -Parent) | Out-Null; [IO.File]::WriteAllText($p, $HomeFiles[$k]) } }
     if ($testCfg) {   # long command lists: the engine keeps only 32 startup "+" commands; "+exec cod2o_test.cfg" runs this
         New-Item -ItemType Directory -Force (Join-Path $home_ "main") | Out-Null
         [IO.File]::WriteAllText((Join-Path $home_ "main\cod2o_test.cfg"), $testCfg)
@@ -848,7 +853,7 @@ if (Want "lanplay") {
 }
 
 # ---------------------------------------------------------------- runtime cases (need Steam)
-$runtime = @("client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
+$runtime = @("client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline") | Where-Object { Want $_ }
 if ($runtime -and -not (Test-SteamRunning)) {
     $runtimeWhy = "Steam client not running; the Steam DRM stops the game with 'Failed to find Steam'. Start Steam, then re-run"
 }
@@ -1041,6 +1046,53 @@ if ($runtime -contains "ingameoptions") {
     Check ($m.Count -ge 5 -and $m[2] -eq "ingame" -and $m[3] -eq "cod2o_options_ingame bg options_menu" -and $m[4] -eq "ingame") "2560x1080: Esc -> in-game menu, click 6. Options -> Options, Esc -> in-game menu [$($m -join ' / ')]"
     $shot = Get-ChildItem $r.Home -Filter "io_wide.bmp" -ErrorAction SilentlyContinue
     Check ($shot -and $shot[0].Length -gt 4 * 2560 * 1080) "back-buffer screenshot io_wide$(if ($shot) { ': ' + $shot[0].FullName })"
+}
+if ($runtime -contains "connect") {
+    # Joining a third-party mod server (FIXES #22, owner 2026-12-11: black screen joining a pure fs_game server).
+    # Server: dedicated, sv_pure 1, fs_game cod2o_testmod (its own ui_mp/scriptmenus/ingame.menu, downloaded by the
+    # client into the home folder), WITHOUT our zz_cod2online.iwd. Client offscreen: connect log lines (state changes,
+    # fs_game, sv_pure, join time), the watchdog during a blocked main thread (cod2o_teststall, test mode only), the
+    # rolling console log (console_mp.log, previous one kept as console_mp.prev.log). Then a server that never answers:
+    # cod2o_connectTimeout drops to the stock error popup instead of an endless black "Awaiting connection" screen.
+    Write-Host "== connect: pure fs_game mod server (download, logging, watchdog)"
+    $srvGame = Prepare-TestGame "game-srv" -NoModIwd
+    $modDir = Join-Path $srvGame "cod2o_testmod"
+    New-Item -ItemType Directory -Force $modDir | Out-Null
+    $stockIngame = Read-ZipEntry (Join-Path $GameDir "main\iw_06.iwd") "ui_mp/scriptmenus/ingame.menu"
+    $modMenu = [Text.Encoding]::ASCII.GetString($stockIngame) -replace '"@MENU_MAIN_MENU"', '"cod2o testmod main menu"'
+    New-Zip (Join-Path $modDir "zz_cod2o_testmod.iwd") @{ "ui_mp/scriptmenus/ingame.menu" = $modMenu }
+    $srv = Invoke-Game "home-cn-srv" "$common +set dedicated 1 +set net_port 28963 +set sv_maxclients 4 +set sv_pure 1 +set sv_allowDownload 1 +set fs_game cod2o_testmod +set logfile 2 +set g_log games_mp.log +set g_logSync 1 +set steam_host 0 +set sv_hostname cod2o-connect +map mp_toujane" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" -Async -folder "game-srv" -NoModIwd
+    try {
+        Start-Sleep 6
+        $cfg = @("connect 127.0.0.1:28963", "wait 1500", "cod2o_menus", "cod2o_teststall 12", "wait 200", "quit")
+        $r = Invoke-Game "home-cn" "$common +set r_fullscreen 0 +set r_mode 640x480 +set com_maxfps 100 +set cl_allowDownload 1 +wait 300 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -HomeFiles @{ "main\console_mp.log" = "previous session`r`n" }
+    } finally { $s = Complete-Game $srv 1 }
+    Check ($r.Result -like "exit:*") "client ran the script and quit"
+    Check ($r.Log -match "connect: disconnected -> connecting \(awaiting connection\), server 127\.0\.0\.1:28963") "log: connect started (server address)"
+    Check ($r.Log -match "-> connected \(awaiting gamestate / downloading\) after \d+ ms: server 127\.0\.0\.1:28963 answered") "log: server answered"
+    Check ($r.Log -match "connect: in game on 127\.0\.0\.1:28963 \(fs_game 'cod2o_testmod', sv_pure 1\), [\d.]+ s after connect") "log: in game, fs_game of the server, sv_pure"
+    Check (Test-Path (Join-Path $r.Home "cod2o_testmod\zz_cod2o_testmod.iwd")) "mod iwd downloaded into the home folder (<home>\cod2o_testmod)"
+    $gl = Get-ChildItem $s.Home -Recurse -Filter games_mp.log -ErrorAction SilentlyContinue
+    Check ($gl -and (Get-Content $gl[0].FullName -Raw) -match "(?m)^\s*\d+:\d+ J;") "client joined the pure mod server without our iwd (server games_mp.log J;)"
+    Check ($r.Log -notmatch "engine error") "no engine error (unpure client, kick) while joining"
+    Check ($r.Log -match "watchdog: main thread has not finished a frame for 1\d s \(client state active \(in game\)\), executing at \S+") "watchdog: blocked main thread logged with its code address"
+    Check ($r.Log -match "watchdog: main thread back") "watchdog: frames running again logged"
+    $con = Join-Path $r.Home "main\console_mp.log"
+    Check ((Test-Path $con) -and (Get-Content $con -Raw) -match "127\.0\.0\.1:28963") "console_mp.log written by default (logfile 2), shows the connect"
+    Check ((Test-Path (Join-Path $r.Home "main\console_mp.prev.log")) -and (Get-Content (Join-Path $r.Home "main\console_mp.prev.log") -Raw) -match "previous session") "previous console log kept as console_mp.prev.log"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "connect:|watchdog|engine error|cod2o_menus" })
+
+    Write-Host "== connect: server that never answers (cod2o_connectTimeout)"
+    # Com_Error (ERR_DROP) also clears the command buffer, so the script cannot quit afterwards: the harness ends the
+    # client after 45 s (job) and the checks read the log.
+    $savedTimeout = $TimeoutSec; $TimeoutSec = 45
+    try {
+        $r = Invoke-Game "home-cn-to" "$common +set r_fullscreen 0 +set r_mode 640x480 +set cod2o_connectTimeout 8 +wait 300 +connect 127.0.0.1:28999" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
+    } finally { $TimeoutSec = $savedTimeout }
+    Check ($r.Log -match "connect: no answer from 127\.0\.0\.1:28999 after 8 s \(connecting \(awaiting connection\)\); giving up") "no answer: given up after cod2o_connectTimeout (8 s)"
+    Check ($r.Log -match "engine error: Server 127\.0\.0\.1:28999 does not answer \(8 seconds\)\.") "stock error popup message set (Com_Error drop)"
+    Check ($r.Log -match "connect: after the timeout: client state disconnected, open menus \[[^\]]*error_popmenu[^\]]*\]") "client back in the menus with the error popup (no endless black screen)"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "connect:|engine error" })
 }
 if ($runtime -contains "dedicated") {
     Run-Case "dedicated LAN server" "+set dedicated 1 +set sv_maxclients 4 +set logfile 1 +set steam_host 0 +map mp_toujane +wait 200 +cod2o_info +wait 100 +quit" {

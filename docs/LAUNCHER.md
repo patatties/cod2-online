@@ -45,7 +45,7 @@ Steam stub, no CD-key generation, no cracked or no-CD exe. Only two legitimate o
 | Mode | Who | Exe | What works |
 |---|---|---|---|
 | steam | Steam running + logged in + CoD2 (AppID 2630) in the library | Steam `CoD2MP_s.exe` (SteamStub DRM checks ownership itself) | Steam lobbies/relay (Spacewar 480) + LAN + direct IP |
-| lan | the player's own retail CD key | official retail 1.3 exe, packed as `CoD2MP_s_retail.exe` | LAN browser ("Local") + direct IP only; no SteamAPI init, no Spacewar, Steam tab shows only "Steam niet beschikbaar - LAN/IP" |
+| lan | the player's own retail CD key | official retail 1.3 exe, packed as `CoD2MP_s_retail.exe` | LAN browser ("Local") + direct IP only; no SteamAPI init, no Spacewar, Steam tab shows only "Steam not available - LAN/IP only" |
 | none | neither | - | a message explaining both options; nothing is started (exit 3) |
 
 Detection (offline, a few ms; `--detect-only` logs it):

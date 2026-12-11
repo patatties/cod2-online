@@ -36,7 +36,7 @@ namespace mod_steam {
 // Feeder id of the Steam list: `feeder 64` in the menu = 64.0f = 0x42800000 (used in the asm below).
 static const char* const PASSWORD_MENU = "cod2o_steam_password";
 // Steam tab text in LAN mode (owner's wording; the game font has no em dash).
-static const char* const LAN_NOTE = "Steam niet beschikbaar - LAN/IP";
+static const char* const LAN_NOTE = "Steam not available - LAN/IP only";
 
 // ------------------------------------------------------------------ dvar helpers
 static cod2::dvar_t* find(const char* name) { return cod2::Dvar_FindVar(name); }

@@ -53,6 +53,7 @@ static void modInit() {
     mod_widescreen::install();
     mod_menucursor::install();
     mod_testmode::install();
+    mod_connlog::install();
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 

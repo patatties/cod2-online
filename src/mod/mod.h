@@ -18,6 +18,7 @@ namespace mod_mode       { void init(); bool lan(); bool retailExe(); }  // COD2
 namespace mod_sensitivity { void install(); }
 namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
 namespace mod_menucursor  { void install(); }
+namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
 struct IDirect3D9;
 namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 

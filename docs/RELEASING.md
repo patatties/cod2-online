@@ -1,4 +1,6 @@
-# Releasing (for the release agent)
+# Releasing (for the release manager)
+
+Only the release manager merges PRs and releases; other threads/agents open PRs only. Work handed over by the coordinator (who does QA) is pre-approved by Peter; anything else needs his approval.
 
 Public repo: `github.com/patatties/cod2-online`. It holds only our own files. A release carries two assets that the
 launchers (private `CoD2Online.exe` and the public variant) fetch at every start (`launcher\update.h`, docs\LAUNCHER.md):

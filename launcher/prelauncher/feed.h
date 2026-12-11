@@ -138,5 +138,6 @@ static bool HandOver(const ws& exe, const std::vector<ws>& args) {
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
     std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
     if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, 0, nullptr, DirOf(exe).c_str(), &si, &pi)) { Log("hand-over to %s failed (%lu)", A(exe).c_str(), GetLastError()); return false; }
+    WaitForInputIdle(pi.hProcess, 5000);   // let the new copy get its window up before we vanish (no gap without a window)
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess); Log("handed over to %s", A(exe).c_str()); return true;
 }

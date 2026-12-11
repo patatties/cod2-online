@@ -806,15 +806,13 @@ if (Want "prelauncher") {
         Check ($body -notmatch "geheim" -and $body -notmatch "@everyone" -and $body -match '"allowed_mentions":\{"parse":\[\]\}') "Discord upload: passwords blanked, no mentions"
         Check ($body -notmatch [regex]::Escape($env:USERPROFILE)) "Discord upload: user profile path replaced"
         Check (Test-Path "$plhome\logs") "state lives in the home folder (Documents\My Games\CoD2-Online in real use)"
-        # hand-over: the original exe starts the newest installed copy (9.0.0) and exits; that copy is started with --origin
-        $before = @(Get-Process CoD2Online-Prelauncher -ErrorAction SilentlyContinue | ForEach-Object Id)
+        # hand-over: the original exe starts the newest installed copy (9.0.0) with --origin, waits until that copy is up
+        # (WaitForInputIdle) and exits. Invoke-Hidden's job (kill-on-close) then ends the 9.0.0 copy too, so the proof is
+        # the copy's own start line in the shared log, written before the original exits.
         $r = Invoke-Hidden $pe "--game-exe `"$game\CoD2Online.exe`"" $pr @{ COD2ONLINE_HOME = $plhome; COD2O_LOCAL_ROOT = $local; COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api" }
-        Start-Sleep -Milliseconds 1500
-        $new = @(Get-Process CoD2Online-Prelauncher -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
-        $handed = @($new | Where-Object { $_.Path -like "$local\prelauncher\9.0.0\*" })
-        Check ($r -eq "exit:0" -and $handed.Count -ge 1) "original prelauncher hands over to the installed 9.0.0 copy"
-        $new | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
         $log = Get-Content "$plhome\logs\prelauncher.log" -Raw
+        $started = [regex]::Escape("$local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe")
+        Check ($r -eq "exit:0" -and $log -match "prelauncher 9\.0\.0 start: $started \(origin ") "original prelauncher hands over to the installed 9.0.0 copy"
         Check ($log -match "handed over to .*9\.0\.0") "hand-over logged"
     } finally {
         Set-Content "$feed\stop" "x"; Set-Content "$fk\stop" "x"

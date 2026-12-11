@@ -267,7 +267,9 @@ static bool BeginSession(const SessionStart& st, SessionProc& out, DWORD& err) {
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
     std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
     out.dir = dir; out.since = NowFileTime();
-    if (!CreateProcessW(st.gameExe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), DirOf(st.gameExe).c_str(), &si, &pi)) {
+    // CREATE_NO_WINDOW: CoD2Online.exe is a GUI exe (no effect); a console stand-in (tests) must never get a console window, which
+    // Windows Terminal would open on the user's desktop even from a hidden test desktop.
+    if (!CreateProcessW(st.gameExe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env.data(), DirOf(st.gameExe).c_str(), &si, &pi)) {
         err = GetLastError(); Log("session: cannot start %s (error %lu)", A(st.gameExe).c_str(), err);
         IniSet(L"end", W(NowText()), ini, L"session"); IniSet(L"exit", L"4294967295", ini, L"session"); return false;
     }

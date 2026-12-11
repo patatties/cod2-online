@@ -664,15 +664,16 @@ if (Want "update") {
     $fakeBefore = Get-Snapshot $ufake
     $feed = Join-Path $ut "feed"; New-Item -ItemType Directory -Force $feed | Out-Null
     # a scenario = feed\<name>\api.json + files\ (manifest.json + package built by make-modpkg)
-    function New-Scenario($name, $ver, $tag, [scriptblock]$tamper) {
+    function New-Scenario($name, $ver, $tag, [scriptblock]$tamper, $launcher) {
         $d = Join-Path $feed $name; New-Item -ItemType Directory -Force "$d\files" | Out-Null
         $m = Join-Path $ut "m-$name"; New-FakeMod $m $tag
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck -NoPrelauncher | Out-Null
+        $la = if ($launcher) { @("-Launcher", $launcher) } else { @("-NoLauncher") }
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck -NoPrelauncher @la | Out-Null
         if ($tamper) { & $tamper "$d\files" }
         $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name
-        $api = @{ tag_name = "v$ver"; assets = @(
-            @{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" },
-            @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" }) } | ConvertTo-Json -Depth 5
+        $assets = @(@{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" }, @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" })
+        if ($launcher) { $assets += @{ name = "CoD2Online-Launcher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Launcher.exe" } }
+        $api = @{ tag_name = "v$ver"; assets = $assets } | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText("$d\api.json", $api)
     }
     function Edit-Bytes($file, $offsetFromEnd) { $b = [IO.File]::ReadAllBytes($file); $b[$b.Length - $offsetFromEnd] = $b[$b.Length - $offsetFromEnd] -bxor 0xFF; [IO.File]::WriteAllBytes($file, $b) }
@@ -687,6 +688,9 @@ if (Want "update") {
         [IO.File]::WriteAllText($mf, [regex]::Replace((Get-Content $mf -Raw), '"package_sha256":\s*"[0-9a-f]{64}"', "`"package_sha256`": `"$h`"")) }
     New-Scenario "badpkg" "0.9.1" "0.9.1" { param($d) $f = "$d\manifest.json"; $t = Get-Content $f -Raw; $m = [regex]::Match($t, '"package_sha256":\s*"([0-9a-f]{2})'); [IO.File]::WriteAllText($f, $t.Replace($m.Value, $m.Value.Substring(0, $m.Value.Length - 2) + $(if ($m.Groups[1].Value -eq "00") { "11" } else { "00" }))) }   # package hash wrong
     New-Scenario "badpath" "0.9.2" "0.9.2" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, (Get-Content $f -Raw).Replace('"mss32.dll"', '"steam_api.dll"')) }  # path outside the whitelist
+    # launcher self-update: the release's stub (here launcher.exe + 4096 bytes, so the payload moves) announced as 9.0.0
+    $stubPad = Join-Path $ut "stub-padded.exe"; $sb = [IO.File]::ReadAllBytes((Join-Path $launcherDir "launcher.exe")); [IO.File]::WriteAllBytes($stubPad, [byte[]]($sb + (New-Object byte[] 4096)))
+    New-Scenario "selfup" "0.1.0" "0.1.0-same" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, [regex]::Replace((Get-Content $f -Raw), '("launcher":\s*\{[^}]*?"version":\s*)"[^"]*"', '$1"9.0.0"')) } $stubPad
     New-Scenario "iwdpath" "0.9.3" "0.9.3" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, (Get-Content $f -Raw).Replace('"patches/joinserver.menu.patch"', '"main/zz_cod2online.iwd"')) }  # an iwd is no longer accepted (Activision-derived)
 
     $port = Get-Random -Minimum 20000 -Maximum 40000
@@ -771,6 +775,34 @@ if (Want "update") {
         Check ($s.Dll -eq "proxy dll 0.1.0") "pinned to the payload's own version: payload files"
         $s = Start-Launcher "" "--mod-version 0.7.7 --no-update"
         Check ($s.Res -eq "exit:7" -and $s.Dll -eq "proxy dll 0.1.0") "pinned to an unknown version offline: game starts with the payload's mod"
+
+        # (10) launcher self-update in place (launcher\selfupdate.h): new stub + same payload, cache kept, exit code passed on
+        Write-Host "== update: launcher self-update (in place)"
+        $sup = Join-Path $ut "selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe
+        $scache = Join-Path $ut "work-su\cache"; $slog = Join-Path $ut "selfup.log"
+        $sargs = "--no-ui --steam --cache-dir `"$scache`" --game-dir `"$ufake`""
+        $r = Invoke-Hidden $sexe $sargs $sup @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/v010/api" }
+        $id0 = @(Get-ChildItem $scache -Directory | ForEach-Object Name)
+        $len0 = (Get-Item $sexe).Length
+        $r = Invoke-Hidden $sexe $sargs $sup @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/selfup/api"; COD2O_TEST_SELFUPDATE = "1"; COD2O_LAUNCHER_LOG = $slog }
+        $sl = if (Test-Path $slog) { Get-Content $slog -Raw } else { "" }
+        $sl -split "`r?`n" | Where-Object { $_ -match "launcher:|payload" } | ForEach-Object { Write-Host "  | $_" }
+        Check ($r -eq "exit:7") "self-update: the new exe ran the game, its exit code passed on"
+        Check ($sl -match "launcher: updated \S+ -> 9\.0\.0 in place" -and ([regex]::Matches($sl, "launcher: updated ")).Count -eq 1) "self-update: updated once (the new exe does not update again)"
+        $fs = [IO.File]::OpenRead($sexe); $head = New-Object byte[] ((Get-Item $stubPad).Length); [void]$fs.Read($head, 0, $head.Length); $fs.Close()
+        $sha = [Security.Cryptography.SHA256]::Create()
+        Check ((Get-Item $sexe).Length -eq $len0 + 4096 -and [BitConverter]::ToString($sha.ComputeHash($head)) -eq [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($stubPad)))) "self-update: exe = new stub + payload (4096 bytes longer)"
+        $id1 = @(Get-ChildItem $scache -Directory | ForEach-Object Name)
+        Check ($id0.Count -eq 1 -and $id1.Count -eq 1 -and $id1[0] -ne $id0[0] -and $sl -match "cache .* kept as" -and $sl -match "already extracted") "self-update: cache renamed to the new payload id, nothing extracted again"
+        Check (Test-Path "$sexe.old") "self-update: old exe kept as .old while it ran"
+        $r = Invoke-Hidden $sexe "--verify-only --no-update --cache-dir `"$scache`" --game-dir `"$ufake`"" $sup @{}
+        Check ($r -eq "exit:0" -and -not (Test-Path "$sexe.old")) "self-update: rebuilt exe passes --verify-only (every file hash), .old removed at the next start"
+        $r = Invoke-Hidden $sexe $sargs $sup @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/v010/api"; COD2O_TEST_SELFUPDATE = "1" }
+        Check ($r -eq "exit:7" -and (Get-Item $sexe).Length -eq $len0 + 4096) "no launcher entry in the release: no self-update, game starts"
+        $r = Invoke-Hidden $sexe $sargs $sup @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/selfup/api" }
+        Check ($r -eq "exit:7" -and (Get-Item $sexe).Length -eq $len0 + 4096) "--no-ui (tests, scripts): no self-update without COD2O_TEST_SELFUPDATE"
+        Remove-Item $sup, (Join-Path $ut "work-su") -Recurse -Force -ErrorAction SilentlyContinue
         Check (@(Get-NewFiles $fakeBefore (Get-Snapshot $ufake)).Count -eq 0) "fake Steam folder unchanged"
     } finally {
         Set-Content "$feed\stop" "x"

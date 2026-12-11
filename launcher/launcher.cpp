@@ -542,9 +542,10 @@ static const char* kNeedOwnership =
 // ------------------------------------------------------------------ mod auto-update
 // UpdateCheck() (update.h): checks the public release feed, installs a newer mod package into
 // %LOCALAPPDATA%\CoD2-Online\mod\<version>\; the active version is overlaid on the run dir below.
-// Updating the launcher exe itself is out of scope (docs\LAUNCHER.md, "Auto-update").
+// The launcher exe itself updates in place: selfupdate.h (docs\LAUNCHER.md, "Launcher self-update").
 #include "update.h"
 #include "prelaunch.h"
+#include "selfupdate.h"
 
 // ------------------------------------------------------------------ menus (Steam tab)
 // Our menu edits ship as patches (run dir patches\*.patch, from the payload or a mod update), never as Activision-derived
@@ -593,6 +594,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else { if (!pass.empty()) pass += L' '; pass += Quote(a); }
     }
     if (verifyOnly || noUi) wantUi = false;
+    Payload p; bool hasPayload = OpenPayload(p);
+    ws cacheRoot = cacheOverride;
+    if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }
+    while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
+    // Launcher self-update (payload exe only): rebuild this exe with the release's launcher stub, run it, pass its exit code on.
+    if (hasPayload) {
+        CleanSelfUpdateLeftovers(p.exe);
+        bool force = !EnvVar(L"COD2O_TEST_SELFUPDATE").empty();   // tests: also with --no-ui
+        DWORD code = 0;
+        if ((wantUi || force) && !noUpdate && !verifyOnly && !detectOnly && EnvVar(L"COD2O_LAUNCHER_UPDATED").empty() && EnvVar(L"COD2O_TEST_PRELAUNCH_ONLY").empty()
+            && LauncherSelfUpdate(p, cacheRoot, wantUi, code)) return (int)code;
+    }
     // A plain start (no arguments) opens the prelauncher; it starts this exe again with COD2O_FROM_PRELAUNCHER=1 (prelaunch.h).
     // COD2O_LAUNCHER_LOG is set by every prelauncher session too (also by prelauncher 0.1/0.2, which predate the flag).
     {
@@ -602,10 +615,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (want && OpenPrelauncher(wantUi, false)) return 0;
         if (test) return want ? 6 : 5;
     }
-    Payload p; bool hasPayload = OpenPayload(p);
-    ws cacheRoot = cacheOverride;
-    if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }
-    while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
 
     // Mod auto-update (payload mode only). The mod dir sits next to the cache dir. --verify-only does not go online
     // (unless a test feed is set) but still applies an already installed update.

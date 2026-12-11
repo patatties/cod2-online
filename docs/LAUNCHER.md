@@ -82,7 +82,7 @@ CD-key strings and code present, no crack-group strings; byte-identical (git blo
 that the CoD2x project publishes as the 1.3 retail binary; and its whole `.text` (1,645,581 bytes) and `.data` are identical to the
 unpacked image of Valve's Steam exe (only imports, debug directory and resources differ), so no CD-key/no-CD code patch is in it.
 
-## Auto-update (mod only)
+## Auto-update (mod)
 Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `github.com/patatties/cod2-online`; procedure in `docs\RELEASING.md`.
 - Every start (payload mode; not with `--no-update`; `--verify-only` stays offline): WinHTTP GET
   `https://api.github.com/repos/patatties/cod2-online/releases/latest`, User-Agent `CoD2Online-Launcher` (nothing else is sent), timeouts 3 s each
@@ -96,12 +96,24 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
 - Apply: after extraction, the files of the active update are copied over the run dir (`cache\<id>\`; `.overlay-files` remembers which, so a rollback
   restores the payload's file even if the size is equal); the extractor leaves those paths alone. Works in Steam mode too.
 - Package format `C2MODPK1` (uncompressed, ~230 KB) and manifest layout: header of `tools\release\make-modpkg.ps1`.
-- Only the mod updates. The 3.4 GB private exe is never replaced (its payload = game + mod base never changes).
-  Future game-less public launcher self-update: same check against the same release feed, with a third asset `CoD2Online-Public.exe` (+ its SHA-256
-  in the manifest); download to `%LOCALAPPDATA%\CoD2-Online\launcher\<ver>\`, verify, start it with the same command line (`CreateProcess`) and exit
-  (the old `UpdateCheck` contract: "newer launcher took over -> exit 0"); a running exe cannot be overwritten, so never replace in place.
+- The launcher part of the exe updates itself too: see "Launcher self-update" below.
 - Tests: `tests\run_background_test.ps1 -Mode update` (fake feed `tests\update_feed_server.ps1` on 127.0.0.1): offline, newer, same/older, bad file hash,
   bad package hash, path outside the whitelist (steam_api.dll, an iwd), `--no-update`, prune/rollback, damaged update dir.
+
+## Launcher self-update (launcher\selfupdate.h)
+Peter (2026-12-11): the single exe updates itself in place, like his other games; a launcher change no longer needs a new private exe.
+- Each release carries the bare stub `CoD2Online-Launcher.exe` (`build\launcher\launcher.exe`, our code, no payload) and names it in
+  `manifest.json` under `launcher` (file, version from its version resource, size, SHA-256).
+- At a normal start (UI; not `--no-ui`/`--no-update`/`--verify-only`), before the prelauncher step: if that version is newer than
+  `LAUNCHER_VERSION`, download + verify it (progress window "Updating CoD2 Online launcher ..."), and write `CoD2Online.exe.new` next to the exe:
+  new stub + the unchanged chunk bytes + the index with every chunk offset moved by the stub size difference (file hashes unchanged) + footer.
+  It is checked (footer, index hash, first/last chunk bytes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
+  `.new` -> `CoD2Online.exe`, `cache\<old id>` -> `cache\<new id>` (same files: nothing extracted again), and the new exe runs with the same
+  command line and `COD2O_LAUNCHER_UPDATED=<old version>` (no second update); the old process waits and returns its exit code.
+- `.old`/`.new` leftovers are deleted at the next start. Needs free space for one more copy of the exe (else skipped, logged).
+  Every failure: logged, the old launcher carries on.
+- Bootstrapping: exes from before launcher 0.2.2 cannot update themselves; replace those once by hand.
+- Tests: `-Mode update` step 10 (padded stub announced as 9.0.0; `COD2O_TEST_SELFUPDATE=1` allows it with `--no-ui`).
 
 ## Prelauncher (launcher\prelaunch.h)
 A plain start of `CoD2Online.exe` (no arguments, UI allowed) opens `CoD2Online-Prelauncher.exe` with `--game-exe <this exe>`

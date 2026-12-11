@@ -21,17 +21,28 @@ with it, to see more servers); size and maximized state are kept in the ini (`wi
 
 | Tab | What |
 |---|---|
-| PLAY | UPDATES line (checking / up to date / mod X is downloaded when you press PLAY / pinned / offline). Mod version: "Newest version" or pin a release (`--mod-version X`, launcher >= 0.2.0) with its release notes. Play mode (auto / `--steam` / `--lan`). Options: **Borderless fullscreen** (default on: `+set r_fullscreen 0 +set r_customMode <monitor WxH>`, a monitor-sized window the mod turns into a borderless popup; switching it off passes `+set r_fullscreen 1` once), **Debug logs**, **Skip this window** (start the game straight away next time; hold **Shift** while starting to see the window again). Extra options, other exe, info. Buttons OPEN LOGS, ZIP LOGS (the logs folder as `cod2-logs-<date>.zip` on the Desktop, made with Windows' own `tar.exe`), FEEDBACK, PLAY. |
+| PLAY | UPDATES line (checking / up to date / mod X is downloaded when you press PLAY / pinned / offline). Mod version: "Newest version" or pin a release (`--mod-version X`, launcher >= 0.2.0) with its release notes. Play mode (auto / `--steam` / `--lan`). CD key (5 boxes, see "CD key"). Options: **Borderless fullscreen** (default on: `+set r_fullscreen 0 +set r_customMode <monitor WxH>`, a monitor-sized window the mod turns into a borderless popup; switching it off passes `+set r_fullscreen 1` once), **Debug logs**, **Skip this window** (start the game straight away next time; hold **Shift** while starting to see the window again). Extra options, other exe, info. Buttons OPEN LOGS, ZIP LOGS (the logs folder as `cod2-logs-<date>.zip` on the Desktop, made with Windows' own `tar.exe`), FEEDBACK, PLAY. |
 | SERVERS | Source: Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963), Steam (lobbies, Spacewar 480; friends' lobbies on top in gold), Recent (last 30 joined, `recent-servers.txt`). Filters like the in-game browser: name/map search, game type, map, max ping, hide empty / full / password protected / modded; sort by any column (also Source). Server names: colour codes removed, UTF-8 / Cyrillic 1251 / 1252 decoded. Right click: Join, Save/Remove favorite, Copy address (`connect ip:port`). Password field + JOIN, address field + CONNECT / ADD FAVORITE (accepts `connect ip:port`). Favorites that do not answer stay listed, greyed. |
 | HOST | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
 | FEEDBACK | A message (max 1800 characters) + name, "Include logs of" a session (one row per session with its result: ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). SEND first shows exactly what goes to Discord (the message, every file with its size, the privacy note) and sends only after OK. Without logs only the message is sent. OPEN LOG FOLDER, ZIP LOGS, "ask after a crash". |
 
-**CD key:** not in the prelauncher. The project rule is that the CD key is never read, logged or sent (CLAUDE.md); a CD-key
-field like the CoD4 prelauncher's waits for Peter's decision.
-
 Steam lobbies in the prelauncher follow the owner's rule (CLAUDE.md): only when Steam runs, is logged in and knows CoD2 (AppID 2630),
 same heuristic as the launcher. Before the game starts the prelauncher shuts its Steam layer down and never passes a Spacewar AppID on.
 `steam_api.dll` is taken from the launcher's cache (`%LOCALAPPDATA%\CoD2-Online\cache\*\`), so the first start must go through `Play`.
+
+## CD key
+Peter, 2026-12-11 (like his CoD4 prelauncher): the PLAY tab has five boxes for the player's own retail CD key (`cdkey.h`).
+- Typing moves to the next box after 4 characters; a pasted `XXXX-XXXX-XXXX-XXXX-XXXX` is spread over the boxes. Saved as soon
+  as all 20 characters are there (clearing all boxes deletes it), encrypted with DPAPI for the current Windows user in
+  `cdkey.dat` in the state folder.
+- Before every game client start it is written as the game's own `codkey` value (REG_SZ, 20 characters) under
+  `HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2` (only works with admin rights) and its UAC VirtualStore copy
+  `HKCU\Software\Classes\VirtualStore\MACHINE\SOFTWARE\WOW6432Node\Activision\Call of Duty 2`, which is what the
+  (unmanifested) game reads and writes without admin rights. That is exactly where the stock game keeps the key after its own
+  prompt: nothing is patched or bypassed, and the launcher's LAN-mode check (`codkey` present) then passes.
+- Never logged (the log only says where it was written), never in a status line, never sent: Redact() blanks the key itself, plain
+  or dashed, in every upload, on top of the lines with "cd key"/"codkey"/"key_" (the engine's `console_mp.log` can contain it).
+- A wrong key is refused by servers like any wrong key; "KEY_IS_GOOD" refusals come from modified servers (see `src\mod\connlog.cpp`).
 
 ## Debug logs
 Every start through the prelauncher is a session: `Documents\My Games\CoD2-Online\logs\<yyyy-mm-dd_hh-mm-ss>\`
@@ -50,7 +61,7 @@ Upload = one webhook message: summary (who, session, result, versions, the descr
 (`multipart/form-data`, `payload_json` + `files[n]`, `?wait=true`). Discord allows 10 MB per message: above 8 MB in total the
 largest files are cut to their END (where the error usually is). `allowed_mentions` is empty and `@` is rewritten, so nobody gets pinged.
 Privacy filter on everything uploaded: the user profile path becomes `%USERPROFILE%`; lines with a CD key or a password value
-(`set/seta ... password`) are blanked. The CD key is never read by our code anyway.
+(`set/seta ... password`) are blanked, and the saved CD key itself is replaced by `[CD key]` wherever it appears.
 
 Webhook URL: NOT in git. A Discord webhook in a public repo gets revoked by Discord's secret scanning, and the repo is public.
 The build reads `secrets\discord_webhook.txt` (gitignored, one line) or env `COD2O_DISCORD_WEBHOOK` and writes
@@ -71,7 +82,7 @@ again, so a bad install cannot loop. The newest two are kept.
 ## State (CLAUDE.md: stateless exe, state in Documents\My Games)
 `Documents\My Games\CoD2-Online\prelauncher.ini` (UTF-16: exe path, version choice, mode, debug, extra options, name, host
 settings, server source, filters, `borderless`, `skip_window`, `master_servers`, `discord_webhook`), `favorites.txt` (`ip:port<TAB>name`),
-`recent-servers.txt` (`ip:port<TAB>name<TAB>unix time`, newest first), `logs\`.
+`recent-servers.txt` (`ip:port<TAB>name<TAB>unix time`, newest first), `cdkey.dat` (DPAPI), `logs\`.
 `COD2ONLINE_HOME` overrides the folder (tests), like the patch DLL.
 
 ## Flags

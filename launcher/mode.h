@@ -5,7 +5,7 @@
 //   steam: Steam running + logged in + CoD2 (AppID 2630) in the library -> the Steam exe; its own SteamStub DRM is the
 //          final ownership check (the launcher falls back when it refuses, see launcher.cpp).
 //   lan:   the official, unmodified retail 1.3 exe (SHA-256 checked) with the player's OWN CD key, entered in the
-//          game's stock CD-key prompt and kept by the game in the registry (codkey). LAN / direct IP only, no Steam.
+//          game's stock CD-key prompt (or in the prelauncher's PLAY tab) and kept in the registry (codkey). LAN / direct IP only, no Steam.
 //   none:  neither -> a message, nothing is started.
 #pragma once
 #include <string>

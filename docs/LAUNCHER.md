@@ -59,7 +59,8 @@ Detection (offline, a few ms; `--detect-only` logs it):
   (`kRetailSha256`); anything else is logged and ignored.
 - CD key stored: the `codkey` value exists under `HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2` (or its UAC VirtualStore copy).
   Only its presence is queried (`RegQueryValueEx` without a data buffer); the key is never read, logged or sent. The stock retail game
-  itself asks for the key (its stock CD-key prompt) and stores it there; we leave that stock behaviour alone.
+  itself asks for the key (its stock CD-key prompt) and stores it there; we leave that stock behaviour alone. The prelauncher can
+  also write the player's own key there (PLAY tab, Peter 2026-12-11, `docs\PRELAUNCHER.md` "CD key"); the launcher still only checks presence.
 - Decision (auto): Steam usable -> steam. Else retail exe + key stored -> lan. Else retail exe, no key yet -> dialog "Do you own Call of Duty 2
   with your own retail CD key? Start in LAN mode?" (Yes -> lan, the game asks for the key; No -> nothing started). Else -> none.
   `--lan` / `--steam` force a mode (still only with the matching exe). `--no-ui` never asks: ask -> not started (exit 3).

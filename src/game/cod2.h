@@ -45,6 +45,8 @@ constexpr int       CLIENT_STATE_ACTIVE = 8;
 constexpr uintptr_t VAR_CLS_SERVERNAME = 0x0068A410;  // char[]: address given to "connect" (used by "reconnect")
 constexpr uintptr_t PUSH_QUIT_HANDLER  = 0x004346B2;  // imm32 of `push Com_Quit_f` before Cmd_AddCommand("quit")
 constexpr uintptr_t FN_COM_QUIT_F      = 0x004326C0;
+constexpr uintptr_t FN_COM_ERROR       = 0x004324C0;  // Com_Error(int code, const char* fmt, ...) cdecl, longjmps to 0x435276
+constexpr int       ERR_DROP           = 1;           // drop to the main menu, error popup (CL_Disconnect_f 0x40D5B0 uses 3)
 
 // ---------------------------------------------------------------- globals
 constexpr uintptr_t VAR_MAIN_THREAD_ID   = 0x00D528D8;  // DWORD, 0 until Sys init

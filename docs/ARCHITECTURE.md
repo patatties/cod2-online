@@ -56,7 +56,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -164,6 +164,8 @@ the same addresses: its .text and .data are byte-identical to the Steam exe's un
 | `0x0053AC30` / `0x0053E4E0` | Menus_FindByName(dc, name) / Menus_Open(dc, menu) |
 | `0x00609FE0` | client connection state (8 = active) |
 | `0x0068A410` | cls.servername (last `connect` address) |
+| `0x004324C0` / `0x00435276` | Com_Error(code, fmt, ...) cdecl (1 = ERR_DROP: error popup) / its setjmp in the main loop around the frame body |
+| `0x0040D5B0` | CL_Disconnect_f (client states 0-2 = not connected; 3 connecting, 4 challenging, 5 connected, 7 primed, 8 active) |
 | `0x004346B2` / `0x004326C0` | `push` imm of the `quit` handler / Com_Quit_f |
 | `0x00B1A4A0` | dvar_t* fs_cdpath (INIT, read-only pak path, used by the launcher fallback) |
 | `0x004CF2E0` / `0x004CF1A0` | CG_CalcFov (replaced, widescreen.cpp) / CG_GetViewFov (float in st0: cg_fov, ADS, * cg_fovScale, >= cg_fovMin) |
@@ -206,5 +208,15 @@ See the header of `tests\run_background_test.ps1` for what runs where. Environme
 variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_HEADLESS=1` (answer message boxes), `COD2ONLINE_SELFTEST=1` (verify and exit),
 `COD2ONLINE_MODE=steam|lan` (play mode from the launcher; src/mod/mode.cpp: lan = no Steam layer at all; the retail exe is always lan), `COD2ONLINE_STARTED_EVENT=<name>` (launcher event set at WinMain),
+`COD2ONLINE_DEBUG=1` (verbose connect/watchdog logging, src/mod/connlog.cpp; set by the prelauncher's debug mode),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
+
+## Log files (what to collect)
+
+All in the home folder (`%USERPROFILE%\Documents\My Games\CoD2-Online`, or `COD2ONLINE_HOME`):
+
+* `cod2online.log` - this DLL (overwritten each start; `connect:`, `engine error:`, `watchdog:` lines from connlog.cpp).
+* `main\console_mp.log` - the engine console; connlog.cpp prepends `+set logfile 2` (flushed per line), a later
+  `+set logfile` wins. `main\console_mp.prev.log` - the previous session's console log (renamed at start).
+* No minidumps are written by the mod (Windows WER may put `CoD2MP_s.exe.<pid>.dmp` in `%LOCALAPPDATA%\CrashDumps`).

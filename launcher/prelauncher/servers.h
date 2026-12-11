@@ -2,11 +2,13 @@
 //  Internet: "getservers 118 full empty" to the master server(s) -> list of ip:port, then "getinfo" to each.
 //  LAN:      "getinfo" broadcast to ports 28960-28963.
 //  Favorites: "getinfo" to each saved address (Documents\My Games\CoD2-Online\favorites.txt).
+//  Recent:    "getinfo" to the servers joined last (recent-servers.txt, newest first).
 // Steam lobbies come from src\steam\cod2steam.c (prelauncher.cpp). Nothing here sends anything but these queries.
 #pragma once
 #include "common.h"
 
-enum Source { kSrcFav = 0, kSrcInternet = 1, kSrcLan = 2, kSrcSteam = 3 };
+enum Source { kSrcFav = 0, kSrcInternet = 1, kSrcLan = 2, kSrcSteam = 3, kSrcRecent = 4 };
+static const char* SourceName(int s) { static const char* n[] = {"Favorite", "Internet", "LAN", "Steam", "Recent"}; return s >= 0 && s <= 4 ? n[s] : "?"; }
 struct ServerInfo {
     std::string addr;          // "a.b.c.d:port" ("" for a Steam lobby without a direct address)
     std::string name, map, gametype, version, persona, mod;   // mod: fs_game of a modded server ("" = stock)
@@ -161,4 +163,41 @@ static std::vector<Favorite> LoadFavorites() {
 static void SaveFavorites(const std::vector<Favorite>& f) {
     std::string t = "# CoD2 Online favorieten: adres<TAB>naam\r\n"; for (auto& x : f) t += x.addr + "\t" + x.name + "\r\n";
     WriteWhole(FavoritesPath(), t.data(), t.size());
+}
+
+// ------------------------------------------------------------------ recent servers (recent-servers.txt: "ip:port<TAB>name<TAB>unix time", newest first)
+static ws RecentPath() { return g_home + L"\\recent-servers.txt"; }
+static std::vector<Favorite> LoadRecent() {
+    std::vector<Favorite> r; std::string t = ReadWholeFile(RecentPath(), 1 << 20); size_t i = 0;
+    while (i < t.size()) {
+        size_t e = t.find('\n', i); if (e == std::string::npos) e = t.size();
+        std::string l = t.substr(i, e - i); i = e + 1; while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (l.empty() || l[0] == '#') continue;
+        size_t t1 = l.find('\t'); Favorite f; f.addr = l.substr(0, t1);
+        if (t1 != std::string::npos) { size_t t2 = l.find('\t', t1 + 1); f.name = l.substr(t1 + 1, t2 == std::string::npos ? std::string::npos : t2 - t1 - 1); }
+        if (!f.addr.empty()) r.push_back(f);
+    }
+    return r;
+}
+// Puts addr on top (once), keeps the newest 30.
+static void AddRecent(const std::string& addr, const std::string& name) {
+    if (addr.empty()) return;
+    std::vector<Favorite> r = LoadRecent(); std::string keep = name;
+    for (size_t i = 0; i < r.size(); i++) if (r[i].addr == addr) { if (keep.empty()) keep = r[i].name; r.erase(r.begin() + i); break; }
+    r.insert(r.begin(), {addr, StripColors(keep.empty() ? addr : keep)}); if (r.size() > 30) r.resize(30);
+    std::string t = "# CoD2 Online recent servers: address<TAB>name<TAB>unix time\r\n";
+    long long now = (long long)time(nullptr);
+    for (size_t i = 0; i < r.size(); i++) t += r[i].addr + "\t" + r[i].name + "\t" + std::to_string(i == 0 ? now : 0) + "\r\n";
+    WriteWhole(RecentPath(), t.data(), t.size());
+}
+
+// Server names arrive as raw bytes: UTF-8 when that is valid, otherwise Windows-1251 when there are 3+ high bytes, mostly Cyrillic-range, else 1252.
+static ws DisplayName(const std::string& raw) {
+    std::string s = StripColors(raw); if (s.empty()) return ws();
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0);
+    UINT cp = CP_UTF8;
+    if (n <= 0) { int hi = 0, cyr = 0; for (unsigned char c : s) if (c >= 0x80) { hi++; if (c >= 0xC0) cyr++; } cp = (hi >= 3 && cyr * 4 >= hi * 3) ? 1251 : 1252; n = MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), nullptr, 0); }
+    ws w(n, 0); MultiByteToWideChar(cp, 0, s.data(), (int)s.size(), &w[0], n);
+    for (auto& c : w) if (c < 32) c = L' ';
+    return w;
 }

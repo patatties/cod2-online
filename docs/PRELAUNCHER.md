@@ -11,16 +11,23 @@ again with `COD2O_FROM_PRELAUNCHER=1`, which starts the game. `CoD2Online.exe --
 `+connect`) skips the prelauncher. Starting `CoD2Online-Prelauncher.exe` directly still works. `Other exe...` picks another
 `CoD2Online.exe`; the choice is remembered (a start via `CoD2Online.exe` passes `--game-exe` with that exe).
 
-## Tabs
+## Look and tabs
+Styled the way you would expect from a Call of Duty 4 era launcher (Peter, 2026-12-11, after his CoD4 prelauncher): dark
+olive/khaki, a header band with "CALL OF DUTY 2 ONLINE" (Bahnschrift) and the tabs PLAY / SERVERS / HOST / FEEDBACK on the
+right, owner-drawn buttons and check boxes (`launcher\prelauncher\theme.h`), dark list/combo/edit controls (uxtheme dark
+themes), dark title bar, DPI scaling. The versions (prelauncher, launcher, mod) are shown small at the bottom right.
 The whole interface is in English, like the game (Peter, 2026-12-11). The window can be resized and maximized (lists grow
 with it, to see more servers); size and maximized state are kept in the ini (`win_w`, `win_h`, `win_max`).
 
 | Tab | What |
 |---|---|
-| Play | Mod version: "Newest version" (auto-update as before) or pin a release (`--mod-version X`, launcher >= 0.2.0). Release notes of the selected version. Play mode (auto / `--steam` / `--lan`), debug logs on/off, extra options, info about the exe (launcher version, mod inside the exe, downloaded mods). |
-| Servers | Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963) and Steam lobbies (Spacewar 480, `src\steam\cod2steam.c` compiled in). Join = `+connect ip:port` (with `+set password`), Steam lobby = `+connect_lobby <id>` (the game does the relay). Favorites: toggle from the list or a typed IP, kept in `favorites.txt`. Filters like the in-game browser: name/map search, game type (dm/tdm/sd/ctf/hq), map, max ping, hide empty / full / password protected / modded (Mod column shows `fs_game`); sort by column. Filters are kept in `prelauncher.ini`. |
-| Host | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
-| Debug logs | One row per session, result (ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). Description + name, "Send to Discord", "Open log folder" (double click opens the session folder). |
+| PLAY | UPDATES line (checking / up to date / mod X is downloaded when you press PLAY / pinned / offline). Mod version: "Newest version" or pin a release (`--mod-version X`, launcher >= 0.2.0) with its release notes. Play mode (auto / `--steam` / `--lan`). Options: **Borderless fullscreen** (default on: `+set r_fullscreen 0 +set r_customMode <monitor WxH>`, a monitor-sized window the mod turns into a borderless popup; switching it off passes `+set r_fullscreen 1` once), **Debug logs**, **Skip this window** (start the game straight away next time; hold **Shift** while starting to see the window again). Extra options, other exe, info. Buttons OPEN LOGS, ZIP LOGS (the logs folder as `cod2-logs-<date>.zip` on the Desktop, made with Windows' own `tar.exe`), FEEDBACK, PLAY. |
+| SERVERS | Source: Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963), Steam (lobbies, Spacewar 480; friends' lobbies on top in gold), Recent (last 30 joined, `recent-servers.txt`). Filters like the in-game browser: name/map search, game type, map, max ping, hide empty / full / password protected / modded; sort by any column (also Source). Server names: colour codes removed, UTF-8 / Cyrillic 1251 / 1252 decoded. Right click: Join, Save/Remove favorite, Copy address (`connect ip:port`). Password field + JOIN, address field + CONNECT / ADD FAVORITE (accepts `connect ip:port`). Favorites that do not answer stay listed, greyed. |
+| HOST | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
+| FEEDBACK | A message (max 1800 characters) + name, "Include logs of" a session (one row per session with its result: ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). SEND first shows exactly what goes to Discord (the message, every file with its size, the privacy note) and sends only after OK. Without logs only the message is sent. OPEN LOG FOLDER, ZIP LOGS, "ask after a crash". |
+
+**CD key:** not in the prelauncher. The project rule is that the CD key is never read, logged or sent (CLAUDE.md); a CD-key
+field like the CoD4 prelauncher's waits for Peter's decision.
 
 Steam lobbies in the prelauncher follow the owner's rule (CLAUDE.md): only when Steam runs, is logged in and knows CoD2 (AppID 2630),
 same heuristic as the launcher. Before the game starts the prelauncher shuts its Steam layer down and never passes a Spacewar AppID on.
@@ -36,7 +43,7 @@ Every start through the prelauncher is a session: `Documents\My Games\CoD2-Onlin
 - `config_mp.cfg` of the newest profile (`main\players\*`).
 Newest 30 sessions are kept. The prelauncher's own log: `logs\prelauncher.log` (rotated at 1 MB); its tail goes along with an upload.
 
-After a session that did not end with 0 (or 3, not started) the prelauncher asks whether to send the logs (setting on the Debuglogs tab).
+After a session that did not end with 0 (or 3, not started) the prelauncher asks whether to send feedback; yes opens the FEEDBACK tab with that session selected (nothing is sent without the preview and OK).
 
 ## Discord
 Upload = one webhook message: summary (who, session, result, versions, the description) + the files as attachments
@@ -63,16 +70,20 @@ again, so a bad install cannot loop. The newest two are kept.
 
 ## State (CLAUDE.md: stateless exe, state in Documents\My Games)
 `Documents\My Games\CoD2-Online\prelauncher.ini` (UTF-16: exe path, version choice, mode, debug, extra options, name, host
-settings, server source, `master_servers`, `discord_webhook`), `favorites.txt` (`ip:port<TAB>name`), `logs\`.
+settings, server source, filters, `borderless`, `skip_window`, `master_servers`, `discord_webhook`), `favorites.txt` (`ip:port<TAB>name`),
+`recent-servers.txt` (`ip:port<TAB>name<TAB>unix time`, newest first), `logs\`.
 `COD2ONLINE_HOME` overrides the folder (tests), like the patch DLL.
 
 ## Flags
 `--no-update` (no self-update, no hand-over), `--game-exe <path>`, `--origin <dir>` (set by the hand-over),
 `--selftest --out <file> [--game-exe <exe>]` (tests, no window).
-Test-only env: `COD2O_LOCAL_ROOT`, `COD2O_PRELAUNCHER_FEED`, `COD2O_TEST_WEBHOOK` (http://127.0.0.1 only), `COD2O_TEST_UDP`.
+Test-only env: `COD2O_LOCAL_ROOT`, `COD2O_PRELAUNCHER_FEED`, `COD2O_TEST_WEBHOOK` (http://127.0.0.1 only), `COD2O_TEST_UDP`,
+`COD2O_SCREENSHOT=<file.bmp>` + `COD2O_TAB=0..3` + `COD2O_SCREENSHOT_MS` (show without activating, save the window with PrintWindow, exit; no hand-over or self-update restart).
+`COD2ONLINE_TESTMODE=1` also shows the window without activating it.
 
 ## Build and tests
 `launcher\build.bat` builds `build\launcher\CoD2Online-Prelauncher.exe` and a 9.0.0 test copy in `build\launcher\pltest\` (self-update
 test only, never shipped). `tests\run_background_test.ps1 -Mode prelauncher` (no window: `--selftest`, fake feed, fake Discord,
-fake CoD2 server/master in `tests\prelauncher_fakes.ps1`, stand-in game exe; then the hand-over on a hidden desktop).
+fake CoD2 server/master in `tests\prelauncher_fakes.ps1`, stand-in game exe; then the hand-over on a hidden desktop, and a
+screenshot of every tab on the hidden desktop, kept in `<TestRoot>\prelauncher-shots\tab0..3.bmp`).
 The launcher's `--mod-version` is covered by `-Mode update` (step 9).

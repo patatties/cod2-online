@@ -33,6 +33,37 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
     std::vector<Favorite> f0 = LoadFavorites(); SaveFavorites({{"1.2.3.4:28960", "Een server"}, {"5.6.7.8:28961", ""}});
     auto f1 = LoadFavorites(); check("favorites round trip", f1.size() == 2 && f1[0].name == "Een server" && f1[1].addr == "5.6.7.8:28961");
     SaveFavorites(f0);
+    // recent servers round trip (newest first, no duplicates); the old file is put back
+    {
+        bool had = FileExists(RecentPath()); std::string old = ReadWholeFile(RecentPath(), 1 << 20);
+        DeleteFileW(RecentPath().c_str());
+        AddRecent("1.2.3.4:28960", "^1Old"); AddRecent("5.6.7.8:28960", "New"); AddRecent("1.2.3.4:28960", "");
+        auto rc = LoadRecent();
+        check("recent servers", rc.size() == 2 && rc[0].addr == "1.2.3.4:28960" && rc[0].name == "Old" && rc[1].addr == "5.6.7.8:28960",
+              Fmt("%zu entries", rc.size()));
+        if (had) WriteWhole(RecentPath(), old.data(), old.size()); else DeleteFileW(RecentPath().c_str());
+    }
+    // server names: UTF-8, Cyrillic 1251, Latin 1252, colour codes and control chars
+    check("display name utf-8", DisplayName("^2Caf\xc3\xa9") == L"Café");
+    check("display name 1251", DisplayName("\xd1\xe5\xf0\xe2\xe5\xf0") == L"Сервер");
+    check("display name 1252", DisplayName("Caf\xe9\x01x") == L"Café x");
+    // feedback preview tells what is sent and that the CD key is not
+    {
+        std::string pv = FeedbackPreview(nullptr, "tester", "hello", "0.2.2", "0.1.10");
+        check("feedback preview", pv.find("hello") != std::string::npos && pv.find("No log files") != std::string::npos, pv);
+        SessionInfo fake; fake.dir = g_home + L"\\no-such-session";
+        std::string pv2 = FeedbackPreview(&fake, "", "x", "", "");
+        check("feedback preview with logs", pv2.find("CD key is never sent") != std::string::npos, pv2);
+    }
+    // ZIP LOGS uses Windows' own tar.exe
+    {
+        ws tmp = EnvVar(L"TEMP") + L"\\cod2o-ziptest"; CreateDirectoryW(tmp.c_str(), nullptr);
+        ws f = tmp + L"\\a.txt"; WriteWhole(f, "zip me", 6); ws zip = EnvVar(L"TEMP") + L"\\cod2o-ziptest.zip";
+        std::string err = ZipFolder(tmp, zip);
+        if (err.find("not found") != std::string::npos) out += "SKIP zip logs: " + err + "\r\n";
+        else check("zip logs", err.empty() && FileSize64(zip) > 0, err);
+        DeleteFileW(f.c_str()); RemoveDirectoryW(tmp.c_str()); DeleteFileW(zip.c_str());
+    }
     // webhook obfuscation round trip (the built-in one, if any; never printed)
     check("webhook url shape", WebhookUrl().empty() || WebhookUrl().compare(0, 8, "https://") == 0 || WebhookUrl().compare(0, 7, "http://") == 0);
     // UDP: fake server + master

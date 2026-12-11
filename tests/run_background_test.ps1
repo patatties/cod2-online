@@ -860,6 +860,20 @@ if (Want "prelauncher") {
         Check ($r -eq "exit:0" -and $log -match "prelauncher 9\.0\.0 start: $started \(origin ") "original prelauncher hands over to the installed 9.0.0 copy"
         Check ($log -match "handed over to .*9\.0\.0") "hand-over logged"
 
+        # window look: each tab drawn on the hidden desktop and saved with PrintWindow (COD2O_SCREENSHOT, COD2O_TAB).
+        # The BMPs stay in $TestRoot\prelauncher-shots so a person (or Claude) can look at them afterwards.
+        Write-Host "== prelauncher window screenshots (hidden desktop)"
+        $shots = Join-Path $TestRoot "prelauncher-shots"; New-Item -ItemType Directory -Force $shots | Out-Null
+        $shome = Join-Path $pr "shothome"; New-Item -ItemType Directory -Force $shome | Out-Null
+        [IO.File]::WriteAllText("$shome\favorites.txt", "127.0.0.1:$uport`tFake test server`r`n10.255.255.1:28960`tOffline favorite`r`n")
+        [IO.File]::WriteAllText("$shome\recent-servers.txt", "127.0.0.1:$uport`tFake test server`t0`r`n")
+        foreach ($t in 0..3) {
+            $bmp = Join-Path $shots "tab$t.bmp"; Remove-Item $bmp -ErrorAction SilentlyContinue
+            $r = Invoke-Hidden $pe "--game-exe `"$game\CoD2Online.exe`"" $pr @{ COD2ONLINE_HOME = $shome; COD2O_LOCAL_ROOT = (Join-Path $pr "shotlocal")
+                COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api"; COD2ONLINE_TESTMODE = "1"; COD2O_SCREENSHOT = $bmp; COD2O_TAB = "$t"; COD2O_SCREENSHOT_MS = "2500" }
+            Check ($r -eq "exit:0" -and (Test-Path $bmp) -and (Get-Item $bmp).Length -gt 100000) "screenshot of tab $t ($bmp)"
+        }
+
         # CoD2Online.exe opens the prelauncher on a plain start (launcher\prelaunch.h). COD2O_TEST_PRELAUNCH_ONLY: the launcher
         # decides, opens and exits (0 opened, 5 not wanted, 6 none found), it never starts the game. The stand-in prelauncher
         # (dummy game) writes args.txt into its own folder.

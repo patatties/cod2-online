@@ -166,11 +166,11 @@ static std::string WebhookUrl() {
 
 struct SendResult { bool ok = false; std::string msg; };
 // Uploads one session: a short summary message + the log files (tails if they are too large; Discord allows 10 MB per message).
-static SendResult SendSession(const SessionInfo& s, const std::string& name, const std::string& comment) {
-    SendResult res; std::string url = WebhookUrl();
-    if (url.empty()) { res.msg = "No Discord webhook built in or configured."; return res; }
+// Files of a session as they would go to Discord: redacted, the end of each kept within the 8 MB budget.
+struct OutFile { std::string name, data; };
+static std::vector<OutFile> SessionFiles(const SessionInfo& s) {
     static const wchar_t* files[] = {L"system.txt", L"launcher.log", L"cod2online.log", L"console_mp.log", L"config_mp.cfg", L"prelauncher.log"};
-    struct F { std::string name, data; }; std::vector<F> fs;
+    std::vector<OutFile> fs;
     for (auto f : files) {
         std::string d = f == ws(L"prelauncher.log") ? std::string() : ReadWholeFile(s.dir + L"\\" + f, 64u << 20);
         if (f == ws(L"prelauncher.log")) {   // tail of the global prelauncher log for context
@@ -178,7 +178,6 @@ static SendResult SendSession(const SessionInfo& s, const std::string& name, con
         }
         if (!d.empty()) fs.push_back({A(f), Redact(d)});
     }
-    if (fs.empty()) { res.msg = "This session has no log files."; return res; }
     // Budget 8 MB in total: find a cap so that sum(min(size, cap)) fits, keep the END of each file (the error is usually there).
     const size_t budget = 8u << 20; size_t total = 0; for (auto& f : fs) total += f.data.size();
     if (total > budget) {
@@ -188,19 +187,49 @@ static SendResult SendSession(const SessionInfo& s, const std::string& name, con
             size_t cut = f.data.size() - lo; f.data = Fmt("[... first %zu bytes cut (Discord size limit), only the end ...]\r\n", cut) + f.data.substr(cut);
         }
     }
-    std::string who = name.empty() ? "unknown" : name;
-    std::string text = Fmt("**CoD2 Online debug logs** from **%s**\n", who.c_str()) +
-        Fmt("Session `%s` (%s) - %s\n", A(s.id).c_str(), s.kind.c_str(), ExitText(s.exitCode, s.ended).c_str()) +
-        Fmt("prelauncher %s | launcher %s | mod %s | mode %s%s\n", PRELAUNCHER_VERSION, s.launcherVer.empty() ? "?" : s.launcherVer.c_str(),
-            s.mod.empty() ? "?" : s.mod.c_str(), s.mode.empty() ? "auto" : s.mode.c_str(), s.debug ? " | debug" : "");
+    return fs;
+}
+static const size_t kFeedbackMax = 1800;
+// The Discord message text. s == nullptr: feedback without logs.
+static std::string FeedbackText(const SessionInfo* s, const std::string& name, const std::string& comment, const std::string& launcherVer, const std::string& modVer) {
+    std::string who = name.empty() ? "unknown" : name, text;
+    if (s) text = Fmt("**CoD2 Online feedback + debug logs** from **%s**\n", who.c_str()) +
+        Fmt("Session `%s` (%s) - %s\n", A(s->id).c_str(), s->kind.c_str(), ExitText(s->exitCode, s->ended).c_str()) +
+        Fmt("prelauncher %s | launcher %s | mod %s | mode %s%s\n", PRELAUNCHER_VERSION, s->launcherVer.empty() ? "?" : s->launcherVer.c_str(),
+            s->mod.empty() ? "?" : s->mod.c_str(), s->mode.empty() ? "auto" : s->mode.c_str(), s->debug ? " | debug" : "");
+    else text = Fmt("**CoD2 Online feedback** from **%s**\nprelauncher %s | launcher %s | mod %s\n", who.c_str(), PRELAUNCHER_VERSION,
+                    launcherVer.empty() ? "?" : launcherVer.c_str(), modVer.empty() ? "?" : modVer.c_str());
     std::string c = comment.empty() ? std::string("(no description)") : comment;
-    if (c.size() > 1400) c = c.substr(0, 1400) + "...";
+    if (c.size() > kFeedbackMax) c = c.substr(0, kFeedbackMax) + "...";
     text += "> " + c;
     for (size_t p; (p = text.find("@")) != std::string::npos;) text.replace(p, 1, "(at)");   // no pings, even with allowed_mentions
+    return text;
+}
+// Exactly what leaves the computer, for the confirmation before sending.
+static std::string FeedbackPreview(const SessionInfo* s, const std::string& name, const std::string& comment, const std::string& launcherVer, const std::string& modVer) {
+    std::string t = "This goes to the CoD2 Online Discord channel:\r\n\r\n" + FeedbackText(s, name, comment, launcherVer, modVer) + "\r\n\r\n";
+    if (s) {
+        auto fs = SessionFiles(*s); size_t tot = 0;
+        t += "Log files of this session:\r\n";
+        for (auto& f : fs) { t += Fmt("   %s  (%.1f KB)\r\n", f.name.c_str(), f.data.size() / 1024.0); tot += f.data.size(); }
+        if (fs.empty()) t += "   (none)\r\n";
+        t += Fmt("   total %.1f MB\r\n\r\n", tot / 1048576.0);
+        t += "Logs can contain your Windows user name, your Steam name and server IP addresses. Your profile folder is replaced by "
+             "%USERPROFILE% and passwords are blanked. Your CD key is never sent.\r\n";
+    } else t += "No log files are sent.\r\n";
+    return t;
+}
+// Sends feedback to the webhook; s == nullptr: only the message.
+static SendResult SendFeedback(const SessionInfo* s, const std::string& name, const std::string& comment, const std::string& launcherVer = std::string(), const std::string& modVer = std::string()) {
+    SendResult res; std::string url = WebhookUrl();
+    if (url.empty()) { res.msg = "No Discord webhook built in or configured."; return res; }
+    std::vector<OutFile> fs; if (s) { fs = SessionFiles(*s); if (fs.empty()) { res.msg = "This session has no log files."; return res; } }
+    std::string text = FeedbackText(s, name, comment, launcherVer, modVer);
     std::string pj = "{\"username\":\"CoD2 Online\",\"content\":\"" + JsonEsc(text) + "\",\"allowed_mentions\":{\"parse\":[]},\"attachments\":[";
     for (size_t i = 0; i < fs.size(); i++) pj += Fmt("%s{\"id\":%zu,\"filename\":\"%s\"}", i ? "," : "", i, fs[i].name.c_str());
     pj += "]}";
-    uint8_t rnd[32]; pak::Sha256Buf(&s, sizeof s, rnd); std::string boundary = "----cod2o" + pak::Hex(rnd, 12) + Fmt("%lu", GetTickCount());
+    uint8_t rnd[32]; std::string seed = text + Fmt("%lu", GetTickCount()); pak::Sha256Buf(seed.data(), seed.size(), rnd);
+    std::string boundary = "----cod2o" + pak::Hex(rnd, 12) + Fmt("%lu", GetTickCount());
     std::string body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" + pj + "\r\n";
     for (size_t i = 0; i < fs.size(); i++)
         body += "--" + boundary + Fmt("\r\nContent-Disposition: form-data; name=\"files[%zu]\"; filename=\"%s\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n", i, fs[i].name.c_str()) + fs[i].data + "\r\n";
@@ -209,16 +238,17 @@ static SendResult SendSession(const SessionInfo& s, const std::string& name, con
     std::string full = url + (url.find('?') == std::string::npos ? "?wait=true" : "&wait=true");
     HttpResult r = Http(L"POST", W(full), hdr, body, 60000, 1 << 20);
     if (r.ok && (r.status == 200 || r.status == 204)) {
-        res.ok = true; res.msg = Fmt("Sent to Discord (%zu files, %.1f MB).", fs.size(), body.size() / 1048576.0);
-        IniSet(L"sent", L"1", s.dir + L"\\session.ini", L"session");
+        res.ok = true; res.msg = s ? Fmt("Sent to Discord (%zu files, %.1f MB).", fs.size(), body.size() / 1048576.0) : std::string("Feedback sent to Discord.");
+        if (s) IniSet(L"sent", L"1", s->dir + L"\\session.ini", L"session");
     } else if (r.ok && r.status == 429) res.msg = "Discord: too many messages in a row. Try again in " + (r.retryAfter.empty() ? std::string("a minute") : r.retryAfter + " s") + ".";
     else if (r.ok && r.status == 413) res.msg = "Discord: the logs are too large.";
     else if (r.ok && (r.status == 401 || r.status == 404)) res.msg = Fmt("Discord: the webhook no longer exists (http %lu).", r.status);
     else if (r.ok) res.msg = Fmt("Discord answered http %lu.", r.status);
     else res.msg = "Could not reach Discord.";
-    Log("discord: session %s -> %s", A(s.id).c_str(), res.msg.c_str());
+    Log("discord: %s -> %s", s ? A(s->id).c_str() : "feedback", res.msg.c_str());
     return res;
 }
+static SendResult SendSession(const SessionInfo& s, const std::string& name, const std::string& comment) { return SendFeedback(&s, name, comment); }
 
 // ------------------------------------------------------------------ starting a session (no UI; used by the window and --selftest)
 struct SessionStart {
@@ -286,3 +316,18 @@ static DWORD FinishSession(const SessionProc& sp) {
     Log("session %s ended: exit %lu", A(sp.dir).c_str(), code);
     return code;
 }
+
+// ZIP LOGS: zips a folder with the tar.exe that ships with Windows 10/11 (no window). Returns "" or an error text.
+static std::string ZipFolder(const ws& dir, const ws& zip) {
+    ws tar = EnvVar(L"SystemRoot") + L"\\System32\\tar.exe";
+    if (!FileExists(tar)) return "tar.exe not found (needs Windows 10 1803 or newer)";
+    DeleteFileW(zip.c_str());
+    ws cmd = Quote(tar) + L" -a -c -f " + Quote(zip) + L" -C " + Quote(dir) + L" .";
+    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {}; std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
+    if (!CreateProcessW(tar.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) return Fmt("cannot start tar.exe (error %lu)", GetLastError());
+    DWORD code = 1; if (WaitForSingleObject(pi.hProcess, 120000) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code); else TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if (code != 0 || FileSize64(zip) == 0) return Fmt("tar.exe failed (exit %lu)", code);
+    return std::string();
+}
+static ws LogsZipName() { SYSTEMTIME t; GetLocalTime(&t); return W(Fmt("cod2-logs-%04d%02d%02d-%02d%02d.zip", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)); }

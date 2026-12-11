@@ -1,0 +1,287 @@
+// CoD2 Online prelauncher: game sessions and debug logs.
+// Every start through the prelauncher is a session with its own folder Documents\My Games\CoD2-Online\logs\<date_time>\:
+//   session.ini      what was started (kind, args, versions), start/end, exit code, sent-to-Discord flag
+//   system.txt       Windows/CPU/RAM/GPU/monitors, Steam state, versions, settings
+//   launcher.log     CoD2Online.exe's own log (env COD2O_LAUNCHER_LOG, supported by every launcher version)
+//   cod2online.log   the patch DLL's log (copied from the home folder after the game ended)
+//   console_mp.log   the engine console (debug mode starts the game with +set logfile 2: unbuffered, survives a crash)
+//   config_mp.cfg    the newest player profile config (passwords blanked on upload)
+// Only on request (button, or "yes" after a crash) are they sent to the Discord webhook. Newest 30 sessions are kept.
+#pragma once
+#include "common.h"
+#include "feed.h"
+
+struct SessionInfo {
+    ws dir, id;                    // folder, folder name (yyyy-mm-dd_hh-mm-ss[-n])
+    std::string kind, start, end, mod, mode, args, launcherVer;
+    long long exitCode = 0; bool ended = false, sent = false, debug = false;
+};
+static SessionInfo ReadSession(const ws& dir, const ws& id) {
+    SessionInfo s; s.dir = dir; s.id = id; ws f = dir + L"\\session.ini";
+    auto g = [&](const wchar_t* k) { return A(IniGet(k, L"", f, L"session")); };
+    s.kind = g(L"kind"); s.start = g(L"start"); s.end = g(L"end"); s.mod = g(L"mod"); s.mode = g(L"mode"); s.args = g(L"args"); s.launcherVer = g(L"launcher");
+    s.ended = !s.end.empty(); s.exitCode = _atoi64(g(L"exit").c_str()); s.sent = g(L"sent") == "1"; s.debug = g(L"debug") == "1";
+    return s;
+}
+static std::vector<SessionInfo> ListSessions() {
+    std::vector<SessionInfo> r;
+    for (auto& d : ListDirs(g_logsDir)) if (FileExists(g_logsDir + L"\\" + d + L"\\session.ini")) r.push_back(ReadSession(g_logsDir + L"\\" + d, d));
+    std::sort(r.begin(), r.end(), [](const SessionInfo& a, const SessionInfo& b) { return a.id > b.id; });
+    return r;
+}
+static void PruneSessions(size_t keep) {
+    auto all = ListSessions();
+    for (size_t i = keep; i < all.size(); i++) RemoveTree(all[i].dir);
+}
+static std::string ExitText(long long code, bool ended) {
+    if (!ended) return "running / interrupted";
+    unsigned long c = (unsigned long)code;
+    if (c == 0) return "ok";
+    if (c == 3) return "not started (no Steam / CD key)";
+    if (c == 1) return "exit code 1 (closed or killed)";
+    if (c >= 0xC0000000ul) return Fmt("crashed (0x%08lX)", c);
+    return Fmt("exit code %lu", c);
+}
+
+// ------------------------------------------------------------------ system information
+static std::string RegStrA(HKEY root, const wchar_t* key, const wchar_t* val) {
+    HKEY k; wchar_t b[512]; DWORD sz = sizeof b - 2, ty = 0; std::string r;
+    if (RegOpenKeyExW(root, key, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, val, nullptr, &ty, (LPBYTE)b, &sz) == ERROR_SUCCESS && ty == REG_SZ) { b[sz / 2] = 0; r = A(b); }
+        RegCloseKey(k);
+    }
+    return r;
+}
+static bool RegDwordV(HKEY root, const wchar_t* key, const wchar_t* val, DWORD& out) {
+    HKEY k; DWORD ty = 0, sz = sizeof out; bool ok = false;
+    if (RegOpenKeyExW(root, key, 0, KEY_READ, &k) == ERROR_SUCCESS) { ok = RegQueryValueExW(k, val, nullptr, &ty, (LPBYTE)&out, &sz) == ERROR_SUCCESS && ty == REG_DWORD; RegCloseKey(k); }
+    return ok;
+}
+// Same heuristic as the launcher (launcher\mode.h): Steam running + logged in, CoD2 (AppID 2630) known to this Steam account.
+static bool SteamRunningLoggedIn() {
+    DWORD pid = 0, user = 0;
+    if (!RegDwordV(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", pid) || !pid) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!h) return false;
+    DWORD code = 0; bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE; CloseHandle(h);
+    return alive && RegDwordV(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", user) && user != 0;
+}
+static bool SteamKnowsCod2() {
+    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\Apps\\2630", 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    RegCloseKey(k); return true;
+}
+static BOOL CALLBACK MonEnum(HMONITOR m, HDC, LPRECT, LPARAM lp) {
+    std::string& o = *(std::string*)lp; MONITORINFOEXW mi = {}; mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(m, &mi)) return TRUE;
+    DEVMODEW dm = {}; dm.dmSize = sizeof dm; EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm);
+    UINT dx = 96, dy = 96;
+    typedef HRESULT(WINAPI * GetDpiForMonitor_t)(HMONITOR, int, UINT*, UINT*);
+    static GetDpiForMonitor_t gdm = (GetDpiForMonitor_t)GetProcAddress(LoadLibraryW(L"shcore.dll"), "GetDpiForMonitor");
+    if (gdm) gdm(m, 0, &dx, &dy);
+    o += Fmt("  monitor %s: %lux%lu @ %lu Hz, %u%% scaling%s\r\n", A(mi.szDevice).c_str(), dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dx * 100 / 96,
+             (mi.dwFlags & MONITORINFOF_PRIMARY) ? " (primary)" : "");
+    return TRUE;
+}
+static std::string SystemInfo() {
+    std::string o;
+    typedef LONG(WINAPI * RtlGetVersion_t)(OSVERSIONINFOW*);
+    OSVERSIONINFOW ov = {}; ov.dwOSVersionInfoSize = sizeof ov;
+    if (auto f = (RtlGetVersion_t)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")) f(&ov);
+    DWORD ubr = 0; RegDwordV(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", ubr);
+    o += Fmt("Windows: %s %s (build %lu.%lu)\r\n", RegStrA(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName").c_str(),
+             RegStrA(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"DisplayVersion").c_str(), ov.dwBuildNumber, ubr);
+    SYSTEM_INFO si; GetNativeSystemInfo(&si);
+    o += Fmt("CPU: %s (%lu threads)\r\n", RegStrA(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString").c_str(), si.dwNumberOfProcessors);
+    MEMORYSTATUSEX ms = {}; ms.dwLength = sizeof ms; GlobalMemoryStatusEx(&ms);
+    o += Fmt("RAM: %.1f GB (%.1f GB free)\r\n", ms.ullTotalPhys / 1073741824.0, ms.ullAvailPhys / 1073741824.0);
+    DISPLAY_DEVICEW dd = {}; dd.cb = sizeof dd; std::vector<std::string> gpus;
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); i++, dd.cb = sizeof dd) {
+        std::string n = A(dd.DeviceString); if (std::find(gpus.begin(), gpus.end(), n) == gpus.end()) gpus.push_back(n);
+    }
+    for (auto& g : gpus) o += "GPU: " + g + "\r\n";
+    o += "Displays:\r\n"; EnumDisplayMonitors(nullptr, nullptr, MonEnum, (LPARAM)&o);
+    o += Fmt("Steam: %s, CoD2 (2630) in library: %s\r\n", SteamRunningLoggedIn() ? "running and logged in" : "not active", SteamKnowsCod2() ? "yes" : "no");
+    BOOL wow = FALSE; IsWow64Process(GetCurrentProcess(), &wow);
+    o += Fmt("64-bit Windows: %s\r\n", wow ? "yes" : "no");
+    return o;
+}
+
+// ------------------------------------------------------------------ collecting logs after a session
+// Copies `src` into the session folder if it was written during the session.
+static void CollectIfFresh(const ws& src, const ws& dst, uint64_t since) {
+    if (!FileExists(src)) return;
+    if (FileTime64(src) + 20000000ull < since) return;   // 2 s slack; older = from an earlier run
+    CopyFileW(src.c_str(), dst.c_str(), FALSE);
+}
+static ws NewestProfileConfig() {
+    ws best; uint64_t bt = 0;
+    for (const wchar_t* sub : {L"\\main\\players", L"\\players"})
+        for (auto& d : ListDirs(g_home + sub)) {
+            ws f = g_home + sub + L"\\" + d + L"\\config_mp.cfg"; uint64_t t = FileTime64(f);
+            if (t > bt) { bt = t; best = f; }
+        }
+    return best;
+}
+static void CollectSessionLogs(const ws& dir, uint64_t since) {
+    CollectIfFresh(g_home + L"\\cod2online.log", dir + L"\\cod2online.log", since);
+    CollectIfFresh(g_home + L"\\main\\console_mp.log", dir + L"\\console_mp.log", since);
+    ws cfg = NewestProfileConfig(); if (!cfg.empty()) CopyFileW(cfg.c_str(), (dir + L"\\config_mp.cfg").c_str(), FALSE);
+}
+
+// ------------------------------------------------------------------ privacy filter (applied to everything that is uploaded)
+// The user's profile path becomes %USERPROFILE%; lines with a CD key, or a password value, are blanked.
+static std::string Redact(const std::string& text) {
+    std::string prof = A(EnvVar(L"USERPROFILE")), lprof = LowerA(prof), out; out.reserve(text.size());
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t e = text.find('\n', i); if (e == std::string::npos) e = text.size(); else e++;
+        std::string line = text.substr(i, e - i), l = LowerA(line); i = e;
+        bool secret = l.find("cdkey") != std::string::npos || l.find("cd key") != std::string::npos || l.find("codkey") != std::string::npos ||
+                      l.find("key_") != std::string::npos ||
+                      (l.find("password") != std::string::npos && (l.find("set ") != std::string::npos || l.find("seta ") != std::string::npos || l.find("sets ") != std::string::npos));
+        if (secret) { out += "[line removed: password/CD key]\r\n"; continue; }
+        if (!lprof.empty()) for (size_t p; (p = l.find(lprof)) != std::string::npos;) { line.replace(p, prof.size(), "%USERPROFILE%"); l.replace(p, prof.size(), "%userprofile%"); }
+        out += line;
+    }
+    return out;
+}
+
+// ------------------------------------------------------------------ Discord
+// The webhook URL is baked in at build time (build\gen\webhook_gen.h from secrets\discord_webhook.txt, XOR-obfuscated so it is not a
+// plain string in the exe; the owner accepted that it can be extracted). `discord_webhook` in prelauncher.ini overrides it.
+#if __has_include("webhook_gen.h")
+#include "webhook_gen.h"
+#else
+static const unsigned char kWebhookObf[] = {0}; static const unsigned kWebhookLen = 0;
+#endif
+static std::string WebhookUrl() {
+    std::string t = A(EnvVar(L"COD2O_TEST_WEBHOOK"));   // tests only: a local fake endpoint
+    if (t.compare(0, 17, "http://127.0.0.1:") == 0) return t;
+    std::string u = A(IniGet(L"discord_webhook", L""));
+    if (u.empty()) for (unsigned i = 0; i < kWebhookLen; i++) u += (char)(kWebhookObf[i] ^ (unsigned char)(0xA5 + i * 37));
+    bool ok = false;
+    for (const char* pre : {"https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/", "https://canary.discord.com/api/webhooks/", "https://ptb.discord.com/api/webhooks/"})
+        if (u.compare(0, strlen(pre), pre) == 0 && u.size() > strlen(pre) + 10) ok = true;
+    return ok ? u : std::string();
+}
+
+struct SendResult { bool ok = false; std::string msg; };
+// Uploads one session: a short summary message + the log files (tails if they are too large; Discord allows 10 MB per message).
+static SendResult SendSession(const SessionInfo& s, const std::string& name, const std::string& comment) {
+    SendResult res; std::string url = WebhookUrl();
+    if (url.empty()) { res.msg = "No Discord webhook built in or configured."; return res; }
+    static const wchar_t* files[] = {L"system.txt", L"launcher.log", L"cod2online.log", L"console_mp.log", L"config_mp.cfg", L"prelauncher.log"};
+    struct F { std::string name, data; }; std::vector<F> fs;
+    for (auto f : files) {
+        std::string d = f == ws(L"prelauncher.log") ? std::string() : ReadWholeFile(s.dir + L"\\" + f, 64u << 20);
+        if (f == ws(L"prelauncher.log")) {   // tail of the global prelauncher log for context
+            std::string all = ReadWholeFile(g_logsDir + L"\\prelauncher.log"); d = all.size() > 200000 ? all.substr(all.size() - 200000) : all;
+        }
+        if (!d.empty()) fs.push_back({A(f), Redact(d)});
+    }
+    if (fs.empty()) { res.msg = "This session has no log files."; return res; }
+    // Budget 8 MB in total: find a cap so that sum(min(size, cap)) fits, keep the END of each file (the error is usually there).
+    const size_t budget = 8u << 20; size_t total = 0; for (auto& f : fs) total += f.data.size();
+    if (total > budget) {
+        size_t lo = 0, hi = budget;
+        while (lo < hi) { size_t mid = (lo + hi + 1) / 2, sum = 0; for (auto& f : fs) sum += std::min(f.data.size(), mid); if (sum <= budget) lo = mid; else hi = mid - 1; }
+        for (auto& f : fs) if (f.data.size() > lo) {
+            size_t cut = f.data.size() - lo; f.data = Fmt("[... first %zu bytes cut (Discord size limit), only the end ...]\r\n", cut) + f.data.substr(cut);
+        }
+    }
+    std::string who = name.empty() ? "unknown" : name;
+    std::string text = Fmt("**CoD2 Online debug logs** from **%s**\n", who.c_str()) +
+        Fmt("Session `%s` (%s) - %s\n", A(s.id).c_str(), s.kind.c_str(), ExitText(s.exitCode, s.ended).c_str()) +
+        Fmt("prelauncher %s | launcher %s | mod %s | mode %s%s\n", PRELAUNCHER_VERSION, s.launcherVer.empty() ? "?" : s.launcherVer.c_str(),
+            s.mod.empty() ? "?" : s.mod.c_str(), s.mode.empty() ? "auto" : s.mode.c_str(), s.debug ? " | debug" : "");
+    std::string c = comment.empty() ? std::string("(no description)") : comment;
+    if (c.size() > 1400) c = c.substr(0, 1400) + "...";
+    text += "> " + c;
+    for (size_t p; (p = text.find("@")) != std::string::npos;) text.replace(p, 1, "(at)");   // no pings, even with allowed_mentions
+    std::string pj = "{\"username\":\"CoD2 Online\",\"content\":\"" + JsonEsc(text) + "\",\"allowed_mentions\":{\"parse\":[]},\"attachments\":[";
+    for (size_t i = 0; i < fs.size(); i++) pj += Fmt("%s{\"id\":%zu,\"filename\":\"%s\"}", i ? "," : "", i, fs[i].name.c_str());
+    pj += "]}";
+    uint8_t rnd[32]; pak::Sha256Buf(&s, sizeof s, rnd); std::string boundary = "----cod2o" + pak::Hex(rnd, 12) + Fmt("%lu", GetTickCount());
+    std::string body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" + pj + "\r\n";
+    for (size_t i = 0; i < fs.size(); i++)
+        body += "--" + boundary + Fmt("\r\nContent-Disposition: form-data; name=\"files[%zu]\"; filename=\"%s\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n", i, fs[i].name.c_str()) + fs[i].data + "\r\n";
+    body += "--" + boundary + "--\r\n";
+    ws hdr = W("Content-Type: multipart/form-data; boundary=" + boundary);
+    std::string full = url + (url.find('?') == std::string::npos ? "?wait=true" : "&wait=true");
+    HttpResult r = Http(L"POST", W(full), hdr, body, 60000, 1 << 20);
+    if (r.ok && (r.status == 200 || r.status == 204)) {
+        res.ok = true; res.msg = Fmt("Sent to Discord (%zu files, %.1f MB).", fs.size(), body.size() / 1048576.0);
+        IniSet(L"sent", L"1", s.dir + L"\\session.ini", L"session");
+    } else if (r.ok && r.status == 429) res.msg = "Discord: too many messages in a row. Try again in " + (r.retryAfter.empty() ? std::string("a minute") : r.retryAfter + " s") + ".";
+    else if (r.ok && r.status == 413) res.msg = "Discord: the logs are too large.";
+    else if (r.ok && (r.status == 401 || r.status == 404)) res.msg = Fmt("Discord: the webhook no longer exists (http %lu).", r.status);
+    else if (r.ok) res.msg = Fmt("Discord answered http %lu.", r.status);
+    else res.msg = "Could not reach Discord.";
+    Log("discord: session %s -> %s", A(s.id).c_str(), res.msg.c_str());
+    return res;
+}
+
+// ------------------------------------------------------------------ starting a session (no UI; used by the window and --selftest)
+struct SessionStart {
+    std::string kind, mode, pin, expectedMod; std::vector<ws> args; bool debug = true;
+    ws gameExe; GameExeInfo exe;
+};
+struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0; };
+
+static std::string NowText() { SYSTEMTIME t; GetLocalTime(&t); return Fmt("%04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond); }
+static ws NewSessionDir() {
+    SYSTEMTIME t; GetLocalTime(&t);
+    ws base = g_logsDir + L"\\" + W(Fmt("%04d-%02d-%02d_%02d-%02d-%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)), d = base;
+    for (int i = 2; DirExists(d); i++) d = base + L"-" + std::to_wstring(i);
+    MkDirs(d); return d;
+}
+// Child environment: COD2O_LAUNCHER_LOG -> this session's launcher.log (every launcher version writes it), COD2ONLINE_DEBUG=1 in
+// debug mode (the patch DLL may log more), never a Spacewar AppID left over from the prelauncher's own Steam browsing.
+static std::vector<wchar_t> SessionEnv(const ws& sessionDir, bool debug) {
+    std::vector<wchar_t> env; LPWCH block = GetEnvironmentStringsW();
+    for (LPWCH p = block; p && *p; p += wcslen(p) + 1) {
+        ws var = p; size_t eq = var.find(L'=', 1); ws key = Lower(var.substr(0, eq));
+        if (key == L"cod2o_launcher_log" || key == L"cod2online_debug" || key == L"steamappid" || key == L"steamgameid" || key == L"steamoverlaygameid") continue;
+        env.insert(env.end(), var.begin(), var.end()); env.push_back(0);
+    }
+    if (block) FreeEnvironmentStringsW(block);
+    ws add[] = {L"COD2O_LAUNCHER_LOG=" + sessionDir + L"\\launcher.log", debug ? ws(L"COD2ONLINE_DEBUG=1") : ws()};
+    for (auto& v : add) if (!v.empty()) { env.insert(env.end(), v.begin(), v.end()); env.push_back(0); }
+    env.push_back(0); return env;
+}
+static bool BeginSession(const SessionStart& st, SessionProc& out, DWORD& err) {
+    ws dir = NewSessionDir(), ini = dir + L"\\session.ini";
+    ws cmd = Quote(st.gameExe); std::string args;
+    for (auto& a : st.args) { cmd += L" " + Quote(a); args += (args.empty() ? "" : " ") + A(Quote(a)); }
+    IniSet(L"kind", W(st.kind), ini, L"session"); IniSet(L"start", W(NowText()), ini, L"session"); IniSet(L"mod", W(st.expectedMod), ini, L"session");
+    IniSet(L"mode", W(st.mode), ini, L"session"); IniSet(L"args", W(args), ini, L"session");
+    IniSet(L"launcher", W(st.exe.launcherVer), ini, L"session"); IniSet(L"debug", st.debug ? L"1" : L"0", ini, L"session");
+    std::string sys = "CoD2 Online debug logs\r\n======================\r\n" + Fmt("Session: %s (%s)\r\n", A(dir.substr(g_logsDir.size() + 1)).c_str(), st.kind.c_str()) +
+        Fmt("Start: %s\r\nPrelauncher %s (%s)\r\nCoD2Online.exe: %s, launcher %s, mod inside the exe %s\r\n", NowText().c_str(), PRELAUNCHER_VERSION, A(g_selfPath).c_str(),
+            A(st.gameExe).c_str(), st.exe.launcherVer.c_str(), st.exe.payloadMod.c_str()) +
+        Fmt("Version choice: %s, expected mod %s, mode %s, debug %s\r\nArguments: %s\r\n\r\n", st.pin.c_str(), st.expectedMod.c_str(), st.mode.c_str(),
+            st.debug ? "on" : "off", args.c_str()) + SystemInfo();
+    std::string inst; for (auto& v : InstalledMods()) inst += " " + v; sys += "Downloaded mods:" + (inst.empty() ? std::string(" none") : inst) + "\r\n";
+    WriteWhole(dir + L"\\system.txt", sys.data(), sys.size());
+    Log("session %s: %s %s", A(dir).c_str(), st.kind.c_str(), args.c_str());
+    std::vector<wchar_t> env = SessionEnv(dir, st.debug);
+    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
+    std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
+    out.dir = dir; out.since = NowFileTime();
+    // CREATE_NO_WINDOW: CoD2Online.exe is a GUI exe (no effect); a console stand-in (tests) must never get a console window, which
+    // Windows Terminal would open on the user's desktop even from a hidden test desktop.
+    if (!CreateProcessW(st.gameExe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env.data(), DirOf(st.gameExe).c_str(), &si, &pi)) {
+        err = GetLastError(); Log("session: cannot start %s (error %lu)", A(st.gameExe).c_str(), err);
+        IniSet(L"end", W(NowText()), ini, L"session"); IniSet(L"exit", L"4294967295", ini, L"session"); return false;
+    }
+    CloseHandle(pi.hThread); out.proc = pi.hProcess; return true;
+}
+// Waits for CoD2Online.exe (which waits for the game), collects the logs and records the result. Returns the exit code.
+static DWORD FinishSession(const SessionProc& sp) {
+    WaitForSingleObject(sp.proc, INFINITE); DWORD code = 0; GetExitCodeProcess(sp.proc, &code); CloseHandle(sp.proc);
+    CollectSessionLogs(sp.dir, sp.since);
+    std::string end = NowText(); ws ini = sp.dir + L"\\session.ini";
+    AppendText(sp.dir + L"\\system.txt", Fmt("\r\nEnd: %s, exitcode %lu (0x%08lX)\r\n", end.c_str(), code, code));
+    IniSet(L"end", W(end), ini, L"session"); IniSet(L"exit", std::to_wstring((unsigned long)code), ini, L"session");
+    Log("session %s ended: exit %lu", A(sp.dir).c_str(), code);
+    return code;
+}

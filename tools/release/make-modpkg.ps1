@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Builds the public "mod package" + manifest for a GitHub release, from build\mod\ (run build.bat first).
-  Output (build\release\): cod2online-mod-<version>.pkg, manifest.json  -> the two release assets.
+  Output (build\release\): cod2online-mod-<version>.pkg, manifest.json, CoD2Online-Prelauncher.exe -> the release assets.
   Only our own files go in: mss32.dll (proxy) and patches\*.patch (menu patches; the launcher applies them to the
   user's own stock menus). Never steam_api.dll, never an iwd or any other Activision(-derived) file.
 .PARAMETER Version
@@ -16,7 +16,9 @@ param(
     [string]$Version,
     [string]$Out,
     [string]$ModDir,          # tests: alternate stage instead of build\mod
-    [switch]$NoVersionCheck   # tests: skip the "DLL contains this version" check
+    [switch]$NoVersionCheck,  # tests: skip the "DLL contains this version" check
+    [string]$Prelauncher,     # default build\launcher\CoD2Online-Prelauncher.exe
+    [switch]$NoPrelauncher    # tests / mod-only: no prelauncher asset
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -67,6 +69,17 @@ $manifest = [ordered]@{
     package = $pkgName; package_size = $pkgBytes.Length; package_sha256 = (Hex $sha.ComputeHash($pkgBytes))
     files = @($files)
 }
+# Prelauncher (self-updating, launcher\prelauncher): third release asset + its own entry. Old launchers ignore the key.
+# It is our own exe (no Activision code); its version comes from its version resource.
+if (-not $Prelauncher) { $Prelauncher = Join-Path $repo "build\launcher\CoD2Online-Prelauncher.exe" }
+if ((Test-Path $Prelauncher) -and -not $NoPrelauncher) {
+    $pb = [IO.File]::ReadAllBytes($Prelauncher)
+    $fv = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $Prelauncher).Path)
+    $pv = "$($fv.FileMajorPart).$($fv.FileMinorPart).$($fv.FileBuildPart)"
+    Copy-Item $Prelauncher (Join-Path $Out "CoD2Online-Prelauncher.exe") -Force
+    $manifest["prelauncher"] = [ordered]@{ file = "CoD2Online-Prelauncher.exe"; version = $pv; size = $pb.Length; sha256 = (Hex $sha.ComputeHash($pb)) }
+    Write-Host "  prelauncher $pv ($($pb.Length) bytes) -> CoD2Online-Prelauncher.exe (third release asset)"
+} elseif (-not $NoPrelauncher) { throw "$Prelauncher missing - run build.bat first (or pass -NoPrelauncher)" }
 $json = $manifest | ConvertTo-Json -Depth 5
 [IO.File]::WriteAllText((Join-Path $Out "manifest.json"), $json, (New-Object Text.UTF8Encoding($false)))
 Write-Host "mod package $Version -> $Out"

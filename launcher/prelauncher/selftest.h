@@ -1,0 +1,81 @@
+// CoD2 Online prelauncher: --selftest (background test, no window). Driven by tests\run_background_test.ps1 -Mode prelauncher.
+//   CoD2Online-Prelauncher.exe --selftest --out <file> [--game-exe <exe>]
+// Env (all optional, tests only): COD2ONLINE_HOME (state dir), COD2O_LOCAL_ROOT, COD2O_PRELAUNCHER_FEED (fake release list),
+// COD2O_TEST_WEBHOOK (fake Discord on 127.0.0.1), COD2O_TEST_UDP (fake CoD2 server + master on 127.0.0.1:port).
+// Writes "PASS name" / "FAIL name: why" lines and "RESULT PASS|FAIL"; exit code 0 = all passed.
+#pragma once
+#include "common.h"
+#include "feed.h"
+#include "sessions.h"
+#include "servers.h"
+
+static int SelfTest(const ws& outFile, const ws& gameExe) {
+    std::string out; int fails = 0;
+    auto check = [&](const char* name, bool ok, const std::string& why = std::string()) {
+        out += ok ? Fmt("PASS %s\r\n", name) : Fmt("FAIL %s: %s\r\n", name, why.c_str()); if (!ok) fails++;
+        WriteWhole(outFile, out.data(), out.size());   // keep partial results if a later step crashes
+    };
+    // privacy filter
+    std::string prof = A(EnvVar(L"USERPROFILE"));
+    std::string in = "path " + prof + "\\Documents\\x\r\nseta rcon_password \"geheim\"\r\nCD Key is ABCD\r\nset g_password x\r\nnormal line\r\n";
+    std::string r = Redact(in);
+    check("redact profile path", r.find(prof) == std::string::npos && r.find("%USERPROFILE%\\Documents") != std::string::npos, r);
+    check("redact secrets", r.find("geheim") == std::string::npos && r.find("ABCD") == std::string::npos && r.find("g_password x") == std::string::npos, r);
+    check("redact keeps normal lines", r.find("normal line") != std::string::npos, r);
+    // info response parsing
+    const char pkt[] = "\xff\xff\xff\xffinfoResponse\n\\hostname\\^1Test ^7Server\\mapname\\mp_toujane\\clients\\3\\sv_maxclients\\16\\gametype\\tdm\\pswrd\\1\\protocol\\118";
+    ServerInfo si; bool ok = ParseInfoResponse(pkt, (int)sizeof pkt - 1, si);
+    check("parse infoResponse", ok && StripColors(si.name) == "Test Server" && si.map == "mp_toujane" && si.players == 3 && si.maxPlayers == 16 && si.password && si.protocol == 118,
+          si.name + "|" + si.map);
+    check("info key vs value", InfoValue("\\a\\hostname\\hostname\\x", "hostname") == "x", InfoValue("\\a\\hostname\\hostname\\x", "hostname"));
+    check("normalize address", NormalizeAddr("127.0.0.1") == "127.0.0.1:28960" && NormalizeAddr("127.0.0.1:1234") == "127.0.0.1:1234", NormalizeAddr("127.0.0.1"));
+    // favorites round trip
+    std::vector<Favorite> f0 = LoadFavorites(); SaveFavorites({{"1.2.3.4:28960", "Een server"}, {"5.6.7.8:28961", ""}});
+    auto f1 = LoadFavorites(); check("favorites round trip", f1.size() == 2 && f1[0].name == "Een server" && f1[1].addr == "5.6.7.8:28961");
+    SaveFavorites(f0);
+    // webhook obfuscation round trip (the built-in one, if any; never printed)
+    check("webhook url shape", WebhookUrl().empty() || WebhookUrl().compare(0, 8, "https://") == 0 || WebhookUrl().compare(0, 7, "http://") == 0);
+    // UDP: fake server + master
+    std::string udp = A(EnvVar(L"COD2O_TEST_UDP"));
+    if (!udp.empty()) {
+        std::atomic<bool> cancel{false}; std::vector<ServerInfo> got;
+        sockaddr_in a; ParseAddr(udp, a);
+        QueryInfo({a}, false, kSrcFav, 1500, cancel, [](void* c, const ServerInfo& s) { ((std::vector<ServerInfo>*)c)->push_back(s); }, &got);
+        check("getinfo to fake server", got.size() == 1 && got[0].map == "mp_toujane" && got[0].ping >= 0, Fmt("%zu answers", got.size()));
+        std::string err; auto list = MasterList(udp, cancel, err);
+        check("master list", list.size() == 2, Fmt("%zu entries, %s", list.size(), err.c_str()));
+    }
+    // release feed + self-update into COD2O_LOCAL_ROOT
+    if (!EnvVar(L"COD2O_PRELAUNCHER_FEED").empty()) {
+        std::vector<Release> rels; std::string err; bool fr = FetchReleases(rels, err);
+        check("release list", fr && rels.size() >= 2 && rels[0].ver == "0.9.0", err + Fmt(" (%zu)", rels.size()));
+        std::string nv; bool su = fr && SelfUpdate(rels, nv);
+        ws exe; std::string ver; bool inst = NewestInstalledPrelauncher(exe, ver);
+        check("self-update installs newer prelauncher", su && nv == "9.0.0" && inst && ver == "9.0.0", nv + "/" + ver);
+    }
+    // a session with a stand-in game exe: folder, session.ini, system.txt, exit code, launcher log env
+    if (!gameExe.empty()) {
+        SessionStart st; st.kind = "selftest"; st.mode = "auto"; st.pin = "latest"; st.expectedMod = "0.0.0"; st.gameExe = gameExe; st.exe = ReadGameExe(gameExe);
+        st.args = {L"+set", L"logfile", L"2", L"+connect", L"127.0.0.1:28960"};
+        SessionProc sp; DWORD err = 0; bool b = BeginSession(st, sp, err);
+        DWORD code = b ? FinishSession(sp) : err;
+        SessionInfo s = ReadSession(sp.dir, sp.dir.substr(g_logsDir.size() + 1));
+        check("session runs and records exit code", b && s.ended && (DWORD)s.exitCode == code && code == 7, Fmt("begin=%d code=%lu recorded=%lld", b, code, s.exitCode));
+        std::string sys = ReadWholeFile(sp.dir + L"\\system.txt");
+        check("system.txt written", sys.find("Windows:") != std::string::npos && sys.find("exitcode 7") != std::string::npos, sys.substr(0, 200));
+        std::string argsTxt = ReadWholeFile(DirOf(gameExe) + L"\\args.txt");
+        check("arguments reach the game", argsTxt.find("+connect 127.0.0.1:28960") != std::string::npos, argsTxt.substr(0, 300));
+        AppendText(sp.dir + L"\\cod2online.log", "fake mod log line\r\nseta rcon_password \"geheim\"\r\n");
+        bool real = EnvVar(L"COD2O_SELFTEST_REAL_DISCORD") == L"1";   // one-off check of the built-in webhook (posts a TEST message)
+        if (!EnvVar(L"COD2O_TEST_WEBHOOK").empty() || real) {
+            SendResult sr = SendSession(s, "selftest", real ? "TEST: check of the built-in webhook while building the prelauncher. Can be deleted."
+                                                            : "selftest, @everyone must not ping");
+            check("send to (fake) Discord", sr.ok, sr.msg);
+            check("session marked as sent", ReadSession(sp.dir, s.id).sent);
+        }
+        out += "SESSIONDIR " + A(sp.dir) + "\r\n";
+    }
+    out += fails ? "RESULT FAIL\r\n" : "RESULT PASS\r\n";
+    WriteWhole(outFile, out.data(), out.size());
+    return fails ? 1 : 0;
+}

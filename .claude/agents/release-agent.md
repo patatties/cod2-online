@@ -13,6 +13,8 @@ Rules:
   make the mod package + manifest (`tools\release\make-modpkg.*`).
 - The manifest may list ONLY `mss32.dll` and `patches/*.patch`. Never an iwd, menu, `steam_api.dll` or any Activision file.
   The DLL must contain the new version string. Audit git for iwd/menu/exe/dll objects.
+- Assets: the `.pkg`, `manifest.json` and `CoD2Online-Prelauncher.exe` (from make-modpkg). Check the build log says
+  "Discord webhook built in"; if `secrets\discord_webhook.txt` is missing, stop and report (never put the URL in git).
 - Commit "Release X.Y.Z", annotated tag `vX.Y.Z`, push main + tag, `gh release create` with the assets and short notes
   in Dutch and English (what changed since the previous tag: read `git log vPREV..HEAD`).
 - Download the assets with gh and verify SHA-256 against the local build.

@@ -88,7 +88,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -168,7 +168,7 @@ public static class HiddenLauncher {
         si.lpDesktop = desktopName; si.dwFlags = 1; si.wShowWindow = showCmd;
         PROCESS_INFORMATION pi;
         var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
-        if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4, IntPtr.Zero, cwd, ref si, out pi))
+        if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000 /*CREATE_SUSPENDED | CREATE_NO_WINDOW*/, IntPtr.Zero, cwd, ref si, out pi))
             throw new Exception("CreateProcess failed: " + Marshal.GetLastWin32Error());
         AssignProcessToJobObject(p.Job, pi.hProcess); ResumeThread(pi.hThread); CloseHandle(pi.hThread);
         p.Process = pi.hProcess; p.Pid = pi.dwProcessId;
@@ -203,7 +203,7 @@ public static class HiddenLauncher {
             si.dwFlags = 1; si.wShowWindow = showCmd; // STARTF_USESHOWWINDOW: 7 SW_SHOWMINNOACTIVE, 4 SW_SHOWNOACTIVATE
             PROCESS_INFORMATION pi;
             var cmd = new System.Text.StringBuilder("\"" + exe + "\" " + args);
-            if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 /*CREATE_SUSPENDED*/, IntPtr.Zero, cwd, ref si, out pi))
+            if (!CreateProcessW(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x08000000 /*CREATE_SUSPENDED | CREATE_NO_WINDOW: a console exe must never get a (Windows Terminal) window on the real desktop*/, IntPtr.Zero, cwd, ref si, out pi))
                 throw new Exception("CreateProcess failed: " + Marshal.GetLastWin32Error());
             pid = pi.dwProcessId;
             AssignProcessToJobObject(job, pi.hProcess);
@@ -289,6 +289,13 @@ function Get-SteamClientDir {
     return $null
 }
 
+# Starts a console helper (fake servers) with CREATE_NO_WINDOW: never a console or Windows Terminal window on the real desktop.
+function Start-NoWindow($exe, [string[]]$argList) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $exe
+    $psi.Arguments = ($argList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    return [System.Diagnostics.Process]::Start($psi)
+}
 function Invoke-Hidden($exe, $exeArgs, $cwd, $envVars, [switch]$Game, [int16]$Show = 7) {
     $desk = if ($Game -and ($UserDesktop -or $envVars["COD2ONLINE_TESTMODE"])) { $null } else { "CoD2OnlineTest_$PID" }
     $saved = @{}
@@ -660,7 +667,7 @@ if (Want "update") {
     function New-Scenario($name, $ver, $tag, [scriptblock]$tamper) {
         $d = Join-Path $feed $name; New-Item -ItemType Directory -Force "$d\files" | Out-Null
         $m = Join-Path $ut "m-$name"; New-FakeMod $m $tag
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck | Out-Null
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck -NoPrelauncher | Out-Null
         if ($tamper) { & $tamper "$d\files" }
         $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name
         $api = @{ tag_name = "v$ver"; assets = @(
@@ -683,7 +690,7 @@ if (Want "update") {
     New-Scenario "iwdpath" "0.9.3" "0.9.3" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, (Get-Content $f -Raw).Replace('"patches/joinserver.menu.patch"', '"main/zz_cod2online.iwd"')) }  # an iwd is no longer accepted (Activision-derived)
 
     $port = Get-Random -Minimum 20000 -Maximum 40000
-    $srv = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $port)
+    $srv = Start-NoWindow powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $port)
     try {
         for ($i = 0; $i -lt 50 -and -not (Test-Path "$feed\ready"); $i++) { Start-Sleep -Milliseconds 200 }
         Check (Test-Path "$feed\ready") "fake feed server listening on 127.0.0.1:$port"
@@ -750,12 +757,81 @@ if (Want "update") {
         $s = Start-Launcher "" "--no-update"
         Check ($s.Dll -eq "proxy dll 0.1.0" -and $s.Patch -eq "patch 0.1.0") "no update dirs: payload's own mod files restored"
         Check (-not (Test-Path "$ut\work\mod")) "no-update start created no mod dir"
+
+        # (9) pinned version (--mod-version X, chosen in the prelauncher): exactly X, never a newer one
+        $s = Start-Launcher "v030" "--mod-version 0.3.0"
+        Check ($s.Res -eq "exit:7" -and $s.Dll -eq "proxy dll 0.3.0" -and (Mod-Dirs) -join "," -eq "0.3.0") "pinned 0.3.0: its release downloaded and used: $((Mod-Dirs) -join ',')"
+        $s = Start-Launcher "v050"
+        Check ($s.Dll -eq "proxy dll 0.5.0") "not pinned: newest (0.5.0) again"
+        $s = Start-Launcher "" "--mod-version 0.3.0 --no-update"
+        Check ($s.Dll -eq "proxy dll 0.3.0") "pinned to an installed older version: used offline, 0.5.0 not applied"
+        $s = Start-Launcher "v040" "--mod-version 0.4.0"
+        Check ($s.Dll -eq "proxy dll 0.4.0" -and ((Mod-Dirs) -contains "0.5.0")) "pinned 0.4.0 (older than the newest installed): downloaded, newest kept: $((Mod-Dirs) -join ',')"
+        $s = Start-Launcher "" "--mod-version 0.1.0 --no-update"
+        Check ($s.Dll -eq "proxy dll 0.1.0") "pinned to the payload's own version: payload files"
+        $s = Start-Launcher "" "--mod-version 0.7.7 --no-update"
+        Check ($s.Res -eq "exit:7" -and $s.Dll -eq "proxy dll 0.1.0") "pinned to an unknown version offline: game starts with the payload's mod"
         Check (@(Get-NewFiles $fakeBefore (Get-Snapshot $ufake)).Count -eq 0) "fake Steam folder unchanged"
     } finally {
         Set-Content "$feed\stop" "x"
         if (-not $srv.WaitForExit(5000)) { Stop-Process -Id $srv.Id -Force }
     }
     Remove-Item $ut -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------- prelauncher (no window: --selftest)
+if (Want "prelauncher") {
+    Write-Host "== prelauncher: log filter, server queries, favorites, release feed + self-update, session + fake Discord"
+    $pe = Join-Path $launcherDir "CoD2Online-Prelauncher.exe"; $pt9 = Join-Path $launcherDir "pltest\CoD2Online-Prelauncher.exe"
+    if (-not (Test-Path $pe) -or -not (Test-Path $pt9)) { throw "prelauncher not built - run build.bat" }
+    $pr = Join-Path $TestRoot "prelauncher"
+    if (Test-Path $pr) { Remove-Item $pr -Recurse -Force }
+    $feed = Join-Path $pr "feed"; $fk = Join-Path $pr "fakes"; $game = Join-Path $pr "game"; $plhome = Join-Path $pr "home"; $local = Join-Path $pr "local"
+    New-Item -ItemType Directory -Force "$feed\pl\files", $fk, $game, $plhome, $local | Out-Null
+    Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") (Join-Path $game "CoD2Online.exe")   # stand-in: records its args, exits 7
+    # release feed: 0.9.0 carries the 9.0.0 test prelauncher, 0.8.0 is older
+    Copy-Item $pt9 "$feed\pl\files\CoD2Online-Prelauncher.exe"
+    $h = (Get-FileHash $pt9 -Algorithm SHA256).Hash.ToLower(); $len = (Get-Item $pt9).Length
+    $man = [ordered]@{ format = 1; version = "0.9.0"; prelauncher = [ordered]@{ file = "CoD2Online-Prelauncher.exe"; version = "9.0.0"; size = $len; sha256 = $h } } | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText("$feed\pl\files\manifest.json", $man)
+    $api = "[" + (@(
+        (@{ tag_name = "v0.8.0"; published_at = "2026-12-01T10:00:00Z"; body = "oud"; prerelease = $false; draft = $false; assets = @() } | ConvertTo-Json -Depth 4),
+        (@{ tag_name = "v0.9.0"; published_at = "2026-12-11T10:00:00Z"; body = "nieuw"; prerelease = $false; draft = $false; assets = @(
+            @{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json"; size = 1 },
+            @{ name = "CoD2Online-Prelauncher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Prelauncher.exe"; size = $len }) } | ConvertTo-Json -Depth 4)) -join ",") + "]"
+    [IO.File]::WriteAllText("$feed\pl\api.json", $api)
+    $fport = Get-Random -Minimum 20000 -Maximum 30000; $hport = $fport + 1; $uport = $fport + 2
+    $srv = Start-NoWindow powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\update_feed_server.ps1"), "-Root", $feed, "-Port", $fport)
+    $fks = Start-NoWindow powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "tests\prelauncher_fakes.ps1"), "-Root", $fk, "-HttpPort", $hport, "-UdpPort", $uport)
+    try {
+        for ($i = 0; $i -lt 50 -and -not ((Test-Path "$feed\ready") -and (Test-Path "$fk\ready")); $i++) { Start-Sleep -Milliseconds 200 }
+        Check ((Test-Path "$feed\ready") -and (Test-Path "$fk\ready")) "fake feed, fake Discord and fake CoD2 server listening"
+        $out = Join-Path $pr "selftest.txt"
+        $envv = @{ COD2ONLINE_HOME = $plhome; COD2O_LOCAL_ROOT = $local; COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api"
+                   COD2O_TEST_WEBHOOK = "http://127.0.0.1:$hport/webhook"; COD2O_TEST_UDP = "127.0.0.1:$uport" }
+        $r = Invoke-Hidden $pe "--selftest --out `"$out`" --game-exe `"$game\CoD2Online.exe`"" $pr $envv
+        $txt = if (Test-Path $out) { Get-Content $out -Raw } else { "" }
+        $txt -split "`r?`n" | Where-Object { $_ } | ForEach-Object { Write-Host "  | $_" }
+        Check ($r -eq "exit:0" -and $txt -match "RESULT PASS") "prelauncher self-test passes"
+        Check (Test-Path "$local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe") "self-update installed into %LOCALAPPDATA%\CoD2-Online\prelauncher\9.0.0"
+        $body = if (Test-Path "$fk\discord-1.bin") { [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$fk\discord-1.bin")) } else { "" }
+        Check ($body -match 'name="payload_json"' -and $body -match 'name="files\[0\]"; filename="system.txt"' -and $body -match 'filename="cod2online.log"') "Discord upload: multipart with payload_json + log files"
+        Check ($body -notmatch "geheim" -and $body -notmatch "@everyone" -and $body -match '"allowed_mentions":\{"parse":\[\]\}') "Discord upload: passwords blanked, no mentions"
+        Check ($body -notmatch [regex]::Escape($env:USERPROFILE)) "Discord upload: user profile path replaced"
+        Check (Test-Path "$plhome\logs") "state lives in the home folder (Documents\My Games\CoD2-Online in real use)"
+        # hand-over: the original exe starts the newest installed copy (9.0.0) with --origin, waits until that copy is up
+        # (WaitForInputIdle) and exits. Invoke-Hidden's job (kill-on-close) then ends the 9.0.0 copy too, so the proof is
+        # the copy's own start line in the shared log, written before the original exits.
+        $r = Invoke-Hidden $pe "--game-exe `"$game\CoD2Online.exe`"" $pr @{ COD2ONLINE_HOME = $plhome; COD2O_LOCAL_ROOT = $local; COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api" }
+        $log = Get-Content "$plhome\logs\prelauncher.log" -Raw
+        $started = [regex]::Escape("$local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe")
+        Check ($r -eq "exit:0" -and $log -match "prelauncher 9\.0\.0 start: $started \(origin ") "original prelauncher hands over to the installed 9.0.0 copy"
+        Check ($log -match "handed over to .*9\.0\.0") "hand-over logged"
+    } finally {
+        Set-Content "$feed\stop" "x"; Set-Content "$fk\stop" "x"
+        foreach ($p in @($srv, $fks)) { if (-not $p.WaitForExit(5000)) { Stop-Process -Id $p.Id -Force } }
+    }
+    Remove-Item $pr -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------- full exe verify (offline, opt-in)

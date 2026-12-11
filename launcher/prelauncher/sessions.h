@@ -240,11 +240,12 @@ static std::vector<wchar_t> SessionEnv(const ws& sessionDir, bool debug) {
     std::vector<wchar_t> env; LPWCH block = GetEnvironmentStringsW();
     for (LPWCH p = block; p && *p; p += wcslen(p) + 1) {
         ws var = p; size_t eq = var.find(L'=', 1); ws key = Lower(var.substr(0, eq));
-        if (key == L"cod2o_launcher_log" || key == L"cod2online_debug" || key == L"steamappid" || key == L"steamgameid" || key == L"steamoverlaygameid") continue;
+        if (key == L"cod2o_launcher_log" || key == L"cod2online_debug" || key == L"cod2o_from_prelauncher" || key == L"steamappid" || key == L"steamgameid" || key == L"steamoverlaygameid") continue;
         env.insert(env.end(), var.begin(), var.end()); env.push_back(0);
     }
     if (block) FreeEnvironmentStringsW(block);
-    ws add[] = {L"COD2O_LAUNCHER_LOG=" + sessionDir + L"\\launcher.log", debug ? ws(L"COD2ONLINE_DEBUG=1") : ws()};
+    // COD2O_FROM_PRELAUNCHER: CoD2Online.exe 0.2.1+ opens the prelauncher on a plain start; this makes it start the game.
+    ws add[] = {L"COD2O_FROM_PRELAUNCHER=1", L"COD2O_LAUNCHER_LOG=" + sessionDir + L"\\launcher.log", debug ? ws(L"COD2ONLINE_DEBUG=1") : ws()};
     for (auto& v : add) if (!v.empty()) { env.insert(env.end(), v.begin(), v.end()); env.push_back(0); }
     env.push_back(0); return env;
 }

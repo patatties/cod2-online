@@ -20,8 +20,9 @@ Rules:
   The DLL must contain the new version string. Audit git for iwd/menu/exe/dll objects.
 - Assets: the `.pkg`, `manifest.json`, `CoD2Online-Prelauncher.exe` and `CoD2Online-Launcher.exe` (from make-modpkg). Check the build log says
   "Discord webhook built in"; if `secrets\discord_webhook.txt` is missing, stop and report (never put the URL in git).
-- Commit "Release X.Y.Z", annotated tag `vX.Y.Z`, push main + tag, `gh release create` with the assets and short notes
-  in Dutch and English (what changed since the previous tag: read `git log vPREV..HEAD`).
+- Commit "Release X.Y.Z", annotated tag `vX.Y.Z`, push main + tag, `gh release create` with the assets and the notes.
+- Release notes: English only. Start with what changed for the player (New/Changed/Fixed, one short line per change); versions, build details,
+  hashes and install steps go below that. Follow docs\RELEASING.md "Release notes". Read `git log vPREV..HEAD` since the last published release; never guess.
 - Download the assets with gh and verify SHA-256 against the local build.
 - Retry network errors up to 4 times with backoff.
 - Never put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Peter's exe updates itself

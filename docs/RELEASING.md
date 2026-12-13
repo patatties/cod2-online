@@ -27,7 +27,7 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    ```
    git tag v0.2.0
    git push origin main v0.2.0
-   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes "..."
+   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes-file build\release\notes-0.2.0.md
    ```
 6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
    (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new
@@ -35,6 +35,25 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
 
 Before pushing run the audit: `git log --all --stat` and `git ls-files` show no `*.iwd`, `*.menu`, `*.exe`, `*.dll`, `steam_api.dll`, no Activision files
 (`git rev-list --all --objects | findstr /i "\.menu \.iwd"` must print nothing).
+
+## Release notes
+TwoFly shows the GitHub release notes as plain text under "What's new" (Peter, 2026-12-13; gamesdev-tracker issue 18). So:
+- English only.
+- Start with what changed for the player: `New:`, `Changed:` or `Fixed:`, one short line per change. No heading or intro above it.
+- Component versions, build details, hashes and install steps go below that under `Details`, or in the README.
+- It must read well as plain text: no images, tables or bold, and no links needed to understand it.
+- Describe only what the commits since the last published release show (a tag without a release does not count). Don't guess.
+- Save the notes as UTF-8 without BOM and pass them with `--notes-file`.
+
+```
+- New: enter your CD key on the PLAY tab.
+- Fixed: a clear message when a server refuses your valid CD key.
+
+Details
+- Prelauncher 0.3.1, launcher 0.2.2.
+```
+
+To correct notes later, use only `gh release edit vX.Y.Z --notes-file <file>`; leave tag, assets and latest/pre-release state alone.
 
 ## Behaviour and rollback
 - A launcher uses a release only if its version is newer than the mod it already has; the check happens on every start (3 s timeouts, offline = skip).

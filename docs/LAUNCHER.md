@@ -74,7 +74,7 @@ Detection (offline, a few ms; `--detect-only` logs it):
   `cod2o_steam_lan` = 1 hides the Steam tab's lobby controls (`dvarTest`/`hideDvar` in `joinserver.menu.patch`) and the version
   text says `| LAN`. The child gets the Steam folder on PATH only in steam mode.
 
-Payload: `tools\pack\make-full.bat` stages `W:\Call of Duty 2\CoD2MP_s.exe` (the owner's old retail install, read only; override
+Payload: `tools\pack\make-full.bat` stages `W:\vanilla\call-of-duty-2\CoD2MP_s.exe` (fallback `W:\Call of Duty 2\CoD2MP_s.exe`; the owner's old retail install, read only; override
 `COD2_RETAIL_EXE`) as `CoD2MP_s_retail.exe` after checking its SHA-256 (any other file: build error). Activision file: never in git
 (`.gitignore` `CoD2MP_s*.exe`) or a public release; the public mod-only variant has no retail exe (LAN mode only via `--game-dir <own retail install>`).
 

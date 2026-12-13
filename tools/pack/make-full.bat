@@ -16,7 +16,9 @@ set /p MODVER=<"%ROOT%\VERSION"
 for %%f in (mss32.dll steam_api.dll patches\joinserver.menu.patch patches\options_look.menu.patch patches\ingame.menu.patch patches\options.menu.patch) do (
     if not exist "%ROOT%\build\mod\%%f" ( echo build\mod\%%f missing - run build.bat first & exit /b 1 )
 )
-set RETAIL=W:\Call of Duty 2\CoD2MP_s.exe
+rem Retail exe source: W:\vanilla\call-of-duty-2 (W:\GamesDev\AGENTS.md), fallback to the old W:\Call of Duty 2 copy.
+set "RETAIL=W:\vanilla\call-of-duty-2\CoD2MP_s.exe"
+if not exist "%RETAIL%" set "RETAIL=W:\Call of Duty 2\CoD2MP_s.exe"
 if defined COD2_RETAIL_EXE set "RETAIL=%COD2_RETAIL_EXE%"
 set RSTAGE=%ROOT%\build\retail-stage
 set RETAILARG=

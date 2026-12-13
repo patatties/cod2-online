@@ -91,7 +91,8 @@ param(
     [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
-    [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
+    # Vanilla lives in W:\vanilla\call-of-duty-2 (W:\GamesDev\AGENTS.md); falls back to the old W:\Call of Duty 2 copy.
+    [string]$RetailExe = $(if (Test-Path -LiteralPath "W:\vanilla\call-of-duty-2\CoD2MP_s.exe") { "W:\vanilla\call-of-duty-2\CoD2MP_s.exe" } else { "W:\Call of Duty 2\CoD2MP_s.exe" }),
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
     [int]$TimeoutSec = 90,
     [switch]$FullExe,

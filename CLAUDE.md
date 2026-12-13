@@ -3,6 +3,18 @@
 Mod voor Call of Duty 2 (1.3) die het spel betrouwbaar laat draaien op Windows 11, alles in één .exe verpakt,
 met Steam-lobby's (Spacewar, AppID 480) en een serverbrowser zodat vrienden makkelijk bij elkaar kunnen joinen.
 
+## Werkplek en basisregels (Peter, 2026-12-13)
+
+- **De basisregels staan in `W:\GamesDev\AGENTS.md`** (werkplek, TwoFly-integratie, modernisering, updates, repack, testen, releases). Lees die eerst; die gaan vóór de regels hieronder als ze botsen.
+- Vaste naam van deze game: `call-of-duty-2` (register: `W:\GamesDev\GAMES.md`). Werk alleen in `W:\GamesDev\call-of-duty-2\`:
+  - `mod\` = deze repo (`patatties/cod2-online`; mod-code en launcher/repack-code zitten voorlopig samen in deze ene repo);
+  - `repack\` = (nog) leeg;
+  - `work\` = werkbestanden, analyse, extra git-worktrees (bv. `work\release\` voor release-builds). Buiten git.
+- Vanilla: `W:\vanilla\call-of-duty-2\` (alleen lezen). Zolang die er niet is, vallen de scripts terug op `W:\Call of Duty 2\` (alleen voor de retail-exe).
+- Eindproduct (privé full exe): `OneDrive\Games\Games\CoD2Online.exe`.
+- Tracker-labels: `game:call-of-duty-2` (en het oude `cod2`); `for:twofly` / `from:twofly` voor TwoFly.
+- Oude mappen (`W:\CoD2-Online*`, losse exe's in `W:\`) zijn op 2026-12-13 verhuisd; resten staan in `W:\GamesDev\_oud\call-of-duty-2\`.
+
 ## Programmeerregels van Peter
 
 Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents):
@@ -20,7 +32,7 @@ Deze regels gelden voor iedereen die in deze repo werkt (mensen, Claude, agents)
 ## Projectbesluiten (Peter, 2026-12-10)
 
 - Basis = de volledige Steam-installatie van CoD2 1.3 (AppID 2630): `C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2`.
-  `W:\Call of Duty 2` is een onvolledige oude kopie; die gebruiken we alleen voor profielen/saves en als bron van de officiële retail-1.3-`CoD2MP_s.exe` (LAN-modus). Beide mappen nooit wijzigen.
+  `W:\Call of Duty 2` is een onvolledige oude kopie (wordt vervangen door `W:\vanilla\call-of-duty-2`); die gebruiken we alleen voor profielen/saves en als bron van de officiële retail-1.3-`CoD2MP_s.exe` (LAN-modus). Beide mappen nooit wijzigen.
 - **Steam alleen voor Steam-bezitters (Peter, 2026-12-10).** Wie CoD2 niet op Steam heeft, doet niet mee via Steam; het spel blijft werken in LAN/IP-modus voor wie een eigen retail-CD-key heeft. Nooit kopieerbeveiliging omzeilen (geen DRM-bypass, geen Steam-stub uitpakken/patchen, geen keygen, geen cracked/no-CD exe). Alleen de officiële retail-exe (SHA-256-check) wordt in LAN-modus gestart; de CD-key wordt nooit gelogd of verstuurd. Alleen de prelauncher mag de eigen key van de speler bewaren (5 vakjes in de PLAY-tab, DPAPI-versleuteld in My Games) en hem als `codkey` in het register zetten, precies waar het stock-spel hem na zijn eigen prompt bewaart (Peter, 2026-12-11; `docs\PRELAUNCHER.md` "CD key"); uploads filteren de key zelf eruit. Details: `docs\LAUNCHER.md` "Play modes", `docs\STEAM.md`.
 - Geen third-party mods meegeleverd. Geen anti-cheat (PunkBuster valt weg).
 - Spelbestanden (iwd's, exe's, dll's van Activision) komen NOOIT in git of in een publieke release.

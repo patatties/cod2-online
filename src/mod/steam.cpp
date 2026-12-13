@@ -416,6 +416,25 @@ static void pollInfo(int port) {
     }
 }
 
+// Who may join the hosted lobby: 0 public, 1 friends only, 2 invite only (private Steam lobby).
+// steam_lobbytype (public|friends|private, not saved: a launcher such as TwoFly sets it per start) wins over the
+// saved steam_friendsonly toggle of the menu; empty = follow steam_friendsonly.
+static int lobbyType() {
+    const char* t = dvarStr("steam_lobbytype");
+    if (t && *t) {
+        if (!_stricmp(t, "public") || !_stricmp(t, "everyone")) return 0;
+        if (!_stricmp(t, "friends") || !_stricmp(t, "friendsonly")) return 1;
+        if (!_stricmp(t, "private") || !_stricmp(t, "invite") || !_stricmp(t, "inviteonly")) return 2;
+        static char warned[32];
+        if (_stricmp(warned, t) != 0) {
+            log_info("steam: steam_lobbytype \"%s\" unknown (public, friends or private), using steam_friendsonly", t);
+            strncpy(warned, t, sizeof(warned) - 1);
+        }
+    }
+    return dvarInt("steam_friendsonly", 1) ? 1 : 0;
+}
+static const char* lobbyTypeName(int t) { return t == 2 ? "invite only" : t == 1 ? "friends only" : "public"; }
+
 static void hostTick() {
     bool running = dvarInt("sv_running") != 0;
     bool want = running && dvarInt("steam_host", 1) != 0 && cod2steam_active();
@@ -442,13 +461,13 @@ static void hostTick() {
     info.players = g_infoPlayers >= 0 ? g_infoPlayers : (info.dedicated ? 0 : 1);
     info.max_players = g_infoMax > 0 ? g_infoMax : dvarInt("sv_maxclients", 16);
     info.password = g_infoPw >= 0 ? g_infoPw : (dvarStr("g_password")[0] ? 1 : 0);
-    info.friends_only = dvarInt("steam_friendsonly", 1) ? 1 : 0;
+    info.friends_only = lobbyType();
     info.port = (unsigned short)port;
     cpy(info.public_addr, sizeof(info.public_addr), dvarStr("steam_publicaddr"));
 
     if (!g_hosting) {
         log_info("steam: advertising local %s server %s:%d (%s, %s)", info.dedicated ? "dedicated" : "listen",
-                 info.map, port, info.gametype, info.friends_only ? "friends only" : "public");
+                 info.map, port, info.gametype, lobbyTypeName(info.friends_only));
         cod2steam_host_begin(&info);
         g_hosting = true;
         g_last = info;
@@ -592,6 +611,7 @@ static void registerAll() {
     using namespace cod2;
     Dvar_RegisterBool("steam_host", true, DVAR_ARCHIVE);
     Dvar_RegisterBool("steam_friendsonly", true, DVAR_ARCHIVE);
+    Dvar_RegisterString("steam_lobbytype", "", 0);   // public|friends|private; per start, not saved (lobbyType())
     Dvar_RegisterInt("steam_joinmode", 0, 0, 1, DVAR_ARCHIVE);
     Dvar_RegisterString("steam_publicaddr", "", DVAR_ARCHIVE);
     // LAN mode (retail exe / COD2ONLINE_MODE=lan, mode.cpp): the Steam tab hides its lobby controls

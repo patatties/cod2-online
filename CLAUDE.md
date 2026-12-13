@@ -38,6 +38,12 @@ Rolverdeling (Peter, 2026-12-11):
 - **Releasenotes (Peter, 2026-12-13):** alleen Engels, eerst wat er voor de speler verandert (New/Changed/Fixed, één korte regel per wijziging), builddetails daaronder. TwoFly toont ze als platte tekst onder "What's new". Format: `docs\RELEASING.md` "Release notes".
 - De coordinator start threads en communiceert; hij merget en releaset ook niet zelf.
 
+## Taken uit de gamesdev-tracker (Peter, 2026-12-11)
+
+- Alle taken voor Peters games staan als issues in de privérepo `patatties/gamesdev-tracker`. Elk issue heeft een label per game; voor deze repo is dat `cod2`. Een label `twofly` betekent dat de vraag van de TwoFly-launcher komt.
+- Bij de start van elke sessie: bekijk de open issues met label `cod2` (`gh issue list --repo patatties/gamesdev-tracker --label cod2 --state open`) en pak ze op volgens de regels hierboven: eigen branch, verborgen tests, PR. Mergen en releasen doet alleen de release manager, na de QA van de coordinator.
+- Na de release: sluit het issue met een korte uitleg van wat er nu kan (exacte opdrachtregelopties/dvars met een voorbeeld, de versie waarin het zit, en wat afwijkt van het verzoek). Deels klaar: zeg wat af is en wat niet, en laat het issue open.
+- Een vraag aan het aanvragende project stel je als comment op het issue. Nooit persoonlijke gegevens in de tracker (Steam-ID's, namen uit logs of screenshots).
 ## Build
 
 - Toolchain: MSVC 2022 BuildTools, x86 (het spel is 32-bit). `vcvars32.bat` staat in

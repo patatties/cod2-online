@@ -110,6 +110,9 @@ $modStage = Join-Path $repo "build\mod"
 $launcherDir = Join-Path $repo "build\launcher"
 $version = (Get-Content (Join-Path $repo "VERSION") -Raw).Trim()
 if (-not (Test-Path $dll)) { throw "build\mss32.dll missing - run build.bat first" }
+# Default state folder for every process this script starts (the launcher writes mod-version.txt and logs\update.log there):
+# never the owner's real Documents\My Games\CoD2-Online. Tests that need their own home still pass COD2ONLINE_HOME.
+$env:COD2ONLINE_HOME = Join-Path $TestRoot "home-default"
 
 Add-Type -TypeDefinition @"
 using System;
@@ -664,15 +667,17 @@ if (Want "update") {
     $fakeBefore = Get-Snapshot $ufake
     $feed = Join-Path $ut "feed"; New-Item -ItemType Directory -Force $feed | Out-Null
     # a scenario = feed\<name>\api.json + files\ (manifest.json + package built by make-modpkg)
-    function New-Scenario($name, $ver, $tag, [scriptblock]$tamper, $launcher) {
+    function New-Scenario($name, $ver, $tag, [scriptblock]$tamper, $launcher, $prelauncher) {
         $d = Join-Path $feed $name; New-Item -ItemType Directory -Force "$d\files" | Out-Null
         $m = Join-Path $ut "m-$name"; New-FakeMod $m $tag
         $la = @(if ($launcher) { "-Launcher", $launcher } else { "-NoLauncher" })   # @(): a lone string would be splatted char by char
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck -NoPrelauncher @la | Out-Null
+        $pa = @(if ($prelauncher) { "-Prelauncher", $prelauncher } else { "-NoPrelauncher" })
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck @pa @la | Out-Null
         if ($tamper) { & $tamper "$d\files" }
         $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name
         $assets = @(@{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" }, @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" })
         if ($launcher) { $assets += @{ name = "CoD2Online-Launcher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Launcher.exe" } }
+        if ($prelauncher) { $assets += @{ name = "CoD2Online-Prelauncher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Prelauncher.exe" } }
         $api = @{ tag_name = "v$ver"; assets = $assets } | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText("$d\api.json", $api)
     }
@@ -691,6 +696,7 @@ if (Want "update") {
     # launcher self-update: the release's stub (here launcher.exe + 4096 bytes, so the payload moves) announced as 9.0.0
     $stubPad = Join-Path $ut "stub-padded.exe"; $sb = [IO.File]::ReadAllBytes((Join-Path $launcherDir "launcher.exe")); [IO.File]::WriteAllBytes($stubPad, [byte[]]($sb + (New-Object byte[] 4096)))
     New-Scenario "selfup" "0.1.0" "0.1.0-same" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, [regex]::Replace((Get-Content $f -Raw), '("launcher":\s*\{[^}]*?"version":\s*)"[^"]*"', '$1"9.0.0"')) } $stubPad
+    New-Scenario "uopl" "0.6.0" "0.6.0" $null $null (Join-Path $launcherDir "pltest\CoD2Online-Prelauncher.exe")   # --update-only: mod + prelauncher 9.0.0
     New-Scenario "iwdpath" "0.9.3" "0.9.3" { param($d) $f = "$d\manifest.json"; [IO.File]::WriteAllText($f, (Get-Content $f -Raw).Replace('"patches/joinserver.menu.patch"', '"main/zz_cod2online.iwd"')) }  # an iwd is no longer accepted (Activision-derived)
 
     $port = Get-Random -Minimum 20000 -Maximum 40000
@@ -803,6 +809,40 @@ if (Want "update") {
         $r = Invoke-Hidden $sexe $sargs $sup @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/selfup/api" }
         Check ($r -eq "exit:7" -and (Get-Item $sexe).Length -eq $len0 + 4096) "--no-ui (tests, scripts): no self-update without COD2O_TEST_SELFUPDATE"
         Remove-Item $sup, (Join-Path $ut "work-su") -Recurse -Force -ErrorAction SilentlyContinue
+
+        # (11) --update-only (TwoFly): update launcher/mod/prelauncher, never start the game; exit 0 ok, 1 failed, 2 off
+        Write-Host "== update: --update-only"
+        $uohome = Join-Path $ut "uo-home"; $uolocal = Join-Path $ut "uo-local"; $uocache = Join-Path $ut "work-uo\cache"; $uomod = Join-Path $ut "work-uo\mod"
+        function Start-UpdateOnly($scenario, $extra = "", $exe = $upack, $more = @{}) {
+            $e = @{ COD2ONLINE_HOME = $uohome; COD2O_LOCAL_ROOT = $uolocal; COD2O_TEST_UPDATE_URL = $(if ($scenario -match "^http") { $scenario } else { "http://127.0.0.1:$port/$scenario/api" }) }
+            foreach ($k in $more.Keys) { $e[$k] = $more[$k] }
+            Invoke-Hidden $exe "--update-only --no-ui --cache-dir `"$uocache`" --game-dir `"$ufake`" $extra" $ut $e
+        }
+        function Uo-Log { if (Test-Path "$uohome\logs\update.log") { @(Get-Content "$uohome\logs\update.log")[-1] } else { "" } }
+        $r = Start-UpdateOnly "uopl"
+        Check ($r -eq "exit:0") "--update-only: exit 0 after updating (the dummy game would exit 7): $r"
+        Check (-not (Test-Path $uocache)) "--update-only: the game was not prepared or started (no cache dir)"
+        Check ((Test-Path "$uomod\0.6.0\.manifest.json") -and (Get-Content "$uohome\mod-version.txt" -Raw).Trim() -eq "0.6.0") "--update-only: mod 0.6.0 installed, mod-version.txt = 0.6.0"
+        Check (Test-Path "$uolocal\prelauncher\9.0.0\CoD2Online-Prelauncher.exe") "--update-only: newer prelauncher (9.0.0) installed where a plain start looks"
+        Check ((Uo-Log) -match "exit 0: up to date: launcher \S+, mod 0\.6\.0, prelauncher 9\.0\.0") "--update-only: one line in logs\update.log: $(Uo-Log)"
+        $n = Pkg-Requests "0.6.0"; $pn = @((Get-Content "$feed\requests.log") | Where-Object { $_ -like "*Prelauncher.exe*" }).Count
+        $r = Start-UpdateOnly "uopl"
+        Check ($r -eq "exit:0" -and (Pkg-Requests "0.6.0") -eq $n -and @((Get-Content "$feed\requests.log") | Where-Object { $_ -like "*Prelauncher.exe*" }).Count -eq $pn) "--update-only again: exit 0, nothing downloaded"
+        $r = Start-UpdateOnly "http://127.0.0.1:$closed/x/api"
+        Check ($r -eq "exit:1" -and (Uo-Log) -match "exit 1: .*failed") "--update-only offline: exit 1, reason in update.log: $(Uo-Log)"
+        $r = Start-UpdateOnly "badpkg"
+        Check ($r -eq "exit:1" -and -not (Test-Path "$uomod\0.9.1")) "--update-only with a bad download: exit 1, nothing installed"
+        $r = Start-UpdateOnly "uopl" "--no-update"
+        Check ($r -eq "exit:2" -and (Uo-Log) -match "exit 2: updates are off") "--update-only --no-update: exit 2 (updates off)"
+        $r = Start-UpdateOnly "uopl" "" (Join-Path $launcherDir "launcher.exe")
+        Check ($r -eq "exit:2") "--update-only on a launcher without payload: exit 2 (nothing to update)"
+        # launcher self-update inside --update-only: new stub put in place, the new exe finishes the run (no window, no game)
+        $sup = Join-Path $ut "uo-selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; $len0 = (Get-Item $sexe).Length; $slog = Join-Path $ut "uo-selfup.log"
+        $r = Start-UpdateOnly "selfup" "" $sexe @{ COD2O_LAUNCHER_LOG = $slog }
+        $sl = if (Test-Path $slog) { Get-Content $slog -Raw } else { "" }
+        Check ($r -eq "exit:0" -and (Get-Item $sexe).Length -eq $len0 + 4096 -and ([regex]::Matches($sl, "launcher: updated ")).Count -eq 1 -and $sl -match "update-only: exit 0") "--update-only: launcher updated in place once, the new exe ends with exit 0"
+        Remove-Item $sup -Recurse -Force -ErrorAction SilentlyContinue
         Check (@(Get-NewFiles $fakeBefore (Get-Snapshot $ufake)).Count -eq 0) "fake Steam folder unchanged"
     } finally {
         Set-Content "$feed\stop" "x"
@@ -1310,6 +1350,13 @@ if ($runtime -contains "dedicated") {
         $console = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
         Check ($console) "console_mp.log written to the home folder"
         if ($console) { Check ((Get-Content $console[0].FullName -Raw) -match "CoD2 Online v$version") "cod2o_info output in console_mp.log" }
+    }
+    # invite only for TwoFly: steam_lobbytype (not saved) wins over the saved steam_friendsonly
+    Run-Case "dedicated server, invite-only Steam lobby" "+set dedicated 2 +set sv_maxclients 4 +set logfile 1 +set steam_host 1 +set steam_friendsonly 0 +set steam_lobbytype private +map mp_toujane +wait 600 +quit" {
+        param($r)
+        if ($r.Log -match "steam: advertising local") {
+            Check ($r.Log -match "steam: advertising local dedicated server \S+ \(\w+, invite only\)") "steam_lobbytype private: lobby advertised as invite only"
+        } else { Skip "invite-only lobby: the Steam layer did not start in this run (Steam not logged in?)" }
     }
 }
 if ($runtime -contains "packed") {

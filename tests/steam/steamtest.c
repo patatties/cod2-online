@@ -370,6 +370,20 @@ static void test_online(void)
         cod2steam_browse_get(found, &e);
         CHECK(e.players == 3 && e.max_players == 16 && strcmp(e.map, "mp_toujane") == 0, "lobby data round-trips");
     }
+    /* invite only (steam_lobbytype private): private lobby, never listed (priv=1), still joinable by id (a Steam invite) */
+    si.friends_only = 2;
+    cod2steam_host_update(&si);
+    {
+        int attempt, listed = 0;
+        for (attempt = 0; attempt < 3; attempt++) {
+            DWORD t0 = GetTickCount(); while (GetTickCount() - t0 < 3000) { cod2steam_run_frame(); Sleep(20); }
+            cod2steam_browse_refresh();
+            wait_event(COD2STEAM_EV_BROWSE_DONE, &ev, 20000);
+            listed = 0;
+            for (i = 0; cod2steam_browse_get(i, &e); i++) if (e.lobby == cod2steam_host_lobby()) listed = 1;
+        }
+        CHECK(!listed, "invite-only lobby is not in the lobby list");
+    }
     cod2steam_join_lobby(cod2steam_host_lobby());
     sprintf(want, "127.0.0.1:%u", si.port);
     CHECK(wait_event(COD2STEAM_EV_CONNECT, &ev, 15000) && strcmp(ev.addr, want) == 0,

@@ -40,38 +40,58 @@ static ws NewestInstalledPrelauncherExe(const ws& root) {
     return bestDir.empty() ? ws() : bestDir + L"\\" + kPrelauncherExeName;
 }
 // Downloads the prelauncher named in the latest release's manifest into root\<version>\. Returns its exe or "".
-static ws DownloadPrelauncher(const ws& root, bool wantUi) {
+// haveVer (--update-only): skip when the release's prelauncher is not newer. failed: set when it was due (or unknown) and not installed.
+static ws DownloadPrelauncher(const ws& root, bool wantUi, const std::string& haveVer = std::string(), bool* failed = nullptr) {
+    bool dummy = false; if (!failed) failed = &dummy;
     ws api = W(kApiUrl), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");
     if (!t.empty()) { api = t; bool h; ws pq; INTERNET_PORT po; UrlParts(t, h, testHost, po, pq); testHost = Lower(testHost); }
     std::string body; DWORD st = 0; Json j;
-    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st) || !JParse(body, j) || j.t != 5) { Log("prelauncher: release feed unavailable (http %lu)", st); return ws(); }
-    const Json* assets = j.Get("assets"); if (!assets || assets->t != 4) return ws();
+    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st) || !JParse(body, j) || j.t != 5) { Log("prelauncher: release feed unavailable (http %lu)", st); *failed = true; return ws(); }
+    const Json* assets = j.Get("assets"); if (!assets || assets->t != 4) { *failed = true; return ws(); }
     auto assetUrl = [&](const std::string& name) -> ws {
         for (auto& a : assets->a) if (a.Str("name") == name) { ws u = W(a.Str("browser_download_url")); if (AssetUrlOk(u, testHost)) return u; }
         return ws();
     };
     ws mu = assetUrl("manifest.json"); std::string mtext;
-    if (mu.empty() || !HttpGet(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("prelauncher: manifest unavailable (http %lu)", st); return ws(); }
-    Json m; if (!JParse(mtext, m) || m.t != 5) return ws();
+    if (mu.empty() || !HttpGet(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("prelauncher: manifest unavailable (http %lu)", st); *failed = true; return ws(); }
+    Json m; if (!JParse(mtext, m) || m.t != 5) { *failed = true; return ws(); }
     const Json* p = m.Get("prelauncher"); if (!p || p->t != 5) { Log("prelauncher: the latest release has no prelauncher"); return ws(); }
     std::vector<int> v; std::string file = p->Str("file"), sha = p->Str("sha256"); const Json* sz = p->Get("size");
-    if (!ParseVer(p->Str("version"), v) || file != A(kPrelauncherExeName) || !IsHex64(sha) || !sz || sz->t != 2 || sz->n <= 0 || sz->n > (32 << 20)) { Log("prelauncher: manifest entry invalid"); return ws(); }
-    ws eu = assetUrl(file); if (eu.empty()) { Log("prelauncher: asset %s missing", file.c_str()); return ws(); }
+    if (!ParseVer(p->Str("version"), v) || file != A(kPrelauncherExeName) || !IsHex64(sha) || !sz || sz->t != 2 || sz->n <= 0 || sz->n > (32 << 20)) { Log("prelauncher: manifest entry invalid"); *failed = true; return ws(); }
     std::string ver = VerStr(v), data;
+    if (!haveVer.empty() && !VerNewer(ver, haveVer)) { Log("prelauncher: %s is current (release has %s)", haveVer.c_str(), ver.c_str()); return ws(); }
+    ws eu = assetUrl(file); if (eu.empty()) { Log("prelauncher: asset %s missing", file.c_str()); *failed = true; return ws(); }
     Ui ui; if (wantUi) { g_prog.done = 0; g_prog.total = (long long)sz->n; g_prog.SetStatus(L"Getting the CoD2 Online prelauncher " + W(ver) + L" ..."); ui.Start(); }
     Log("prelauncher: downloading %s (%lld bytes)", ver.c_str(), (long long)sz->n);
     bool got = HttpGet(eu, (size_t)sz->n + 1, 60000, true, data, st);
     ui.Stop(); bool cancelled = g_prog.cancel; g_prog.cancel = false; g_prog.done = 0; g_prog.total = 0;
     uint8_t d[32]; if (got) Sha256Buf(data.data(), data.size(), d);
-    if (!got || data.size() != (size_t)sz->n || Hex(d, 32) != sha) { Log("prelauncher: download failed or hash mismatch (http %lu, %zu bytes%s)", st, data.size(), cancelled ? ", cancelled" : ""); return ws(); }
+    if (!got || data.size() != (size_t)sz->n || Hex(d, 32) != sha) { Log("prelauncher: download failed or hash mismatch (http %lu, %zu bytes%s)", st, data.size(), cancelled ? ", cancelled" : ""); *failed = true; return ws(); }
     ws dir = root + L"\\" + W(ver), stage = root + L"\\.stage-" + std::to_wstring(GetCurrentProcessId());
     RemoveTree(stage); MkDirs(stage);
     bool ok = WriteWhole(stage + L"\\" + kPrelauncherExeName, data.data(), data.size()) && WriteWhole(stage + L"\\.sha256", sha.data(), sha.size());
     if (ok) { if (DirExists(dir)) RemoveTree(dir); ok = MoveFileExW(stage.c_str(), dir.c_str(), 0) != 0; }
-    if (!ok || !PrelauncherDirOk(dir)) { Log("prelauncher: install failed (error %lu)", GetLastError()); RemoveTree(stage); return ws(); }
+    if (!ok || !PrelauncherDirOk(dir)) { Log("prelauncher: install failed (error %lu)", GetLastError()); RemoveTree(stage); *failed = true; return ws(); }
     Log("prelauncher: %s installed", ver.c_str());
     return dir + L"\\" + kPrelauncherExeName;
 }
+// --update-only: bring the installed prelauncher (root\<version>\, where a plain start and its own self-update look) up to the
+// latest release, exactly what a plain start followed by the prelauncher's self-update would do. False on a failure.
+static bool UpdatePrelauncher(bool wantUi, std::string& verOut) {
+    ws root = LocalRoot(); if (root.empty()) { Log("prelauncher: no local folder (LOCALAPPDATA not set)"); return false; }
+    root += L"\\prelauncher";
+    HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\CoD2OnlinePrelauncherGet");
+    if (mtx && WaitForSingleObject(mtx, 60000) == WAIT_TIMEOUT) { CloseHandle(mtx); mtx = nullptr; }
+    ws have = NewestInstalledPrelauncherExe(root); std::string haveVer;
+    if (!have.empty()) { ws d = have.substr(0, have.find_last_of(L'\\')); haveVer = A(d.substr(d.find_last_of(L'\\') + 1)); }
+    MkDirs(root); bool failed = false;
+    ws got = DownloadPrelauncher(root, wantUi, haveVer, &failed);
+    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    ws now = got.empty() ? have : got;
+    if (!now.empty()) { ws d = now.substr(0, now.find_last_of(L'\\')); verOut = A(d.substr(d.find_last_of(L'\\') + 1)); }
+    return !failed;
+}
+
 // True if the prelauncher was started (the launcher then exits).
 static bool OpenPrelauncher(bool wantUi, bool noNet) {
     wchar_t self[MAX_PATH * 2]; DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH * 2); if (!n || n >= MAX_PATH * 2) return false;

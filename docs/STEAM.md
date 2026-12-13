@@ -1,4 +1,4 @@
-﻿# Steam layer (src/steam)
+# Steam layer (src/steam)
 
 Lobbies, server browser, invites, rich presence and a P2P relay for CoD2 Online, on
 Spacewar (AppID 480). Plain C, no SDK headers, `steam_api.dll` loaded at runtime.
@@ -119,9 +119,16 @@ Logging goes through `params.log` (route to `Com_Printf`).
 | Client | client state `0x00609FE0` reaches 8 (active) -> `client_connected(cls.servername @0x0068A410)` (not when hosting); state < 3 -> `client_disconnected`. |
 | Shutdown | the `quit` command handler (push imm at `0x004346B2`, Com_Quit_f `0x004326C0`) is wrapped: `host_end` + `cod2steam_shutdown`, then the original. On a crash Steam drops the lobby when the process dies. |
 
-Dvars: `steam_host` (1), `steam_friendsonly` (1), `steam_joinmode` (0), `steam_publicaddr` (""),
+Dvars: `steam_host` (1), `steam_friendsonly` (1), `steam_lobbytype` (""), `steam_joinmode` (0), `steam_publicaddr` (""),
 UI: `cod2o_steam_status`, `cod2o_steam_selected`, `cod2o_steam_selpw`.
 Commands: `steam_status`, `steam_refresh`, `steam_list`, `steam_join <row>`, `steam_invite`, `connect_lobby <id>`.
+
+### Who may join the hosted lobby
+`steam_friendsonly` (saved, the menu toggle): 1 friends-only lobby, 0 public. `steam_lobbytype` (not saved, for one start, e.g. from
+TwoFly: `+set steam_lobbytype private`) wins when set: `public` (everyone sees it in the lobby browser), `friends` (friends only) or
+`private` (invite only: a private Steam lobby, joinable only through a Steam invite; also `invite`/`inviteonly`). Invite only: no
+"Join game" in the Steam friends list (rich presence `connect` cleared), lobby key `priv=1` so browsers never list it, and friends get
+in with the Invite button (`steam_invite`, Steam overlay) or Steam's friends list "Invite to game". Unknown value: logged, `steam_friendsonly` is used.
 
 ## Menu: "Steam" tab in the original server browser
 

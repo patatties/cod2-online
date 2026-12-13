@@ -42,7 +42,7 @@ typedef struct cod2steam_server_info {
     int            max_players;
     int            password;       /* 1 if g_password set */
     int            dedicated;      /* 1 = dedicated server the player hosts */
-    int            friends_only;   /* 1 = friends-only lobby, 0 = public */
+    int            friends_only;   /* 0 = public, 1 = friends-only lobby, 2 = invite only (private lobby) */
     unsigned short port;           /* server UDP port (net_port) */
     char           public_addr[64];/* optional "a.b.c.d:port" if known (cvar), else "" */
     char           lan_addr[64];   /* optional; "" -> auto-detected LAN IPv4 + port */

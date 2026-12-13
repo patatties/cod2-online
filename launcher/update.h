@@ -266,7 +266,7 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
 // Pinned version (--mod-version X, chosen in the prelauncher): use exactly X. X == the payload's mod (or older) -> the payload's
 // own files (no overlay). Else the installed mod\X\, else download release vX (releases/tags/vX) and install it.
 // No newer version is installed while pinned. Failure -> logged, falls back to the payload's mod.
-static bool PinnedVersion(const ws& modRoot, const std::string& baseVer, const std::string& pin0, bool wantUi, bool noNet, ModDir& active) {
+static bool PinnedVersion(const ws& modRoot, const std::string& baseVer, const std::string& pin0, bool wantUi, bool noNet, ModDir& active, bool* failed = nullptr) {
     std::vector<int> pv; if (!ParseVer(pin0, pv)) { Log("update: pinned version '%s' unreadable, ignored", pin0.c_str()); return false; }
     std::string pin = VerStr(pv);
     if (!VerNewer(pin, baseVer)) { Log("update: pinned to %s = the payload's own mod (%s)", pin.c_str(), baseVer.c_str()); return false; }
@@ -285,30 +285,33 @@ static bool PinnedVersion(const ws& modRoot, const std::string& baseVer, const s
         ok = FindInstalled(modRoot, baseVer, active, false, pin);
     }
     if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
-    if (!ok) Log("update: pinned mod %s unavailable, using the payload's mod %s", pin.c_str(), baseVer.c_str());
+    if (!ok) { Log("update: pinned mod %s unavailable, using the payload's mod %s", pin.c_str(), baseVer.c_str()); if (failed) *failed = true; }
     return ok;
 }
 
-static bool UpdateCheck(const ws& modRoot, const std::string& baseVer, bool wantUi, bool noUpdate, ModDir& active, const std::string& pin = std::string()) {
-    if (!pin.empty()) return PinnedVersion(modRoot, baseVer, pin, wantUi, noUpdate, active);
+// failed (optional, for --update-only): set when the check, download or install went wrong (offline, bad download, busy).
+static bool UpdateCheck(const ws& modRoot, const std::string& baseVer, bool wantUi, bool noUpdate, ModDir& active, const std::string& pin = std::string(),
+                        bool* failed = nullptr) {
+    if (!pin.empty()) return PinnedVersion(modRoot, baseVer, pin, wantUi, noUpdate, active, failed);
     bool have = FindInstalled(modRoot, baseVer, active, false);
     if (noUpdate) { Log("update: disabled, using mod %s", have ? active.ver.c_str() : baseVer.c_str()); return have; }
     ws api = W(kApiUrl), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");   // test aid: fake release feed on 127.0.0.1
     if (!t.empty()) { api = t; bool h; ws pq; INTERNET_PORT po; UrlParts(t, h, testHost, po, pq); testHost = Lower(testHost); Log("update: test feed %s", A(t).c_str()); }
     HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\CoD2OnlineUpdate");
-    if (mtx && WaitForSingleObject(mtx, 15000) == WAIT_TIMEOUT) { CloseHandle(mtx); mtx = nullptr; Log("update: another launcher is updating"); return have; }
+    if (mtx && WaitForSingleObject(mtx, 15000) == WAIT_TIMEOUT) { CloseHandle(mtx); mtx = nullptr; Log("update: another launcher is updating"); if (failed) *failed = true; return have; }
     bool installed = FindInstalled(modRoot, baseVer, active, true);   // re-read under the lock (another launcher may have finished), and prune
     DWORD t0 = GetTickCount(); std::string body; DWORD st = 0;
     std::string cur = installed ? active.ver : baseVer;
-    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st)) { Log("update: feed unavailable (http %lu), using mod %s", st, cur.c_str()); }
+    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st)) { Log("update: feed unavailable (http %lu), using mod %s", st, cur.c_str()); if (failed) *failed = true; }
     else {
         Json j; std::vector<int> v;
-        if (!JParse(body, j) || j.t != 5 || !ParseVer(j.Str("tag_name"), v)) Log("update: feed unreadable");
+        if (!JParse(body, j) || j.t != 5 || !ParseVer(j.Str("tag_name"), v)) { Log("update: feed unreadable"); if (failed) *failed = true; }
         else if (!VerNewer(VerStr(v), cur)) Log("update: mod %s is current (latest %s)", cur.c_str(), VerStr(v).c_str());
         else {
             Log("update: %s -> %s available", cur.c_str(), VerStr(v).c_str());
             ModDir nd;
             if (InstallRelease(j, modRoot, cur, testHost, wantUi, t0, nd)) { Log("update: installed mod %s", nd.ver.c_str()); installed = FindInstalled(modRoot, baseVer, active, true); }
+            else if (failed) *failed = true;
         }
     }
     if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }

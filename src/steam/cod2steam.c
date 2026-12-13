@@ -456,13 +456,24 @@ static void set_kv_int(const char *key, int v)
     set_kv(key, b);
 }
 
+/* cod2steam_server_info.friends_only: 0 public, 1 friends only, 2 invite only (private lobby). */
+static int lobby_type_of(int friends_only)
+{
+    return friends_only == 2 ? k_ELobbyTypePrivate : friends_only ? k_ELobbyTypeFriendsOnly : k_ELobbyTypePublic;
+}
+
 static void update_host_presence(void)
 {
     char b[160];
     _snprintf(b, sizeof b - 1, "Hosting %s %s (%d/%d)", S.hi.map, S.hi.gametype, S.hi.players, S.hi.max_players);
     b[sizeof b - 1] = 0;
     F.FR_SetRichPresence(S.fr, "status", b);
-    if (S.host_lobby) {
+    if (S.host_lobby && S.hi.friends_only == 2) {
+        /* invite only: no "Join game" in the friends list; friends get in through a Steam invite (cod2steam_invite_overlay) */
+        F.FR_SetRichPresence(S.fr, "connect", "");
+        F.FR_SetRichPresence(S.fr, "steam_player_group", "");
+        F.FR_SetRichPresence(S.fr, "steam_player_group_size", "");
+    } else if (S.host_lobby) {
         _snprintf(b, sizeof b - 1, "+connect_lobby %llu", S.host_lobby);
         b[sizeof b - 1] = 0;
         F.FR_SetRichPresence(S.fr, "connect", b);
@@ -496,6 +507,7 @@ static void push_lobby_data(void)
     _snprintf(b, 31, "%llu", S.self); b[31] = 0;
     set_kv("host", b);
     set_kv_int("relay", tun_host_active() ? 1 : 0);
+    set_kv_int("priv", S.hi.friends_only == 2 ? 1 : 0);   /* invite only: browsers skip it (add_entry) */
     if (S.nu) {
         SteamNetworkPingLocation_t loc;
         if (F.NU_GetLocalPingLocation(S.nu, &loc) >= 0.0f) {
@@ -505,7 +517,7 @@ static void push_lobby_data(void)
         }
     }
     {
-        int type = S.hi.friends_only ? k_ELobbyTypeFriendsOnly : k_ELobbyTypePublic;
+        int type = lobby_type_of(S.hi.friends_only);
         if (type != S.lobby_type) { F.MM_SetLobbyType(S.mm, S.host_lobby, type); S.lobby_type = type; }
     }
     update_host_presence();
@@ -513,7 +525,7 @@ static void push_lobby_data(void)
 
 static void start_create(void)
 {
-    S.lobby_type = S.hi.friends_only ? k_ELobbyTypeFriendsOnly : k_ELobbyTypePublic;
+    S.lobby_type = lobby_type_of(S.hi.friends_only);
     S.create_retry_at = 0;
     S.create_call = F.MM_CreateLobby(S.mm, S.lobby_type, LOBBY_MEMBERS);
     if (!S.create_call) S.create_retry_at = GetTickCount() + CREATE_RETRY_MS;
@@ -612,6 +624,7 @@ static void add_entry(cod2steam_id lobby, int friend_hint)
     cod2steam_lobby_entry e;
     int i;
     if (!read_lobby(lobby, &e)) return;
+    if (atoi(ld(lobby, "priv"))) return;   /* invite-only lobby: joined through a Steam invite, never listed */
     if (friend_hint) e.friend_lobby = 1;
     for (i = 0; i < S.n_entries; i++)
         if (S.entries[i].lobby == lobby) {
@@ -770,7 +783,7 @@ static void on_call_result(SteamAPICall_t call, int id, void *data, bool failed)
         if (!failed && r->m_eResult == k_EResultOK) {
             if (!S.hosting) { F.MM_LeaveLobby(S.mm, r->m_ulSteamIDLobby); return; }
             S.host_lobby = r->m_ulSteamIDLobby;
-            S.lobby_type = S.hi.friends_only ? k_ELobbyTypeFriendsOnly : k_ELobbyTypePublic;
+            S.lobby_type = lobby_type_of(S.hi.friends_only);
             F.MM_SetLobbyJoinable(S.mm, S.host_lobby, true);
             push_lobby_data();
             push_event(COD2STEAM_EV_LOBBY_CREATED, S.host_lobby, 0, NULL, "lobby created");

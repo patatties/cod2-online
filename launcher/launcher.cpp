@@ -559,6 +559,75 @@ static void GenerateMenus(const Payload& p, const ws& root, const ws& iwdDir) {
     if (menupatch::Generate({iwdDir}, root + L"\\patches", root + L"\\" + rel, Log)) Log("menus: ready in %lu ms", GetTickCount() - t0);
 }
 
+// ------------------------------------------------------------------ state in Documents\My Games\CoD2-Online
+// Same folder as the patch DLL's fs_homepath and the prelauncher (COD2ONLINE_HOME overrides, for tests).
+static ws HomeDir() {
+    ws h = EnvVar(L"COD2ONLINE_HOME");
+    if (h.empty()) {
+        PWSTR docs = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_CREATE, nullptr, &docs)) && docs) h = ws(docs) + L"\\My Games\\CoD2-Online";
+        CoTaskMemFree(docs);
+        if (h.empty()) { ws up = EnvVar(L"USERPROFILE"); if (!up.empty()) h = up + L"\\Documents\\My Games\\CoD2-Online"; }
+    }
+    while (!h.empty() && (h.back() == L'\\' || h.back() == L'/')) h.pop_back();
+    return h;
+}
+// mod-version.txt: the mod version this exe starts (the newest installed update, or the payload's own mod). Read by TwoFly.
+static void WriteModVersionFile(const std::string& ver) {
+    ws h = HomeDir(); if (h.empty() || ver.empty()) return;
+    MkDirs(h); std::string t = ver + "\r\n";
+    HANDLE f = CreateFileW((h + L"\\mod-version.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) { Log("mod-version.txt: cannot write (error %lu)", GetLastError()); return; }
+    DWORD w; WriteFile(f, t.data(), (DWORD)t.size(), &w, nullptr); CloseHandle(f);
+}
+// One line per --update-only run in logs\update.log (the game's own log folder).
+static void UpdateLogLine(const std::string& line) {
+    ws h = HomeDir(); if (h.empty()) return;
+    MkDirs(h + L"\\logs");
+    SYSTEMTIME t; GetLocalTime(&t); char b[64];
+    sprintf_s(b, "%04d-%02d-%02d %02d:%02d:%02d ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    std::string s = b + line + "\r\n";
+    HANDLE f = CreateFileW((h + L"\\logs\\update.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD w; WriteFile(f, s.data(), (DWORD)s.size(), &w, nullptr); CloseHandle(f);
+}
+
+// ------------------------------------------------------------------ --update-only
+// Runs the normal self-update (launcher in place, mod package, prelauncher) and exits; never starts the game or the
+// prelauncher, never shows a message box (a progress window only while downloading, none with --no-ui).
+// Exit code: 0 up to date or updated, 1 an update failed (offline, bad download), 2 updates are off (--no-update, or an
+// exe without a game payload, which has nothing to update). docs\LAUNCHER.md "Update only".
+static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bool ui, bool noUpdate, const std::string& pinVer) {
+    auto finish = [](int code, const std::string& what) {
+        Log("update-only: exit %d: %s", code, what.c_str());
+        UpdateLogLine(std::string("update-only (launcher ") + LAUNCHER_VERSION + "): exit " + std::to_string(code) + ": " + what);
+        return code;
+    };
+    if (noUpdate) return finish(2, "updates are off (--no-update)");
+    if (!hasPayload) return finish(2, "updates are off: this exe has no game payload (development launcher)");
+    bool launcherFailed = false;
+    CleanSelfUpdateLeftovers(p.exe);
+    if (EnvVar(L"COD2O_LAUNCHER_UPDATED").empty()) {
+        DWORD code = 0;
+        // a newer launcher was put in place and has run this same --update-only (mod + prelauncher): its exit code is ours
+        if (LauncherSelfUpdate(p, cacheRoot, ui, code, &launcherFailed)) return (int)code;
+    }
+    size_t sl = cacheRoot.find_last_of(L'\\'); ws modRoot = (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod";
+    std::string base = p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion;
+    ModDir active; bool modFailed = false;
+    bool have = UpdateCheck(modRoot, base, ui, false, active, pinVer, &modFailed);
+    std::string modVer = have ? active.ver : base;
+    WriteModVersionFile(modVer);
+    std::string plVer; bool plOk = UpdatePrelauncher(ui, plVer);
+    std::string state = "launcher " + std::string(LAUNCHER_VERSION) + ", mod " + modVer + ", prelauncher " + (plVer.empty() ? std::string("none") : plVer);
+    std::string why;
+    if (launcherFailed) why += "launcher update failed; ";
+    if (modFailed) why += "mod update failed; ";
+    if (!plOk) why += "prelauncher update failed; ";
+    if (!why.empty()) return finish(1, why + "now " + state);
+    return finish(0, "up to date: " + state);
+}
+
 // ------------------------------------------------------------------ main
 static void Die(bool ui, const std::string& msg) {
     Log("ERROR: %s", msg.c_str());
@@ -572,7 +641,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (AttachConsole(ATTACH_PARENT_PROCESS)) g_out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     }
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false, detectOnly = false, noPrelauncher = false;
+    bool verifyOnly = false, noUi = false, repair = false, sp = false, wantUi = true, noUpdate = false, detectOnly = false, noPrelauncher = false, updateOnly = false;
     mode::Forced forced = mode::kAuto;
     ws cacheOverride, gameDirOverride, pass; std::string pinVer;
     for (int i = 1; i < argc; i++) {
@@ -583,7 +652,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else if (a == L"--detect-only") { detectOnly = true; noUi = true; }
         else if (a == L"--no-ui") noUi = true;
         else if (a == L"--no-update") noUpdate = true;
-        else if (a == L"--no-prelauncher") noPrelauncher = true;   // start the game directly (prelaunch.h)
+        else if (a == L"--no-prelauncher") noPrelauncher = true;
+        else if (a == L"--update-only") updateOnly = true;          // update launcher/mod/prelauncher and exit (UpdateOnly)   // start the game directly (prelaunch.h)
         else if (a == L"--repair") repair = true;
         else if (a == L"--sp") sp = true;
         else if (a == L"--mp") sp = false;
@@ -598,6 +668,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     ws cacheRoot = cacheOverride;
     if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }
     while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
+    if (updateOnly) return UpdateOnly(p, hasPayload, cacheRoot, !noUi, noUpdate, pinVer);
     // Launcher self-update (payload exe only): rebuild this exe with the release's launcher stub, run it, pass its exit code on.
     if (hasPayload) {
         CleanSelfUpdateLeftovers(p.exe);
@@ -624,6 +695,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         bool skipNet = noUpdate || (verifyOnly && EnvVar(L"COD2O_TEST_UPDATE_URL").empty());
         haveMod = UpdateCheck(modRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod, pinVer);
         if (haveMod) for (auto& f : activeMod.files) g_overlay.push_back(Lower(W(f.path)));
+        if (!verifyOnly && !detectOnly) WriteModVersionFile(haveMod ? activeMod.ver : (p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion));
     }
 
     ws gameDir, extra; bool steamMode = false;

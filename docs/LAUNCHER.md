@@ -1,4 +1,4 @@
-﻿# CoD2 Online launcher + packer
+# CoD2 Online launcher + packer
 
 `CoD2Online.exe` = native x86 launcher stub (`launcher\`) + payload appended as PE overlay (built by `tools\pack`).
 No runtime dependencies; compression is the Windows Compression API (LZMS), hashes are CNG SHA-256.
@@ -33,7 +33,8 @@ file's SHA-256, so the id changes with any content change. Paths are validated (
 
 Launcher flags (consumed, not passed to the game): `--verify-only` (extract/hash everything, do not start; no UI), `--repair` (hash all existing files and re-extract bad ones),
 `--no-ui`, `--no-update`, `--sp`, `--mp`, `--cache-dir <p>`, `--game-dir <p>` (Steam install override), `--version`,
-`--lan` (force LAN mode), `--steam` (force Steam mode), `--detect-only` (log the mode decision, start nothing).
+`--lan` (force LAN mode), `--steam` (force Steam mode), `--detect-only` (log the mode decision, start nothing),
+`--update-only` (launcher >= 0.2.3: update launcher, mod and prelauncher, then exit; see "Update only").
 `--mod-version X` (launcher >= 0.2.0, set by the prelauncher, docs\PRELAUNCHER.md): use exactly mod X: the payload's own files if X is its version (or older), else the installed
 `mod\X\`, else release `vX` is downloaded (`releases/tags/vX`, same checks as an update). No newer version is installed while pinned; a pinned dir is never pruned. Not available -> logged, payload's mod.
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
@@ -114,6 +115,21 @@ Peter (2026-12-11): the single exe updates itself in place, like his other games
   Every failure: logged, the old launcher carries on.
 - Bootstrapping: exes from before launcher 0.2.2 cannot update themselves; replace those once by hand.
 - Tests: `-Mode update` step 10 (padded stub announced as 9.0.0; `COD2O_TEST_SELFUPDATE=1` allows it with `--no-ui`).
+
+## Update only (`--update-only`, launcher 0.2.3+, for TwoFly)
+`CoD2Online.exe --update-only` runs the normal self-update and exits: never the game, never the prelauncher, never a message box.
+- Same checks, files and places as a normal start: the launcher in place (as above; the new exe finishes the run with the same
+  command line), the mod package into `%LOCALAPPDATA%\CoD2-Online\mod\<version>\`, and the prelauncher into
+  `%LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\` when the release has a newer one. Nothing is extracted, nothing is started.
+- A progress window only while something downloads; `--update-only --no-ui` shows no window at all.
+- Exit code: `0` up to date or updated, `1` an update failed (offline, bad download, busy), `2` updates are off (`--no-update`,
+  or an exe without a game payload, which has nothing to update). `--mod-version X` works as at a normal start.
+- One line per run in `Documents\My Games\CoD2-Online\logs\update.log`, e.g.
+  `2026-12-13 18:00:00 update-only (launcher 0.2.3): exit 0: up to date: launcher 0.2.3, mod 0.1.13, prelauncher 0.3.0`.
+- `Documents\My Games\CoD2-Online\mod-version.txt` holds the mod version the exe starts (the newest installed update, else the
+  payload's mod); written by `--update-only` and by every normal start. TwoFly reads it (profile `versionFile`).
+- An exe older than launcher 0.2.3 does not know the switch (it would start the game): it gets 0.2.3 at its next normal start.
+- Tests: `run_background_test.ps1 -Mode update` step 11.
 
 ## Prelauncher (launcher\prelaunch.h)
 A plain start of `CoD2Online.exe` (no arguments, UI allowed) opens `CoD2Online-Prelauncher.exe` with `--game-exe <this exe>`

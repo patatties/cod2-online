@@ -57,7 +57,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log), framepacing (vsync fix at device creation/reset + fps and frame-time log) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -167,6 +167,8 @@ the same addresses: its .text and .data are byte-identical to the Steam exe's un
 | `0x0068A410` | cls.servername (last `connect` address) |
 | `0x004324C0` / `0x00435276` | Com_Error(code, fmt, ...) cdecl (1 = ERR_DROP: error popup) / its setjmp in the main loop around the frame body |
 | `0x0040D5B0` | CL_Disconnect_f (client states 0-2 = not connected; 3 connecting, 4 challenging, 5 connected, 7 primed, 8 active) |
+| `0x0040D780` | `vid_restart` command handler (exits early on a listen server, shuts the client renderer down and up again) |
+| `0x004340CC` | `com_maxfps` registration (`Dvar_RegisterInt`, default 85, 0..1000, flags 0x1001; 0 = uncapped) |
 | `0x004346B2` / `0x004326C0` | `push` imm of the `quit` handler / Com_Quit_f |
 | `0x00B1A4A0` | dvar_t* fs_cdpath (INIT, read-only pak path, used by the launcher fallback) |
 | `0x004CF2E0` / `0x004CF1A0` | CG_CalcFov (replaced, widescreen.cpp) / CG_GetViewFov (float in st0: cg_fov, ADS, * cg_fovScale, >= cg_fovMin) |
@@ -195,6 +197,13 @@ gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 | `0x00012D64` / `0x00012C50` | call / R_SetWndParms(parms @ esi): `r_mode` "WxH", `r_displayRefresh`, fullscreen = 1 |
 | `0x001CE80C` | dvar_t* r_aspectRatio (enum auto / standard / wide 16:10 / wide 16:9) |
 | `0x001D1BF8` | IDirect3DDevice9* (testmode.cpp back-buffer screenshot) |
+| `0x000114F0` | `R_BuildPresentParms(parms @ esi, GfxWindowParms @ ebx)`: fills `D3DPRESENT_PARAMETERS` (A8R8G8B8, 1 back buffer, MSAA from r_aaSamples, DISCARD, `Windowed = !fullscreen`, D24S8, Flags 0, RefreshInHz = fullscreen ? hz : 0, `PresentationInterval` = r_swapInterval != 0 ? ONE (1) : IMMEDIATE (0x80000000)) |
+| `0x00012730` | `R_CreateDevice`: `IDirect3D9::CreateDevice` (vtable `+0x40`), adapter `0x101D1BFC`, BehaviorFlags 0x40/0x44 (`D3DCREATE_MULTITHREADED` when `r_smp_backend_allowed`), 20 retries x Sleep(100), device stored at `0x101D1BF8` |
+| `0x00012910` | R_Init part 2 (after R_CreateWindow): registers `r_smp_backend_allowed`, builds present parms, calls `R_CreateDevice`, R_SetVidInfo, R_InitRenderState |
+| `0x00013800` | `R_ResetDevice`: same present parms, `IDirect3DDevice9::Reset` (vtable `+0x40`), called from R_RecoverLostDevice `0x13960` (`TestCooperativeLevel`; on `D3DERR_DEVICENOTRESET`) |
+| `0x00033F10`..`0x00033F3D` | frame swap: `IDirect3DSwapChain9::Present` (vtable `+0x0C`, all-null rects) on the implicit swap chain at `0x101D4940 + i*16`; failure `D3DERR_DEVICENOTRESET` sets the lost flag `0x101D492C` |
+| `0x0000B198` / `0x001CE7E4` | registration (flags 0x2021 = ARCHIVE\|LATCH\|RENDERER, default 0, int) / dvar_t* `r_swapInterval`; read only at `0x11510` in `R_BuildPresentParms`, so it needs `vid_restart` |
+| `0x0000B16A` / `0x001CE698` | registration (flags 0x2000 = RENDERER, default 1, int) / dvar_t* `r_smp_backend` |
 
 Sources: own disassembly (dumpbin of the unpacked image) cross-checked with CoD2x
 (`src/mss32/symbols_cod2mp_s.h`, `hook.cpp`, `window.cpp`, `src/shared/*.h`).
@@ -213,6 +222,15 @@ variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
 `COD2ONLINE_VFS_EXE=<repack exe>` and `COD2ONLINE_VFS_ROOT=<loader folder>` (set by the full VFS repack launcher; absent in the TwoFly/loose-mod paths so the game reads from the real game folder): `vfs::install` reads the trailer/index from the repack exe, opens the `.bin` parts and hooks the main module's kernel32 file APIs (`CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`, `GetFileSize(Ex)`, `GetFileInformationByHandle`, `CloseHandle`, `CreateFileMappingA/W`, `MapViewOfFile(Ex)`, `UnmapViewOfFile`, `GetFileAttributesA/W/ExA/ExW`, `FindFirstFileA/W`, `FindNextFileA/W`, `FindClose`, `CreateDirectoryA/W`). Virtual handles are real disk handles (a CreateFile on the repack exe, not an Event); physical files in the loader folder win over archive entries; `FindFirstFile` merges physical and virtual children (so the generated `main\zz_cod2online.iwd` is seen next to the virtual stock iwds); write-opens inside the loader folder materialize the archive file into the temp folder; everything else (`fs_homepath` = `Documents\My Games\CoD2-Online`) is real disk. Only the main module's IAT is patched (no Toolhelp sweep of all modules). Log: `vfs active: root ..., N files, M bins, repack X, mod Y` and `vfs open <rel> (<size> bytes)` for the first unique opens.
+
+Steam exe IAT note (0.2.3): the unpacked SteamStub image leaves a minimal in-memory import directory (only the stub's
+4 kernel32 functions, with `OriginalFirstThunk == FirstThunk` holding resolved addresses). The VFS IAT walk now ignores
+non-RVA thunk values and matches by resolved address; when the directory does not list a game import, `PatchIat` falls
+back to the fixed kernel32 IAT slot RVAs of the official exe (`kKernel32Slots`: CreateFileA, ReadFile, SetFilePointer,
+CloseHandle, GetFileAttributesA, FindFirstFileA, FindNextFileA, FindClose, CreateDirectoryA) and only patches a slot
+whose current value equals the expected kernel32 export. Before 0.2.3 the walk dereferenced a resolved address as a
+name RVA and crashed with 0xC0000005 right after `vfs active` in Steam mode (the retail-exe LAN test passed). Log:
+`vfs: 9 IAT hooks installed on the main module`, optional `vfs: IAT slot fallback for ... at +0x...`.
 
 ## Log files (what to collect)
 

@@ -177,6 +177,9 @@ static std::vector<ws> SplitArgs(const ws& s) {
     if (v) LocalFree(v); return r;
 }
 // Borderless fullscreen = a window at exactly monitor size (the mod makes that a borderless popup, docs\FIXES.md row 8/18).
+// Default off: in a window that covers the monitor Windows presents through DWM's direct-flip path, which does not wait
+// for the vertical blank, so 'Sync Every Frame' (r_swapInterval 1) tears there; in exclusive fullscreen it works.
+// docs\FIXES.md row 24.
 static ws MonitorSize() {
     HMONITOR m = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY); MONITORINFO mi = {sizeof mi};
     if (!GetMonitorInfoW(m, &mi)) return L"1920x1080";
@@ -582,7 +585,7 @@ static void BuildUi() {
     HWND mode = Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 130, 294, 260, 200, IDC_MODE), 0, 2);
     ComboBox_AddString(mode, L"Automatic (Steam when possible)"); ComboBox_AddString(mode, L"Steam"); ComboBox_AddString(mode, L"LAN / IP (own CD key)");
     ComboBox_SetCurSel(mode, std::min(2, std::max(0, _wtoi(IniGet(L"mode", L"0").c_str()))));
-    Anch(Check(L"Borderless fullscreen", 26, 326, 250, IDC_BORDERLESS, IniGet(L"borderless", L"1") == L"1"), 0, 2);
+    Anch(Check(L"Borderless fullscreen", 26, 326, 250, IDC_BORDERLESS, IniGet(L"borderless", L"0") == L"1"), 0, 2);
     Anch(Check(L"Create debug logs (needed to send logs with FEEDBACK)", 290, 326, 400, IDC_DEBUG, IniGet(L"debug", L"1") == L"1"), 0, 2);
     Anch(Check(L"Skip this window from now on (hold Shift while starting to see it again)", 26, 350, 664, IDC_SKIP, IniGet(L"skip_window", L"0") == L"1"), 0, 2);
     Anch(Label(L"Extra options:", 26, 382, 100), 0, 2);

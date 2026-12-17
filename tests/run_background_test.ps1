@@ -88,7 +88,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -1006,6 +1006,27 @@ if (Want "repack") {
     $homeFiles = @(Get-ChildItem $home_ -Recurse -File -ErrorAction SilentlyContinue)
     $homeMB = [Math]::Round((($homeFiles | Measure-Object Length -Sum).Sum) / 1MB, 2)
     Check ($homeMB -lt 20) "My Games folder stays small ($homeMB MB, $($homeFiles.Count) files)"
+    # Steam exe + VFS repack: the SteamStub image's in-memory import directory is the stub's own tiny kernel32 table
+    # (OriginalFirstThunk == FirstThunk, resolved addresses); the old VFS IAT walk dereferenced those as name RVAs and
+    # crashed with 0xC0000005 right after "vfs active". Needs the Steam client (SteamStub DRM), same as `client`.
+    if (Test-SteamRunning) {
+        $homeS = Join-Path $TestRoot "home-repack-steam"; if (Test-Path $homeS) { Remove-Item $homeS -Recurse -Force }
+        $logS = Join-Path $rp "launcher-steam.log"; Remove-Item $logS -ErrorAction SilentlyContinue
+        if (Test-Path $tempGame) { Remove-Item $tempGame -Recurse -Force }
+        $resS = Invoke-Hidden (Join-Path $rp "CoD2Online.exe") "--steam --no-ui --no-update --cache-dir `"$cache`" $common +set logfile 2 +set r_fullscreen 0 +set r_customMode 3440x1440 +wait 800 +quit" $boot @{ COD2ONLINE_HOME = $homeS; COD2ONLINE_HEADLESS = "1"; COD2ONLINE_TESTMODE = "1"; COD2O_LAUNCHER_LOG = $logS } -Game
+        $ls = if (Test-Path $logS) { Get-Content $logS -Raw } else { "" }
+        $gs = if (Test-Path (Join-Path $homeS "cod2online.log")) { Get-Content (Join-Path $homeS "cod2online.log") -Raw } else { "" }
+        ($gs -split "`n" | Where-Object { $_ -match "vfs active|IAT|r_customMode|aspect ratio|version display|patching done" } | Select-Object -First 30) | ForEach-Object { Write-Host "  | $($_.TrimEnd())" }
+        Check ($resS -like "exit:*") "steam VFS repack: Steam-mode game started and exited cleanly ($resS)"
+        Check ($ls -match "start \(steam mode\)" -and $ls -match "CoD2MP_s\.exe .*\+set logfile 2") "steam VFS repack: launcher started CoD2MP_s.exe in steam mode"
+        Check ($gs -match "vfs active: .*80 files, 2 bins" -and $gs -match "vfs: 9 IAT hooks installed on the main module") "steam VFS repack: VFS active and all kernel32 IAT hooks installed despite the SteamStub import table"
+        Check ($gs -match "vfs open main.iw_[0-9]+") "steam VFS repack: iwds served from the .bin parts"
+        Check ($gs -match "r_customMode: window 3440x1440 instead of r_mode" -and $gs -match "aspect ratio: 3440x1440 -> 2\.3889") "steam VFS repack: 3440x1440 window + exact 21:9 aspect ratio"
+        Check ($gs -match "menu: version display patched" -and $gs -match "steam: init online") "steam VFS repack: main menu reached and Steam layer online"
+        Check (-not (Test-Path $tempGame)) "steam VFS repack: temporary loader folder removed after exit"
+        Check (-not (Test-Path $cache)) "steam VFS repack: no persistent cache dir created"
+        Remove-Item $homeS -Recurse -Force -ErrorAction SilentlyContinue
+    } else { Skip "steam VFS repack (Steam client not running)" }
     $vr = Invoke-Hidden (Join-Path $rp "CoD2Online.exe") "--verify-only --no-ui --no-update --cache-dir `"$cache`"" $boot @{ COD2O_LAUNCHER_LOG = $log }
     $ltext2 = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
     Check ($vr -eq "exit:0" -and $ltext2 -match "verify OK: trailer, index, mod blob and 2 data part") "repack --verify-only: trailer, index, mod blob and both .bin SHA-256 hashes OK"
@@ -1068,6 +1089,66 @@ elseif (Want "lan") {
     Check ($console -and (Get-Content $console[0].FullName -Raw) -match "CoD2 Online v$version") "cod2o_info output in console_mp.log"
     Check ($r.New.Count -eq 0) "nothing written into the game folder$(if ($r.New.Count) { ': ' + ($r.New -join ', ') })"
     Show-Log $r.Log
+}
+
+# Frame pacing / vsync (FIXES #24): present parameters at device creation (windowed offscreen runs, no Steam needed)
+# and the frame-time log: r_swapInterval 1 -> D3DPRESENT_INTERVAL_ONE is requested and reported back by the driver,
+# r_swapInterval 0 -> IMMEDIATE; per-second / summary lines and the cod2o_fps command. Exclusive fullscreen cannot
+# be created on an offscreen window (test mode always makes the window windowed), so only the windowed path runs.
+if ((Want "fpslog") -and -not $script:haveRetail) { Skip "fpslog ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "fpslog") {
+    Write-Host "== fpslog: windowed (borderless) with r_swapInterval 1, uncapped"
+    $cfg = @("wait 300", "cod2o_fps", "wait 1000", "cod2o_fps", "wait 200", "quit")
+    $r = Invoke-Game "home-fpslog" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 0 +set cod2o_fpslog 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 1, r_fullscreen 0 (windowed)"
+    Check ($r.Log -match "framepacing: create dvars: .* com_maxfps=0 .* r_smp_backend=1 ") "at device creation: com_maxfps 0 (uncapped), r_smp_backend 1"
+    Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x00000001 \(ONE\) \(r_swapInterval=1\) SwapEffect=1 BackBuffer=640x480 fmt=21 count=1") "windowed device: D3DPRESENT_INTERVAL_ONE is requested by the renderer"
+    Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x00000001 \(ONE\)") "driver reports D3DPRESENT_INTERVAL_ONE back (GetPresentParameters)"
+    Check ($r.Log -match "framepacing: device vtable \S+ hooked \(Present=ok Reset=ok\)") "device Present/Reset hooked"
+    Check ($r.Log -match "framepacing: swap chain vtable \S+ hooked \(Present ok\)") "swap chain Present hooked"
+    Check ($r.Log -match "framepacing: first frame presented via IDirect3DSwapChain9::Present") "frames arrive through IDirect3DSwapChain9::Present"
+    Check ($r.Log -match "framepacing: per second: [\d.]+ s, \d+ frames: avg [\d.]+ fps \([\d.]+ ms\), 1% low [\d.]+ fps") "per-second frame-time line (avg fps, 1% low, min/max, display Hz)"
+    Check ($r.Log -match "framepacing: per second: .*display \d+ Hz, vsync ") "frame-time line names the display refresh and the vsync verdict"
+    Check ($r.Log -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps summary command"
+    $cc = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
+    $ct = if ($cc) { Get-Content $cc[0].FullName -Raw } else { "" }
+    Check ($ct -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps prints to the console (console_mp.log)"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|cod2o_fps|error" })
+
+    Write-Host "== fpslog: windowed (borderless) with r_swapInterval 0"
+    $r = Invoke-Game "home-fpslog0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 0 +set cod2o_fpslog 1 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 0"
+    Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\) \(r_swapInterval=0\)") "windowed device, vsync off: D3DPRESENT_INTERVAL_IMMEDIATE"
+    Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\)") "driver reports IMMEDIATE back"
+    Check ($r.Log -notmatch "framepacing: device create: PresentationInterval 0x") "no interval override when r_swapInterval is 0"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|error" })
+
+    Write-Host "== fpslog: windowed with r_swapInterval 1 and a low com_maxfps cap (saved config / 85 default)"
+    $cfg = @("wait 200", "cod2o_fps", "wait 300", "quit")
+    $r = Invoke-Game "home-fpslogcap" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 30 +set cod2o_fpslog 0 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 .* com_maxfps=30 ") "at device creation the cap is still 30"
+    Check ($r.Log -match "framepacing: com_maxfps 30 -> 0 \(vsync on, display 60 Hz\)") "vsync on, cap below the display refresh: com_maxfps 30 raised to 0 (uncapped) automatically"
+    Check ($r.Log -notmatch "framepacing: com_maxfps 0 -> ") "no second adjustment once it is 0"
+    $pc = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+    Check ($pc -and (Get-Content $pc[0].FullName -Raw) -match 'seta com_maxfps "0"') "config_mp.cfg now has the adjusted com_maxfps"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|cod2o_fps|error" })
+
+    Write-Host "== fpslog: windowed with r_swapInterval 1 and com_maxfps above the display refresh (must stay)"
+    $r = Invoke-Game "home-fpslogcaphi" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 90 +set cod2o_fpslog 0 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 .* com_maxfps=90 ") "vsync on: a cap at or above the refresh stays (90 on a 60 Hz display)"
+    Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync on: no adjustment when the cap is already at or above the refresh"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
+
+    Write-Host "== fpslog: windowed with r_swapInterval 0 and com_maxfps 30 (cap must stay)"
+    $r = Invoke-Game "home-fpslogcap0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 30 +set cod2o_fpslog 0 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 .* com_maxfps=30 ") "vsync off: com_maxfps stays 30"
+    Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync off: no com_maxfps adjustment"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

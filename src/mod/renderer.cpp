@@ -268,6 +268,7 @@ static IDirect3D9* WINAPI hookDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = g_direct3DCreate9(sdk);
     d3d = mod_testmode::wrapDirect3D(d3d);  // tests only: simulates the Steam overlay's wrapper
     if (d3d) hookModeVtable(d3d);
+    mod_framepacing::onDirect3D(d3d);       // vsync fix + frame-time log: hooks CreateDevice on the same vtable
     return d3d;
 }
 

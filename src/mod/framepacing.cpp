@@ -1,0 +1,544 @@
+// Frame pacing / vsync diagnostics and fix (FIXES.md row 24).
+//
+// What the renderer does (gfx_d3d_mp_x86_s.dll, see docs\ARCHITECTURE.md):
+//  - R_BuildPresentParms (gfx+0x114F0) fills the D3DPRESENT_PARAMETERS: PresentationInterval is
+//    D3DPRESENT_INTERVAL_ONE (1) when r_swapInterval != 0, D3DPRESENT_INTERVAL_IMMEDIATE (0x80000000) when it is 0;
+//    Windowed bit = (parms.fullscreen == 0); SwapEffect DISCARD, one back buffer, D3DFMT_A8R8G8B8.
+//    The same function feeds R_CreateDevice (gfx+0x12730, IDirect3D9::CreateDevice) and R_ResetDevice
+//    (gfx+0x13800, IDirect3DDevice9::Reset), so r_swapInterval (LATCH) is read at device creation only.
+//  - Frames are presented through IDirect3DSwapChain9::Present (slot 3) of the implicit swap chain, no extra swap
+//    chains exist (r_smp_backend only adds D3DCREATE_MULTITHREADED and the render thread).
+// In windowed mode (r_fullscreen 0, e.g. the prelauncher's borderless fullscreen) the interval the game asks for
+// is not always what the driver/DWM ends up presenting. This module:
+//  - wraps IDirect3D9::CreateDevice and IDirect3DDevice9::Reset and makes sure the presentation interval that is
+//    passed on is D3DPRESENT_INTERVAL_ONE whenever r_swapInterval says vsync is wanted (also windowed), and logs
+//    the parameters requested, the parameters the driver reports back (GetPresentParameters) and the dvars;
+//  - hooks Present (device and swap chain, whichever the engine calls) to measure real frame times: average fps,
+//    1% low, min/max frame time, and logs them to cod2online.log: cod2o_fpslog 0 = off, 1 = summary every 10 s
+//    (default), 2 = a line every second. Command cod2o_fps prints the same summary on demand.
+#include <windows.h>
+#include <d3d9.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#include "mod.h"
+#include "../core/log.h"
+#include "../game/cod2.h"
+#include "../game/hooks.h"
+
+using namespace cod2;
+
+namespace mod_framepacing {
+
+constexpr uintptr_t RVA_VIDCONFIG = 0x001D4CAC;  // gfx vidConfig: +0 width, +4 height, +8 hz, +0xc fullscreen (int)
+
+// ================================================================ stats (written from the Present hook, any thread)
+static volatile LONG g_lock = 0;
+static void lock() { while (InterlockedCompareExchange(&g_lock, 1, 0) != 0) Sleep(0); }
+static void unlock() { InterlockedExchange(&g_lock, 0); }
+
+constexpr int RING = 2048;              // enough for a 1% low over ~20 s at 100 fps
+static float g_ring[RING];
+static int g_ringPos = 0, g_ringCount = 0;
+static int g_totalFrames = 0;
+
+static double g_winMs = 0;              // since the last log line / cod2o_fps
+static int g_winFrames = 0;
+static float g_winMin = 1e9f, g_winMax = 0;
+static LARGE_INTEGER g_winStart = {};
+static bool g_winStarted = false;
+
+static LARGE_INTEGER g_freq = {};
+static LARGE_INTEGER g_last = {};
+static bool g_haveLast = false;
+
+static int g_displayHz = 0;             // display refresh at device creation
+static UINT g_reqInterval = 0;          // PresentationInterval requested (after our fix)
+static BOOL g_reqWindowed = -1;
+static UINT g_effInterval = 0;          // what the driver reports back (GetPresentParameters)
+static BOOL g_effWindowed = -1;
+static bool g_firstPresentLogged = false;
+
+static dvar_t* g_fpslog = NULL;         // cod2o_fpslog: 0 off, 1 summary every 10 s, 2 every second
+
+static double ticksToMs(LONGLONG dt) {
+    if (g_freq.QuadPart == 0) QueryPerformanceFrequency(&g_freq);
+    return g_freq.QuadPart ? (double)dt * 1000.0 / (double)g_freq.QuadPart : 0.0;
+}
+
+struct Summary {
+    int frames;
+    double seconds, avgMs, avgFps, lowFps, lowMs, minMs, maxMs;
+};
+
+static int cmpFloat(const void* a, const void* b) {
+    float x = *(const float*)a, y = *(const float*)b;
+    return (x > y) - (x < y);
+}
+
+// Caller holds the lock.
+static Summary summarizeLocked() {
+    Summary s = {};
+    s.frames = g_winFrames;
+    s.seconds = g_winMs / 1000.0;
+    if (g_winFrames > 0 && g_winMs > 0) {
+        s.avgMs = g_winMs / g_winFrames;
+        s.avgFps = 1000.0 / s.avgMs;
+        s.minMs = g_winMin;
+        s.maxMs = g_winMax;
+    }
+    // 1% low: average of the slowest 1% frames of the ring (all frames of the session, up to RING)
+    if (g_ringCount >= 100) {
+        float sorted[RING];
+        int n = g_ringCount;
+        memcpy(sorted, g_ring, (size_t)n * sizeof(float));
+        qsort(sorted, (size_t)n, sizeof(float), cmpFloat);  // at most once per second / on demand
+        int k = n / 100;
+        if (k < 1) k = 1;
+        double sum = 0;
+        for (int i = n - k; i < n; i++) sum += sorted[i];
+        s.lowMs = sum / k;
+        s.lowFps = s.lowMs > 0 ? 1000.0 / s.lowMs : 0;
+    }
+    return s;
+}
+
+static void logSummary(const char* why) {
+    Summary s;
+    int hz, reqWin, effWin, total;
+    UINT reqI, effI;
+    lock();
+    s = summarizeLocked();
+    hz = g_displayHz; reqI = g_reqInterval; effI = g_effInterval; reqWin = g_reqWindowed; effWin = g_effWindowed;
+    total = g_totalFrames;
+    // new window
+    g_winMs = 0; g_winFrames = 0; g_winMin = 1e9f; g_winMax = 0; g_winStarted = false;
+    unlock();
+    if (s.frames <= 0) return;
+    const char* vsync = "unknown";
+    if (hz > 0 && s.avgFps > 0) vsync = s.avgFps > hz * 1.05 ? "NOT limiting (fps above the display refresh)" : "limiting (fps at or below the display refresh)";
+    log_info("framepacing: %s: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms (%.1f fps), max %.2f ms "
+             "[session %d frames; r_swapInterval asked, PresentationInterval requested 0x%08X -> driver reports 0x%08X, Windowed requested %d -> %d; "
+             "display %d Hz, vsync %s]",
+             why, s.seconds, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.minMs, s.minMs > 0 ? 1000.0 / s.minMs : 0.0,
+             s.maxMs, total, reqI, effI, reqWin, effWin, hz, vsync);
+}
+
+static void recordFrame(double ms) {
+    lock();
+    if (ms > 0 && ms < 5000) {
+        g_ring[g_ringPos] = (float)ms;
+        g_ringPos = (g_ringPos + 1) % RING;
+        if (g_ringCount < RING) g_ringCount++;
+        g_totalFrames++;
+        g_winMs += ms;
+        g_winFrames++;
+        if ((float)ms < g_winMin) g_winMin = (float)ms;
+        if ((float)ms > g_winMax) g_winMax = (float)ms;
+    }
+    unlock();
+}
+
+static void frameTick(const char* via) {
+    if (g_freq.QuadPart == 0) QueryPerformanceFrequency(&g_freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!g_firstPresentLogged) {
+        g_firstPresentLogged = true;
+        log_info("framepacing: first frame presented via %s", via);
+    }
+    double ms = 0;
+    if (g_haveLast) {
+        ms = ticksToMs(now.QuadPart - g_last.QuadPart);
+        if (ms > 0 && ms < 5000) recordFrame(ms);
+    }
+    g_last = now;
+    g_haveLast = true;
+
+    int mode = 0;
+    lock();
+    if (g_fpslog && g_fpslog->type != 7) mode = g_fpslog->current.integer;
+    bool start = false;
+    double elapsed = 0;
+    if (mode > 0) {
+        if (!g_winStarted) { g_winStart = now; g_winStarted = true; start = true; }
+        else elapsed = ticksToMs(now.QuadPart - g_winStart.QuadPart);
+    }
+    unlock();
+    if (mode > 0 && !start) {
+        double period = mode >= 2 ? 1.0 : 10.0;
+        if (elapsed >= period * 1000.0) logSummary(mode >= 2 ? "per second" : "summary");
+    }
+}
+
+// ================================================================ vtable hooks (own originals per table)
+// An overlay (Steam) can wrap IDirect3D9; the wrapper's forwarder calls the real object, whose vtable is patched
+// too. A call that re-enters our hook goes straight to the original of the object it is called on.
+typedef HRESULT(STDMETHODCALLTYPE* CreateDeviceFn)(IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS*,
+                                                   IDirect3DDevice9**);
+struct D3dHook {
+    void** vtable;
+    CreateDeviceFn create;
+};
+static D3dHook g_d3dHooks[8];
+static int g_numD3dHooks = 0;
+static int g_d3dDepth = 0;
+
+static const D3dHook* findD3dHook(IDirect3D9* d3d) {
+    if (!d3d) return NULL;
+    void** vt = *(void***)d3d;
+    for (int i = 0; i < g_numD3dHooks; i++)
+        if (g_d3dHooks[i].vtable == vt) return &g_d3dHooks[i];
+    HMODULE d3d9 = GetModuleHandleA("d3d9.dll");
+    for (int i = 0; i < g_numD3dHooks && d3d9; i++) {
+        HMODULE owner = NULL;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)g_d3dHooks[i].vtable, &owner) && owner == d3d9)
+            return &g_d3dHooks[i];
+    }
+    return NULL;
+}
+
+typedef HRESULT(STDMETHODCALLTYPE* DevicePresentFn)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+typedef HRESULT(STDMETHODCALLTYPE* DeviceResetFn)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+typedef HRESULT(STDMETHODCALLTYPE* SwapPresentFn)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
+
+struct DeviceHook {
+    void** vtable;
+    DevicePresentFn present;
+    DeviceResetFn reset;
+};
+static DeviceHook g_devHooks[8];
+static int g_numDevHooks = 0;
+
+struct SwapHook {
+    void** vtable;
+    SwapPresentFn present;
+};
+static SwapHook g_swapHooks[8];
+static int g_numSwapHooks = 0;
+
+static int g_presentDepth = 0;  // > 0 while a Present hook is running (wrapper -> real object: counted once)
+
+static const DeviceHook* findDeviceHook(void** vt) {
+    for (int i = 0; i < g_numDevHooks; i++)
+        if (g_devHooks[i].vtable == vt) return &g_devHooks[i];
+    return NULL;
+}
+static const SwapHook* findSwapHook(void** vt) {
+    for (int i = 0; i < g_numSwapHooks; i++)
+        if (g_swapHooks[i].vtable == vt) return &g_swapHooks[i];
+    return NULL;
+}
+
+// ================================================================ dvars, display, window
+static int dvarInt(const char* name, int def) {
+    dvar_t* d = Dvar_FindVar(name);
+    if (!d) return def;
+    if (d->type == 7 /* string */) return def;
+    if (d->type == 0 /* bool: only the low byte of the union is written, the rest is uninitialised */)
+        return d->current.boolean ? 1 : 0;
+    return d->current.integer;
+}
+static const char* dvarStr(const char* name) {
+    dvar_t* d = Dvar_FindVar(name);
+    return (d && d->type == 7 && d->current.string) ? d->current.string : "";
+}
+
+static void logDvars(const char* what) {
+    log_info("framepacing: %s dvars: r_swapInterval=%d r_fullscreen=%d r_mode=\"%s\" r_customMode=\"%s\" r_displayRefresh=%d "
+             "com_maxfps=%d (default 85) r_smp_backend=%d r_smp_backend_allowed=%d r_gpuSync=%d r_multiGpu=%d r_aaSamples=%d",
+             what, dvarInt("r_swapInterval", -1), dvarInt("r_fullscreen", -1), dvarStr("r_mode"), dvarStr("r_customMode"),
+             dvarInt("r_displayRefresh", -1), dvarInt("com_maxfps", -1), dvarInt("r_smp_backend", -1),
+             dvarInt("r_smp_backend_allowed", -1), dvarInt("r_gpuSync", -1), dvarInt("r_multiGpu", -1),
+             dvarInt("r_aaSamples", -1));
+}
+
+static const char* intervalName(UINT iv) {
+    switch (iv) {
+        case 0: return "DEFAULT";
+        case 1: return "ONE";
+        case 2: return "TWO";
+        case 3: return "THREE";
+        case 4: return "FOUR";
+        case 0x80000000u: return "IMMEDIATE";
+        default: return "?";
+    }
+}
+
+static void logDisplayAndWindow(IDirect3D9* d3d, UINT adapter, HWND hwnd) {
+    D3DDISPLAYMODE dm = {};
+    if (d3d && SUCCEEDED(d3d->GetAdapterDisplayMode(adapter, &dm)) && dm.RefreshRate)
+        g_displayHz = (int)dm.RefreshRate;
+    DEVMODEA dev = {};
+    dev.dmSize = sizeof(dev);
+    DWORD deskHz = 0, deskW = 0, deskH = 0;
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dev)) {
+        deskHz = dev.dmDisplayFrequency; deskW = dev.dmPelsWidth; deskH = dev.dmPelsHeight;
+    }
+    (void)0;
+    long style = 0, exstyle = 0, cw = 0, ch = 0;
+    RECT wr = {};
+    if (hwnd && IsWindow(hwnd)) {
+        style = GetWindowLongA(hwnd, GWL_STYLE);
+        exstyle = GetWindowLongA(hwnd, GWL_EXSTYLE);
+        RECT cr = {};
+        GetClientRect(hwnd, &cr);
+        cw = cr.right - cr.left; ch = cr.bottom - cr.top;
+        GetWindowRect(hwnd, &wr);
+    }
+    log_info("framepacing: display: adapter mode %ux%u %u Hz fmt %d; desktop %lux%lu %lu Hz; "
+             "window style 0x%08lX exstyle 0x%08lX client %ldx%ld rect (%ld,%ld)-(%ld,%ld)",
+             dm.Width, dm.Height, dm.RefreshRate, (int)dm.Format, deskW, deskH, deskHz,
+             style, exstyle, cw, ch, wr.left, wr.top, wr.right, wr.bottom);
+}
+
+// Display refresh: the adapter mode logged at device creation, else the current desktop mode.
+static int displayRefreshNow() {
+    if (g_displayHz > 0) return g_displayHz;
+    DEVMODEA dev = {};
+    dev.dmSize = sizeof(dev);
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dev) && dev.dmDisplayFrequency > 1) return (int)dev.dmDisplayFrequency;
+    return 0;
+}
+
+// Vsync on: the engine's own frame cap (default 85, or a value saved in the config) must not sit below the panel's
+// refresh. A cap under the refresh makes the frame limiter and vsync fight: each frame waits 1 or 2 vertical blanks
+// (judder). Raise it to 0 (uncapped) once, live through the engine's dvar setter; vsync then sets the pace.
+static void adjustMaxFps() {
+    if (dvarInt("r_swapInterval", 0) == 0) return;
+    dvar_t* maxfps = Dvar_FindVar("com_maxfps");
+    if (!maxfps || maxfps->type == 7 /* string */ || maxfps->type == 0 /* bool */) return;
+    int cur = maxfps->current.integer;
+    int hz = displayRefreshNow();
+    if (cur <= 0 || hz <= 0 || cur >= hz) return;
+    Dvar_SetInt(maxfps, 0);
+    log_info("framepacing: com_maxfps %d -> 0 (vsync on, display %d Hz)", cur, hz);
+}
+
+// ================================================================ present parameters: fix + log
+// The parameters as the renderer built them (see the header comment) + our fix: when r_swapInterval says vsync is
+// wanted, make sure D3DPRESENT_INTERVAL_ONE reaches the device, windowed or not.
+static void fixPresentParms(const char* what, D3DPRESENT_PARAMETERS* pp) {
+    if (!pp) return;
+    int swap = dvarInt("r_swapInterval", 0);
+    UINT before = pp->PresentationInterval;
+    if (swap != 0 && pp->PresentationInterval != D3DPRESENT_INTERVAL_ONE) {
+        pp->PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+        log_info("framepacing: %s: PresentationInterval 0x%08X (%s) -> 0x%08X (D3DPRESENT_INTERVAL_ONE) because r_swapInterval=%d",
+                 what, before, intervalName(before), pp->PresentationInterval, swap);
+    }
+    g_reqInterval = pp->PresentationInterval;
+    g_reqWindowed = pp->Windowed;
+    log_info("framepacing: %s requested: Windowed=%d PresentationInterval=0x%08X (%s) (r_swapInterval=%d) SwapEffect=%d "
+             "BackBuffer=%ux%u fmt=%d count=%u msaa=%u/%u depthFmt=%d Flags=0x%lX RefreshInHz=%u hwnd=%p",
+             what, (int)pp->Windowed, pp->PresentationInterval, intervalName(pp->PresentationInterval), swap,
+             (int)pp->SwapEffect, pp->BackBufferWidth, pp->BackBufferHeight, (int)pp->BackBufferFormat, pp->BackBufferCount,
+             (unsigned)pp->MultiSampleType, (unsigned)pp->MultiSampleQuality, (int)pp->AutoDepthStencilFormat,
+             pp->Flags, pp->FullScreen_RefreshRateInHz, pp->hDeviceWindow);
+}
+
+// Shown when vsync is on in a window that covers the whole monitor (borderless fullscreen): Windows presents such a
+// window through the direct-flip path, so the interval the game asked for is not what reaches the display.
+static void logVsyncHint(HWND hwnd, BOOL windowed, UINT interval) {
+    if (!windowed || interval != D3DPRESENT_INTERVAL_ONE) return;
+    RECT wr = {};
+    if (!hwnd || !GetWindowRect(hwnd, &wr)) return;
+    MONITORINFO mi = {sizeof(mi)};
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+    if (!mon || !GetMonitorInfoA(mon, &mi)) return;
+    int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    if (ww >= mi.rcMonitor.right - mi.rcMonitor.left && wh >= mi.rcMonitor.bottom - mi.rcMonitor.top)
+        log_info("framepacing: r_swapInterval is on but the game window covers the monitor (%dx%d, borderless fullscreen): "
+                 "Windows presents such a window through DWM's direct-flip path, which does not wait for the vertical blank, "
+                 "so the screen can tear even though D3DPRESENT_INTERVAL_ONE is set. Use exclusive fullscreen "
+                 "(prelauncher: 'Borderless fullscreen' off, r_fullscreen 1) for vsync, or com_maxfps = the monitor refresh.",
+                 ww, wh);
+}
+
+static void logEffective(const char* what, IDirect3DDevice9* dev, HRESULT hr) {
+    D3DPRESENT_PARAMETERS eff = {};
+    bool haveEff = false;
+    IDirect3DSwapChain9* sc = NULL;
+    if (dev && SUCCEEDED(dev->GetSwapChain(0, &sc)) && sc) {
+        if (SUCCEEDED(sc->GetPresentParameters(&eff))) haveEff = true;
+        sc->Release();
+    }
+    if (haveEff) {
+        g_effInterval = eff.PresentationInterval;
+        g_effWindowed = eff.Windowed;
+    }
+    log_info("framepacing: %s effective: hr=0x%08X Windowed=%d PresentationInterval=0x%08X (%s) SwapEffect=%d BackBuffer=%ux%u "
+             "fmt=%d count=%u%s",
+             what, (unsigned)hr, haveEff ? (int)eff.Windowed : -1, haveEff ? eff.PresentationInterval : 0,
+             haveEff ? intervalName(eff.PresentationInterval) : "n/a", haveEff ? (int)eff.SwapEffect : -1,
+             haveEff ? eff.BackBufferWidth : 0, haveEff ? eff.BackBufferHeight : 0, haveEff ? (int)eff.BackBufferFormat : -1,
+             haveEff ? eff.BackBufferCount : 0, haveEff ? "" : " (GetPresentParameters failed)");
+}
+
+// ================================================================ hooks
+static bool hookVtableSlot(void** vt, int slot, void* hook, void** original) {
+    if (vt[slot] == hook) return true;
+    DWORD old;
+    if (!VirtualProtect(&vt[slot], sizeof(void*), PAGE_READWRITE, &old)) return false;
+    *original = vt[slot];
+    vt[slot] = hook;
+    VirtualProtect(&vt[slot], sizeof(void*), old, &old);
+    return true;
+}
+
+static void hookDevice(IDirect3DDevice9* dev);
+
+static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND hwnd, DWORD flags,
+                                                  D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
+    const D3dHook* h = findD3dHook(d3d);
+    if (!h) {
+        log_error("framepacing: CreateDevice on an unknown IDirect3D9 vtable %p, not hooked", d3d ? (void*)*(void***)d3d : NULL);
+        return E_FAIL;
+    }
+    if (g_d3dDepth > 0) return h->create(d3d, adapter, type, hwnd, flags, pp, out);  // wrapper -> real object
+    g_d3dDepth++;
+    logDvars("create");
+    logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
+    adjustMaxFps();
+    fixPresentParms("device create", pp);
+    HRESULT hr = h->create(d3d, adapter, type, hwnd, flags, pp, out);
+    g_d3dDepth--;
+    logEffective("device create", (SUCCEEDED(hr) && out) ? *out : NULL, hr);
+    if (SUCCEEDED(hr) && out && *out) {
+        logVsyncHint(hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL), g_reqWindowed, g_reqInterval);
+        hookDevice(*out);
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE hookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
+    const DeviceHook* h = findDeviceHook(*(void***)dev);
+    if (!h) return D3DERR_INVALIDCALL;
+    if (g_d3dDepth > 0) return h->reset(dev, pp);
+    g_d3dDepth++;
+    logDvars("reset");
+    adjustMaxFps();
+    fixPresentParms("device reset", pp);
+    HRESULT hr = h->reset(dev, pp);
+    g_d3dDepth--;
+    logEffective("device reset", dev, hr);
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE hookDevicePresent(IDirect3DDevice9* dev, const RECT* a, const RECT* b, HWND w,
+                                                   const RGNDATA* r) {
+    const DeviceHook* h = findDeviceHook(*(void***)dev);
+    if (!h) return D3DERR_INVALIDCALL;
+    bool outer = (g_presentDepth++ == 0);
+    if (outer) frameTick("IDirect3DDevice9::Present");
+    HRESULT hr = h->present(dev, a, b, w, r);
+    g_presentDepth--;
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE hookSwapPresent(IDirect3DSwapChain9* sc, const RECT* a, const RECT* b, HWND w,
+                                                 const RGNDATA* r, DWORD f) {
+    const SwapHook* h = findSwapHook(*(void***)sc);
+    if (!h) return D3DERR_INVALIDCALL;
+    bool outer = (g_presentDepth++ == 0);
+    if (outer) frameTick("IDirect3DSwapChain9::Present");
+    HRESULT hr = h->present(sc, a, b, w, r, f);
+    g_presentDepth--;
+    return hr;
+}
+
+static void hookDevice(IDirect3DDevice9* dev) {
+    void** vt = *(void***)dev;
+    if (!findDeviceHook(vt)) {
+        if (g_numDevHooks == _countof(g_devHooks)) {
+            log_error("framepacing: too many device vtables, Present not hooked");
+            return;
+        }
+        DeviceHook* h = &g_devHooks[g_numDevHooks];
+        bool ok = hookVtableSlot(vt, 17 /* Present */, (void*)hookDevicePresent, (void**)&h->present) &&
+                  hookVtableSlot(vt, 16 /* Reset */, (void*)hookReset, (void**)&h->reset);
+        if (ok) { h->vtable = vt; g_numDevHooks++; }
+        log_info("framepacing: device vtable %p hooked (Present=%s Reset=%s)", (void*)vt, ok ? "ok" : "failed", ok ? "ok" : "failed");
+    }
+    IDirect3DSwapChain9* sc = NULL;
+    if (SUCCEEDED(dev->GetSwapChain(0, &sc)) && sc) {
+        void** svt = *(void***)sc;
+        if (!findSwapHook(svt) && g_numSwapHooks < _countof(g_swapHooks)) {
+            SwapHook* h = &g_swapHooks[g_numSwapHooks];
+            if (hookVtableSlot(svt, 3 /* Present */, (void*)hookSwapPresent, (void**)&h->present)) {
+                h->vtable = svt;
+                g_numSwapHooks++;
+                log_info("framepacing: swap chain vtable %p hooked (Present ok)", (void*)svt);
+            } else {
+                log_error("framepacing: swap chain Present not hooked (%lu)", GetLastError());
+            }
+        }
+        sc->Release();
+    }
+}
+
+// ================================================================ command + install
+static void cmdFps() {
+    if (Cmd_Argc() > 1 && _stricmp(Cmd_Argv(1), "reset") == 0) {
+        lock();
+        g_ringPos = g_ringCount = g_totalFrames = 0;
+        g_winMs = 0; g_winFrames = 0; g_winMin = 1e9f; g_winMax = 0; g_winStarted = false;
+        unlock();
+        log_info("cod2o_fps: statistics reset");
+        Com_Printf("cod2o_fps: statistics reset\n");
+        return;
+    }
+    Summary s;
+    int hz, reqWin, effWin, total;
+    UINT reqI, effI;
+    lock();
+    s = summarizeLocked();
+    hz = g_displayHz; reqI = g_reqInterval; effI = g_effInterval; reqWin = g_reqWindowed; effWin = g_effWindowed;
+    total = g_totalFrames;
+    unlock();
+    if (s.frames <= 0) {
+        Com_Printf("cod2o_fps: no frames presented yet\n");
+        return;
+    }
+    Com_Printf("cod2o_fps: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms, max %.2f ms; "
+               "display %d Hz, PresentationInterval requested 0x%08X -> driver 0x%08X, Windowed %d -> %d\n",
+               s.seconds, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.minMs, s.maxMs, hz, reqI, effI, reqWin, effWin);
+    logSummary("cod2o_fps");
+}
+
+void onDirect3D(IDirect3D9* d3d) {
+    if (!d3d) return;
+    void** vt = *(void***)d3d;
+    if (findD3dHook(d3d)) return;  // vtable hooked before (e.g. second Direct3DCreate9)
+    if (g_numD3dHooks == _countof(g_d3dHooks)) {
+        log_error("framepacing: too many IDirect3D9 vtables, CreateDevice not hooked for %p", (void*)vt);
+        return;
+    }
+    D3dHook* h = &g_d3dHooks[g_numD3dHooks];
+    if (hookVtableSlot(vt, 16 /* CreateDevice */, (void*)hookCreateDevice, (void**)&h->create)) {
+        h->vtable = vt;
+        g_numD3dHooks++;
+        log_info("framepacing: IDirect3D9 vtable %p hooked (CreateDevice ok)", (void*)vt);
+    } else {
+        log_error("framepacing: CreateDevice not hooked (%lu)", GetLastError());
+    }
+}
+
+void install() {
+    hooks::onClInit([] { Cmd_AddCommand("cod2o_fps", cmdFps); });
+    // After Com_Init the config has been executed: a saved com_maxfps (or the 85 default) is known here.
+    hooks::onComInitDone([] { adjustMaxFps(); });
+    hooks::onGfxLoaded([](HMODULE) {
+        static bool once = false;
+        if (once) return;
+        once = true;
+        g_fpslog = Dvar_RegisterInt("cod2o_fpslog", 1, 0, 2, DVAR_ARCHIVE);
+        log_info("framepacing: cod2o_fpslog %d (0 off, 1 summary every 10 s, 2 every second); com_maxfps default is 85",
+                 g_fpslog ? g_fpslog->current.integer : 0);
+    });
+}
+
+}  // namespace mod_framepacing

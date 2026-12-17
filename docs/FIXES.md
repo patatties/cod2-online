@@ -37,6 +37,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 21 | In a match, Esc had no way to the options: only Main Menu (menu music, main menu screen) > Options, and Back/Esc there landed in the main menu instead of the game | The Esc menu in a match is the script menu `ingame` (`ui_mp/scriptmenus/ingame.menu`, `g_scriptMainMenu`). It gets "6. Options" (key 6 too; same font, size, colours and sounds as 1-5) that opens the wrapper menu `cod2o_options_ingame` (same file: fullScreen, black behind, opens `bg` + the stock `options_menu` with all its pages: Controls/Look incl. the typed sensitivity, Graphics, Sound, Voice, Game Options). `ui_cod2o_optsingame` 1 tells `ui_mp/options.menu` (onClose: `uiScript closeMenuOnDvar`/`openMenuOnDvar`) to close the wrapper and reopen `ingame` instead of the main menu; Back has an in-game twin (`dvarTest`). `ingame`'s onOpen resets the dvar, `options_menu`'s onOpen too when not connected (`execOnDvarIntValue cl_ingame 0`), so Main Menu > Options behaves as stock. Stock rules stay: on a listen server Graphics > Apply shows the stock "can not change settings while running a server" | `ingame.menu.patch`, `options.menu.patch` | Own analysis of the stock menus |
 | 22 | Joining a server that never answers (owner 2026-12-11: Hellas eXtreme+, pure fs_game mod, 3440x1440): the stock client retries "Awaiting connection/challenge" forever on a black screen, and nothing in our log showed where a join got stuck | `cod2o_connectTimeout` (saved, default 30 s, 0 = stock): after that long before the gamestate (connecting/challenging) the engine's own `Com_Error(ERR_DROP)` (`0x4324C0`, longjmps to the main-loop setjmp `0x435276`) drops to the main menu with the stock error popup "Server <addr> does not answer". Downloads/map loading come after the gamestate and are never cut off. Diagnostics: connect state changes, server address, fs_game/sv_pure and join time in `cod2online.log`, every `com_errorMessage`, a watchdog thread (no frame for 10 s: code address + exe/gfx return addresses on the stack), `console_mp.log` by default (see "Connect diagnostics") | `src/mod/connlog.cpp` | Own disassembly (`CL_Disconnect_f` `0x40D5B0`, client states 0 disconnected .. 3 connecting, 4 challenging, 5 connected, 7 primed, 8 active) |
 | 23 | Joining some servers (owner 2026-12-11: "Taszar_Lan", 185.80.50.230:28960, 1.3, CoDJumper mod, sv_punkbuster 0) ends 0.5 s after connect in a popup that only says "KEY_IS_GOOD" | Not a client bug: the stock 1.3 server (exe `0x453AB9`) sends `error\n<status>` when the authorize server's verdict is neither `accept`, `deny` nor `demo`. For a genuine key the verdict is `accept KEY_IS_GOOD`, so only a server whose verdict compare was altered ("cracked" servers, which let in invalid keys) turns a valid key away with this. The client's key handshake (`getKeyAuthorize` at `0x40D130`) is stock; none of our patches touch it. Fix: `com_errorMessage` `KEY_IS_GOOD` is replaced by an English explanation in the popup, and `cod2online.log` names the server. We do not alter the key check (no way to join such a server with a genuine key) | `src/mod/connlog.cpp` | Own disassembly; CoD2x `SV_AuthorizeIpPacket` (read only) |
+| 24 | "Sync Every Frame" (`r_swapInterval 1`) still tears, fps far above the monitor refresh; no way to measure real fps / frame times | Not a mod bug: the renderer already asks for `D3DPRESENT_INTERVAL_ONE` whenever `r_swapInterval != 0`, windowed and fullscreen alike (`R_BuildPresentParms`, gfx `0x114F0`; read at device creation only, options Apply runs `vid_restart`), and the driver reports ONE back. A borderless window covering the monitor is presented by Windows through DWM's direct-flip path, which does not wait for the vertical blank, so ONE does not stop tearing there; exclusive fullscreen does. Fix: prelauncher "Borderless fullscreen" default is now off (exclusive fullscreen; the box stays); `framepacing.cpp` wraps `IDirect3D9::CreateDevice` / `IDirect3DDevice9::Reset` (forces ONE when `r_swapInterval != 0`, logs requested + driver-reported present parameters, dvars, display refresh and a warning for a monitor-covering window) and hooks Present for a frame-time log: `cod2o_fpslog` 0/1/2 (default 1 = summary every 10 s), command `cod2o_fps [reset]`. `com_maxfps` default is 85 (exe `0x4340CC`); with vsync on it is raised live to 0 (uncapped) when it is below the display refresh (`framepacing: com_maxfps 90 -> 0 (vsync on, display 100 Hz)`) | `src/mod/framepacing.cpp`, `renderer.cpp`, `prelauncher.cpp` | Own disassembly of `gfx_d3d_mp_x86_s.dll`; MS "D3DPRESENT" docs; DWM direct-flip behaviour |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -83,6 +84,39 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 * Not covered: script menu responses to the server (e.g. "2. Change Team", the server info "close") get no reply in
   the offscreen test mode, so the server info menu is closed on the UI side in the test; Graphics > Apply with
   `vid_restart` while connected to a remote server (stock flow, the dvar is reset when `ingame` opens again).
+
+## Frame pacing and vsync (fix 24)
+
+* Where the engine decides (gfx `0x114F0`, called from `R_CreateDevice` gfx `0x12730` and `R_ResetDevice` gfx `0x13800`):
+  `D3DPRESENT_PARAMETERS` = back buffer A8R8G8B8, 1 back buffer, MSAA from `r_aaSamples`, `SwapEffect` DISCARD,
+  `Windowed` = `parms.fullscreen == 0`, `AutoDepthStencilFormat` D24S8, `Flags` 0, `FullScreen_RefreshRateInHz` =
+  `parms.hz` in fullscreen (0 in windowed), `PresentationInterval` = `r_swapInterval` != 0 ? `D3DPRESENT_INTERVAL_ONE`
+  (1) : `D3DPRESENT_INTERVAL_IMMEDIATE` (0x80000000). The same function feeds both calls, so the interval is the same
+  in windowed and fullscreen. `r_swapInterval` (gfx `0x1CE7E4`, flags 0x2021 = ARCHIVE|LATCH|RENDERER, default 0) is
+  read nowhere else: it takes effect at device creation, i.e. after `vid_restart`. The options menu does that:
+  Apply -> `vid_restart_popmenu` -> Yes runs `exec ui/options_graphics_set.cfg` (`setfromdvar r_swapinterval
+  ui_r_swapinterval`) and `exec vid_restart` (`ui_mp/vid_restart.menu`); on a listen server Apply is hidden (stock).
+* Frames are presented with `IDirect3DSwapChain9::Present` (vtable slot 3) of the implicit swap chain (gfx `0x33F3D`);
+  the device `Present` (slot 17) is not used on this path. No extra swap chains exist; `r_smp_backend` (default 1)
+  only adds `D3DCREATE_MULTITHREADED` (BehaviorFlags 0x44 instead of 0x40) and the render thread.
+* Measured in the offscreen test (`-Mode fpslog`, retail exe, 60 Hz display): `r_swapInterval 1`, `r_fullscreen 0`
+  -> requested ONE, driver reports ONE (`GetPresentParameters`), frames ~30.5 ms = 32.8 fps (2 vblanks per present:
+  DWM composition with 1 back buffer); `r_swapInterval 0` -> requested/effective IMMEDIATE, ~950 fps. With a window
+  that covers the whole monitor (the prelauncher's borderless fullscreen) Windows takes the direct-flip path and the
+  interval no longer holds; the owner's report (100 Hz monitor, borderless, 144 fps, still tearing) is that case.
+  Exclusive fullscreen cannot be created on an offscreen window, so that path is not in the automated test.
+* `framepacing.cpp`: CreateDevice/Reset wrapper (forces ONE when `r_swapInterval != 0`, logs everything) + Present
+  hooks. Log lines in `cod2online.log` (`framepacing: ...`): dvars, display/window, requested + effective present
+  parameters, first Present, then `cod2o_fpslog` 1 = summary every 10 s (default), 2 = every second: avg fps, 1% low,
+  min/max frame time, display Hz and whether vsync is limiting. `cod2o_fps [reset]` prints the same on demand.
+* `com_maxfps` default is 85 (`Dvar_RegisterInt` at exe `0x4340CC`, range 0..1000, 0 = uncapped, no latch needed).
+  With vsync on that default (or a saved value like 90) sits below a 100 Hz panel, so the limiter and vsync fight
+  (each frame waits 1 or 2 vblanks = judder). `framepacing.cpp` therefore raises `com_maxfps` once, live through
+  `Dvar_SetInt` (`0x438BF0`), when `r_swapInterval != 0` and `0 < com_maxfps < display refresh`: at `onComInitDone`
+  (after the config ran) and at every device create/reset (so a `vid_restart` after changing the option counts).
+  Log: `framepacing: com_maxfps 90 -> 0 (vsync on, display 100 Hz)`. It is a saved dvar, so the config keeps the new
+  value; with vsync off nothing is changed. The registered 85 default is left alone: with vsync off it is the stock
+  behaviour, and the runtime adjustment covers it (and saved values) whenever vsync is on.
 
 ## Connect diagnostics (fix 22)
 

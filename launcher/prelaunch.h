@@ -16,9 +16,19 @@
 
 static const wchar_t* kPrelauncherExeName = L"CoD2Online-Prelauncher.exe";
 
+// Launcher/prelauncher cache root: Documents\My Games\CoD2-Online\cache (all state in My Games; AGENTS 5.4).
+// COD2O_LOCAL_ROOT overrides it for tests.
 static ws LocalRoot() {
     ws r = EnvVar(L"COD2O_LOCAL_ROOT"); if (!r.empty()) return r;   // tests
-    ws la = EnvVar(L"LOCALAPPDATA"); return la.empty() ? ws() : la + L"\\CoD2-Online";
+    ws h = EnvVar(L"COD2ONLINE_HOME");
+    if (h.empty()) {
+        PWSTR docs = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_CREATE, nullptr, &docs)) && docs) h = ws(docs) + L"\\My Games\\CoD2-Online";
+        CoTaskMemFree(docs);
+        if (h.empty()) { ws up = EnvVar(L"USERPROFILE"); if (!up.empty()) h = up + L"\\Documents\\My Games\\CoD2-Online"; }
+    }
+    while (!h.empty() && (h.back() == L'\\' || h.back() == L'/')) h.pop_back();
+    return h.empty() ? ws() : h + L"\\cache";
 }
 static std::string TrimRight(std::string s) { while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back(); return s; }
 static bool PrelauncherDirOk(const ws& dir) {

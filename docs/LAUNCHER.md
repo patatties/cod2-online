@@ -48,7 +48,7 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
    are real files in the loader folder (physical files win over the archive). Settings/saves stay in `Documents\My Games\CoD2-Online\`.
 5. The launcher no longer creates `%LOCALAPPDATA%\CoD2-Online\cache\`; old 3.5 GB caches from earlier exes are removed best effort
    at the first start. Mod updates and the prelauncher cache live in `Documents\My Games\CoD2-Online\cache\` (`mod\`, `prelauncher\`);
-   old `%LOCALAPPDATA%\CoD2-Online\mod|prelauncher` folders from launchers before 0.3.1 are removed best effort at the first start.
+   old `%LOCALAPPDATA%\CoD2-Online\mod|prelauncher` folders from launchers before 0.3.2 are removed best effort at the first start.
    `--verify-only` rehashes the trailer, index, mod blob and every `.bin` part and unpacks nothing.
 - Mod-only payloads (public variant, NeedsSteamBase) keep the old cache dir layout: mod blob extracted into
   `%LOCALAPPDATA%\CoD2-Online\cache\<id>\` + Steam engine files seeded / iwds hard-linked around it (see "Steam mode").

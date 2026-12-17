@@ -21,7 +21,7 @@ with it, to see more servers); size and maximized state are kept in the ini (`wi
 
 | Tab | What |
 |---|---|
-| PLAY | UPDATES line (checking / up to date / mod X is downloaded when you press PLAY / pinned / offline). Mod version: "Newest version" or pin a release (`--mod-version X`, launcher >= 0.2.0) with its release notes. Play mode (auto / `--steam` / `--lan`). CD key (5 boxes, see "CD key"). Options: **Borderless fullscreen** (default off: exclusive fullscreen, where `r_swapInterval` vsync works; on = `+set r_fullscreen 0 +set r_customMode <monitor WxH>`, a monitor-sized window the mod turns into a borderless popup, but Windows presents a monitor-covering window through the direct-flip path that does not wait for the vertical blank, so vsync/`Sync Every Frame` can still tear there; switching it off passes `+set r_fullscreen 1` once), **Debug logs**, **Skip this window** (start the game straight away next time; hold **Shift** while starting to see the window again). Extra options, other exe, info. Buttons OPEN LOGS, ZIP LOGS (the logs folder as `cod2-logs-<date>.zip` on the Desktop, made with Windows' own `tar.exe`), FEEDBACK, PLAY. |
+| PLAY | Calm by default (Peter, 2026-12-17): one line with the version and update state ("Version 0.2.4 - up to date", "Update 0.2.5 - press PLAY to install", "Version X (pinned)", "Checking for updates...", "Offline - version X") with a small **WHAT'S NEW** link next to it that opens the release notes in an overlay (CLOSE or Esc). Play mode (auto / `--steam` / `--lan`). CD key (5 boxes, see "CD key"). The big **PLAY** button and a small **OPTIONS** link at the bottom left. Everything else sits in the **Options** overlay (same sheet, CLOSE or Esc): **Mod version** ("Newest version" or pin a release, `--mod-version X`, launcher >= 0.2.0) with **CHECK NOW**, **Create debug logs**, **Skip this window** (start the game straight away next time; hold **Shift** while starting to see the window again), Extra options, OTHER EXE..., the short info line (`CoD2Online.exe` path, launcher/mod version), and OPEN LOGS, ZIP LOGS (the logs folder as `cod2-logs-<date>.zip` on the Desktop, made with Windows' own `tar.exe`), FEEDBACK. Every client start forces exclusive fullscreen: `+set r_fullscreen 1`, passed after the extra options (`r_fullscreen` is an archive dvar, so a config may have saved 0). There is no windowed / borderless option any more: a monitor-covering borderless window is presented through DWM's direct-flip path that does not wait for the vertical blank, so `Sync Every Frame` still tears there (`docs\FIXES.md` row 24). |
 | SERVERS | Source: Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963), Steam (lobbies, Spacewar 480; friends' lobbies on top in gold), Recent (last 30 joined, `recent-servers.txt`). Filters like the in-game browser: name/map search, game type, map, max ping, hide empty / full / password protected / modded; sort by any column (also Source). Server names: colour codes removed, UTF-8 / Cyrillic 1251 / 1252 decoded. Right click: Join, Save/Remove favorite, Copy address (`connect ip:port`). Password field + JOIN, address field + CONNECT / ADD FAVORITE (accepts `connect ip:port`). Favorites that do not answer stay listed, greyed. |
 | HOST | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
 | FEEDBACK | A message (max 1800 characters) + name, "Include logs of" a session (one row per session with its result: ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). SEND first shows exactly what goes to Discord (the message, every file with its size, the privacy note) and sends only after OK. Without logs only the message is sent. OPEN LOG FOLDER, ZIP LOGS, "ask after a crash". |
@@ -81,20 +81,20 @@ again, so a bad install cannot loop. The newest two are kept.
 
 ## State (CLAUDE.md: stateless exe, state in Documents\My Games)
 `Documents\My Games\CoD2-Online\prelauncher.ini` (UTF-16: exe path, version choice, mode, debug, extra options, name, host
-settings, server source, filters, `borderless`, `skip_window`, `master_servers`, `discord_webhook`), `favorites.txt` (`ip:port<TAB>name`),
+settings, server source, filters, `skip_window`, `master_servers`, `discord_webhook`), `favorites.txt` (`ip:port<TAB>name`),
 `recent-servers.txt` (`ip:port<TAB>name<TAB>unix time`, newest first), `cdkey.dat` (DPAPI), `logs\`.
-`COD2ONLINE_HOME` overrides the folder (tests), like the patch DLL.
+`COD2ONLINE_HOME` overrides the folder (tests), like the patch DLL. The old `borderless` / `borderless_applied` keys (removed option) are deleted from the ini at start.
 
 ## Flags
 `--no-update` (no self-update, no hand-over), `--game-exe <path>`, `--origin <dir>` (set by the hand-over),
 `--selftest --out <file> [--game-exe <exe>]` (tests, no window).
 Test-only env: `COD2O_LOCAL_ROOT`, `COD2O_PRELAUNCHER_FEED`, `COD2O_TEST_WEBHOOK` (http://127.0.0.1 only), `COD2O_TEST_UDP`,
-`COD2O_SCREENSHOT=<file.bmp>` + `COD2O_TAB=0..3` + `COD2O_SCREENSHOT_MS` (show without activating, save the window with PrintWindow, exit; no hand-over or self-update restart).
+`COD2O_SCREENSHOT=<file.bmp>` + `COD2O_TAB=0..3` + `COD2O_SCREENSHOT_MS` (show without activating, save the window with PrintWindow, exit; no hand-over or self-update restart), `COD2O_OVERLAY=notes|options` (with a screenshot on tab 0: open that PLAY overlay first).
 `COD2ONLINE_TESTMODE=1` also shows the window without activating it.
 
 ## Build and tests
 `launcher\build.bat` builds `build\launcher\CoD2Online-Prelauncher.exe` and a 9.0.0 test copy in `build\launcher\pltest\` (self-update
 test only, never shipped). `tests\run_background_test.ps1 -Mode prelauncher` (no window: `--selftest`, fake feed, fake Discord,
 fake CoD2 server/master in `tests\prelauncher_fakes.ps1`, stand-in game exe; then the hand-over on a hidden desktop, and a
-screenshot of every tab on the hidden desktop, kept in `<TestRoot>\prelauncher-shots\tab0..3.bmp`).
+screenshot of every tab on the hidden desktop, kept in `<TestRoot>\prelauncher-shots\tab0..3.bmp`, plus the two PLAY overlays in `tab0-notes.bmp` and `tab0-options.bmp`). The selftest also checks the forced `+set r_fullscreen 1` argument and the removal of the old borderless ini keys.
 The launcher's `--mod-version` is covered by `-Mode update` (step 9).

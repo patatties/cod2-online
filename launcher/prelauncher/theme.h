@@ -12,9 +12,9 @@
 namespace theme {
 static const COLORREF kBg = RGB(18, 20, 16), kBand = RGB(30, 33, 26), kPanel = RGB(44, 48, 38), kPanelHi = RGB(58, 63, 50),
                       kAccent = RGB(146, 156, 84), kAccentHi = RGB(170, 180, 100), kText = RGB(226, 222, 200), kDim = RGB(150, 148, 128),
-                      kFaint = RGB(104, 104, 92), kFriend = RGB(214, 190, 96), kBorder = RGB(74, 80, 62);
-static HBRUSH g_bg, g_band, g_panel;
-static void Init() { g_bg = CreateSolidBrush(kBg); g_band = CreateSolidBrush(kBand); g_panel = CreateSolidBrush(kPanel); }
+                      kFaint = RGB(104, 104, 92), kFriend = RGB(214, 190, 96), kBorder = RGB(74, 80, 62), kShade = RGB(12, 13, 10);
+static HBRUSH g_bg, g_band, g_panel, g_border, g_shade;
+static void Init() { g_bg = CreateSolidBrush(kBg); g_band = CreateSolidBrush(kBand); g_panel = CreateSolidBrush(kPanel); g_border = CreateSolidBrush(kBorder); g_shade = CreateSolidBrush(kShade); }
 
 // Dark title bar (Windows 10 2004+ / 11: attribute 20; older 10 builds: 19). Best effort.
 static void DarkTitle(HWND h) {
@@ -28,6 +28,8 @@ static void DarkTitle(HWND h) {
 // Check boxes: owner-drawn, state kept here (BS_OWNERDRAW buttons do not toggle themselves).
 static std::map<int, bool> g_checks;
 static std::set<int> g_bigButtons;      // accent-filled main buttons (PLAY, START SERVER, SEND)
+static std::set<int> g_linkButtons;     // flat text links (WHAT'S NEW, OPTIONS): accent text, underlined, no frame
+static std::set<int> g_onPanel;         // controls that sit on a kPanel sheet (the What's new / Options overlays)
 static std::set<int> g_tabButtons; static int g_activeTab = -1;
 static bool IsCheck(int id) { return g_checks.count(id) != 0; }
 
@@ -42,7 +44,7 @@ static bool DrawItem(const DRAWITEMSTRUCT* d, HFONT fontBtn, HFONT fontBig, HFON
     bool dis = (d->itemState & ODS_DISABLED) != 0, down = (d->itemState & ODS_SELECTED) != 0, focus = (d->itemState & ODS_FOCUS) != 0;
     SetBkMode(dc, TRANSPARENT);
     if (IsCheck(id)) {
-        Fill(dc, r, kBg);
+        Fill(dc, r, g_onPanel.count(id) ? kPanel : kBg);
         int bs = S(14); RECT box = {r.left, r.top + (r.bottom - r.top - bs) / 2, r.left + bs, r.top + (r.bottom - r.top - bs) / 2 + bs};
         bool on = g_checks[id];
         Fill(dc, box, dis ? kBand : kPanel); Frame(dc, box, dis ? kBorder : kAccent);
@@ -59,6 +61,15 @@ static bool DrawItem(const DRAWITEMSTRUCT* d, HFONT fontBtn, HFONT fontBig, HFON
         if (act) { RECT u = {r.left, r.bottom - S(3), r.right, r.bottom}; Fill(dc, u, kAccent); }
         SelectObject(dc, fontBtn); SetTextColor(dc, act ? kText : (down ? kAccentHi : kDim));
         DrawTextW(dc, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return true;
+    }
+    if (g_linkButtons.count(id)) {   // flat link: accent text, underlined, no fill or frame
+        Fill(dc, r, g_onPanel.count(id) ? kPanel : kBg);
+        SelectObject(dc, fontBtn); SetTextColor(dc, dis ? kFaint : (down ? kText : kAccentHi));
+        RECT tr = r; DrawTextW(dc, t, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SIZE sz; GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+        int ux = r.left + ((r.right - r.left) - sz.cx) / 2, uy = r.top + (r.bottom - r.top + sz.cy) / 2 - S(1);
+        RECT u = {ux, uy, ux + sz.cx, uy + 1}; Fill(dc, u, dis ? kFaint : kAccent);
         return true;
     }
     bool big = g_bigButtons.count(id) != 0;

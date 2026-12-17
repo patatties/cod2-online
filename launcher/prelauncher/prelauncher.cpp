@@ -1,8 +1,9 @@
 // CoD2 Online prelauncher (CoD2Online-Prelauncher.exe). See docs\PRELAUNCHER.md.
 //
 // A window in front of CoD2Online.exe, in the dark olive look of the CoD menus (same set-up as the cod4-online prelauncher):
-//   PLAY      update status, mod version (newest or pinned), play mode, CD key (cdkey.h), options (borderless, debug logs, skip this window),
-//             OPEN LOGS / ZIP LOGS, start the game
+//   PLAY      one calm line with the version / update state + a small WHAT'S NEW link (notes in an overlay), play mode,
+//             CD key (cdkey.h) and PLAY; everything else (mod version pin, debug logs, skip this window, extra options,
+//             other exe, logs / feedback tools) sits in a small OPTIONS overlay so the default view stays quiet
 //   SERVERS   favorites, internet (master server), LAN, Steam lobbies (friends first) and recent servers; search, filters,
 //             sort, join, right-click menu, direct address
 //   HOST      start a listen or dedicated server (optionally advertised as a Steam lobby)
@@ -25,8 +26,10 @@
 // ------------------------------------------------------------------ ids
 enum {
     IDC_TAB0 = 100, IDC_TAB1, IDC_TAB2, IDC_TAB3, IDC_STATUS,
-    IDC_VER = 200, IDC_VERREFRESH, IDC_NOTES, IDC_MODE, IDC_DEBUG, IDC_EXTRA, IDC_INFO, IDC_BROWSE, IDC_PLAY, IDC_UPD, IDC_UPDLBL,
-    IDC_BORDERLESS, IDC_SKIP, IDC_OPENLOGS, IDC_ZIPLOGS, IDC_GOFEEDBACK, IDC_KEYLBL, IDC_KEY0, IDC_KEY1, IDC_KEY2, IDC_KEY3, IDC_KEY4, IDC_KEYINFO,
+    IDC_VER = 200, IDC_VERREFRESH, IDC_NOTES, IDC_MODE, IDC_DEBUG, IDC_EXTRA, IDC_INFO, IDC_BROWSE, IDC_PLAY, IDC_UPD,
+    IDC_NOTESBTN, IDC_OPTIONS,
+    IDC_SKIP, IDC_OPENLOGS, IDC_ZIPLOGS, IDC_GOFEEDBACK, IDC_KEYLBL, IDC_KEY0, IDC_KEY1, IDC_KEY2, IDC_KEY3, IDC_KEY4, IDC_KEYINFO,
+    IDC_OV_SHADE = 250, IDC_OV_FRAME, IDC_OV_PANEL, IDC_NOTES_TITLE, IDC_NOTESCLOSE, IDC_OPT_TITLE, IDC_OPT_LBLVER, IDC_OPT_LBLEXTRA, IDC_OPTCLOSE,
     IDC_SRC = 300, IDC_REFRESH, IDC_FILTER, IDC_HIDEEMPTY, IDC_HIDEFULL, IDC_HIDEPW, IDC_HIDEMOD, IDC_F_GT, IDC_F_MAP, IDC_F_PING, IDC_LIST, IDC_PASS, IDC_JOIN, IDC_FAV, IDC_IP, IDC_IPJOIN, IDC_IPFAV,
     IDC_H_NAME = 400, IDC_H_MAP, IDC_H_GT, IDC_H_MAX, IDC_H_PW, IDC_H_PORT, IDC_H_DEDI, IDC_H_SELFJOIN, IDC_H_STEAM, IDC_H_FRIENDS, IDC_H_START,
     IDC_SESS = 500, IDC_COMMENT, IDC_NAME, IDC_ASKCRASH, IDC_SEND, IDC_OPENDIR, IDC_INCLOGS, IDC_FBZIP,
@@ -80,17 +83,19 @@ static std::string ExpectedMod() {
     for (auto& r : g_rels) if (!r.pre) { if (VerNewer(r.ver, best)) best = r.ver; break; }   // the launcher will fetch it at start
     return best;
 }
+static std::string CurVersion() { std::string c = InstalledBest(); return c.empty() ? std::string("?") : c; }
+// One calm line for the PLAY tab: the version and what will happen on PLAY. The notes live behind the WHAT'S NEW link.
 static void UpdateStatusLine() {
     std::string t;
-    if (!g_relsLoaded) t = "checking for updates...";
-    else if (g_feedFailed) t = "offline: no update check (you can still play)";
+    if (!g_relsLoaded) t = "Checking for updates...";
+    else if (g_feedFailed) t = "Offline - version " + CurVersion();
     else {
         std::string pin = PinnedChoice(), cur = InstalledBest(); const Release* r = nullptr; for (auto& x : g_rels) if (!x.pre) { r = &x; break; }
-        if (pin != "latest" && g_exe.canPin) t = "pinned to mod " + pin + ": no mod updates";
-        else if (r && VerNewer(r->ver, cur)) t = "mod " + r->ver + " is downloaded when you press PLAY";
-        else t = "mod " + (cur.empty() ? std::string("?") : cur) + " is up-to-date";
+        if (pin != "latest" && g_exe.canPin) t = "Version " + pin + " (pinned)";
+        else if (r && VerNewer(r->ver, cur)) t = "Update " + r->ver + " - press PLAY to install";
+        else t = "Version " + CurVersion() + " - up to date";
     }
-    if (!g_pendingSelfUpdate.empty()) t += "  |  prelauncher " + g_pendingSelfUpdate + " ready for the next start";
+    if (!g_pendingSelfUpdate.empty()) t += "  ·  prelauncher " + g_pendingSelfUpdate + " ready";
     SetWindowTextW(H(IDC_UPD), W(t).c_str());
 }
 // The path, shortened with "..." so "CoD2Online.exe: <path>" fits on the first line of the info label (it does not wrap).
@@ -131,9 +136,16 @@ static void ShowNotes() {
                                 "that needs launcher 0.2.0. Until then you play the newest.\r\n";
         t += "\r\n";
     }
-    if (!g_relsLoaded) t += "Fetching releases...";
-    else if (r) { std::string n = r->notes; std::string o; for (char c : n) { if (c == '\n') o += "\r\n"; else if (c != '\r') o += c; } t += "What's new in " + r->ver + ":\r\n" + o; }
+    if (!g_relsLoaded) t += "Fetching release notes...";
+    else if (g_feedFailed) t += "Could not fetch the release notes (offline). You can still play.";
+    else if (r) {
+        std::string n = r->notes, o;
+        for (char c : n) { if (c == '\n') o += "\r\n"; else if (c != '\r') o += c; }
+        t += o;
+    }
     SetWindowTextW(H(IDC_NOTES), W(t).c_str());
+    ws title = r ? ws(L"What's new in ") + W(r->ver) : ws(L"What's new");
+    if (HWND h = H(IDC_NOTES_TITLE)) SetWindowTextW(h, title.c_str());
     UpdateStatusLine();
 }
 static void FillVersions() {
@@ -176,31 +188,18 @@ static std::vector<ws> SplitArgs(const ws& s) {
     LPWSTR* v = CommandLineToArgvW((L"x " + s).c_str(), &n); for (int i = 1; v && i < n; i++) r.push_back(v[i]);
     if (v) LocalFree(v); return r;
 }
-// Borderless fullscreen = a window at exactly monitor size (the mod makes that a borderless popup, docs\FIXES.md row 8/18).
-// Default off: in a window that covers the monitor Windows presents through DWM's direct-flip path, which does not wait
-// for the vertical blank, so 'Sync Every Frame' (r_swapInterval 1) tears there; in exclusive fullscreen it works.
-// docs\FIXES.md row 24.
-static ws MonitorSize() {
-    HMONITOR m = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY); MONITORINFO mi = {sizeof mi};
-    if (!GetMonitorInfoW(m, &mi)) return L"1920x1080";
-    return std::to_wstring(mi.rcMonitor.right - mi.rcMonitor.left) + L"x" + std::to_wstring(mi.rcMonitor.bottom - mi.rcMonitor.top);
-}
 // Launcher flags + game arguments that every start shares.
+// Client starts always force exclusive fullscreen ('+set r_fullscreen 1' after the extra options, so even a saved
+// r_fullscreen 0 in a config cannot turn it into a window). The old 'Borderless fullscreen' option is gone on purpose:
+// a monitor-covering borderless window is presented through DWM's direct-flip path, which ignores vsync, so 'Sync Every
+// Frame' still tears there; exclusive fullscreen does not (docs\FIXES.md row 24, Peter 2026-12-17).
 static std::vector<ws> BaseArgs(bool debug, bool client = true) {
     std::vector<ws> a; std::string pin = PinnedChoice();
     if (pin != "latest" && g_exe.canPin) { a.push_back(L"--mod-version"); a.push_back(W(pin)); }
     int m = ComboBox_GetCurSel(H(IDC_MODE)); if (m == 1) a.push_back(L"--steam"); else if (m == 2) a.push_back(L"--lan");
     if (debug) { a.push_back(L"+set"); a.push_back(L"logfile"); a.push_back(L"2"); }
-    if (client) {
-        if (Checked(IDC_BORDERLESS)) {
-            for (const wchar_t* x : {L"+set", L"r_fullscreen", L"0", L"+set", L"r_customMode"}) a.push_back(x);
-            a.push_back(MonitorSize()); IniSet(L"borderless_applied", L"1");
-        } else if (IniGet(L"borderless_applied", L"0") == L"1") {   // switched off: back to fullscreen once (it is a saved dvar)
-            for (const wchar_t* x : {L"+set", L"r_fullscreen", L"1"}) a.push_back(x);
-            IniSet(L"borderless_applied", L"0");
-        }
-    }
     for (auto& x : SplitArgs(GetText(IDC_EXTRA))) a.push_back(x);
+    if (client) AppendFullscreenArgs(a);
     return a;
 }
 static void SteamOff();
@@ -494,6 +493,7 @@ static void ZipLogs() {
 static void OpenLogs() { ShellExecuteW(g_hwnd, L"open", g_logsDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 static void SetGameExe(const ws& p) {
     g_gameExe = p; g_exe = ReadGameExe(p); IniSet(L"game_exe", p);
+    Log("game exe: %s (exists %d)", A(p).c_str(), g_exe.exists ? 1 : 0);
     if (HICON big = nullptr, sml = nullptr; ExtractIconExW(p.c_str(), 0, &big, &sml, 1) > 0) {
         if (big) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
         if (sml) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)sml);
@@ -502,7 +502,8 @@ static void SetGameExe(const ws& p) {
 }
 
 // ------------------------------------------------------------------ building the window
-static int g_curPage = 0;   // page the next Ctl() belongs to; -1 = always visible
+static std::vector<HWND> g_overlay[2]; static int g_overlaySel = -1;   // -1 = none, 0 = What's new, 1 = Options
+static int g_curPage = 0;   // group the next Ctl() belongs to: 0..3 page, -1 always visible, -2/-3 overlay 0/1
 // Resizable window: every control keeps its rect at the base size (scaled) and an anchor per axis:
 // 0 = stays left/top, 1 = stretches with the window, 2 = moves with the right/bottom edge.
 struct Anchor { HWND h; RECT r; int ax, ay; };
@@ -512,7 +513,9 @@ static HWND Anch(HWND c, int ax, int ay) { for (auto& a : g_anchors) if (a.h == 
 static HWND Ctl(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, DWORD ex = 0) {
     HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | style, S(x), S(y), S(w), S(h), g_hwnd, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
-    if (g_curPage >= 0) g_page[g_curPage].push_back(c); else ShowWindow(c, SW_SHOW);
+    if (g_curPage >= 0) g_page[g_curPage].push_back(c);
+    else if (g_curPage <= -2) { g_overlay[-g_curPage - 2].push_back(c); ShowWindow(c, SW_HIDE); }
+    else ShowWindow(c, SW_SHOW);
     if (cls == ws(WC_COMBOBOXW)) theme::DarkCombo(c);
     if (cls == ws(L"EDIT") && (style & ES_MULTILINE)) theme::DarkEdit(c);
     return Anchored(c, x, y, w, h);
@@ -543,6 +546,18 @@ static HWND Btn(const wchar_t* t, int x, int y, int w, int h, int id, bool big =
     return Ctl(L"BUTTON", t, BS_OWNERDRAW | WS_TABSTOP, x, y, w, h, id);
 }
 static HWND Check(const wchar_t* t, int x, int y, int w, int id, bool on) { theme::g_checks[id] = on; return Ctl(L"BUTTON", t, BS_OWNERDRAW | WS_TABSTOP, x, y, w, 22, id); }
+static HWND LinkBtn(const wchar_t* t, int x, int y, int w, int h, int id) { theme::g_linkButtons.insert(id); return Ctl(L"BUTTON", t, BS_OWNERDRAW | WS_TABSTOP, x, y, w, h, id); }
+// A sheet over the page (dim back, framed kPanel): the background of the What's new and Options overlays.
+static void OverlaySheet() {
+    Anch(Ctl(L"STATIC", L"", SS_LEFT, 0, 65, kBaseW, kBaseH - 65, IDC_OV_SHADE), 1, 1);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT, 18, 82, 684, 448, IDC_OV_FRAME), 1, 1);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT, 19, 83, 682, 446, IDC_OV_PANEL), 1, 1);
+}
+static HWND PanelLabel(const wchar_t* t, int x, int y, int w, int h, int id, HFONT font = nullptr) {
+    HWND l = Ctl(L"STATIC", t, SS_LEFT, x, y, w, h, id); theme::g_onPanel.insert(id);
+    if (font) SendMessageW(l, WM_SETFONT, (WPARAM)font, TRUE);
+    return l;
+}
 static void Columns(HWND lv, const std::vector<std::pair<const wchar_t*, int>>& cols) {
     ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     for (size_t i = 0; i < cols.size(); i++) { LVCOLUMNW c = {}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (LPWSTR)cols[i].first; c.cx = S(cols[i].second); ListView_InsertColumn(lv, (int)i, &c); }
@@ -559,42 +574,30 @@ static void BuildUi() {
     }
     g_status = Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 14, 526, 440, 20, IDC_STATUS); Anch(g_status, 1, 2);
 
-    // --- PLAY
+    // --- PLAY: calm by default. One line with the version / update state and a small WHAT'S NEW link, play mode, CD key
+    // and the one obvious action (PLAY). Everything else lives in the OPTIONS overlay (below) so nothing crowds the view.
     g_curPage = 0;
-    Label(L"UPDATES", 26, 82, 80, 20, IDC_UPDLBL);
-    Anch(Ctl(L"STATIC", L"checking for updates...", SS_LEFT | SS_ENDELLIPSIS, 110, 82, 580, 20, IDC_UPD), 1, 0);
-    Label(L"Mod version:", 26, 114, 100);
-    Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 130, 110, 400, 300, IDC_VER), 1, 0);
-    Anch(Btn(L"REFRESH", 540, 109, 150, 26, IDC_VERREFRESH), 2, 0);
-    Anch(Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 26, 144, 664, 106, IDC_NOTES), 1, 1);
+    SendMessageW(Anch(Ctl(L"STATIC", L"Checking for updates...", SS_LEFT | SS_ENDELLIPSIS, 26, 96, 538, 28, IDC_UPD), 0, 0), WM_SETFONT, (WPARAM)g_fontSub, TRUE);
+    Anch(LinkBtn(L"WHAT'S NEW", 572, 96, 122, 28, IDC_NOTESBTN), 2, 0);
     // CD key: five boxes of four, kept encrypted (cdkey.h), handed to the game before it starts
-    Anch(Label(L"CD key:", 26, 264, 100, 20, IDC_KEYLBL), 0, 2);
+    Anch(Label(L"CD key", 26, 170, 100, 22, IDC_KEYLBL), 0, 0);
     {
         std::string k = cdkey::Load();
         for (int i = 0; i < cdkey::kGroups; i++) {
             ws part = k.size() == (size_t)cdkey::kLen ? W(k.substr(i * cdkey::kGroupLen, cdkey::kGroupLen)) : ws();
-            HWND e = Anch(Ctl(L"EDIT", part.c_str(), ES_UPPERCASE | ES_CENTER | WS_BORDER | WS_TABSTOP, 130 + i * 60, 260, 54, 24, IDC_KEY0 + i), 0, 2);
+            HWND e = Anch(Ctl(L"EDIT", part.c_str(), ES_UPPERCASE | ES_CENTER | WS_BORDER | WS_TABSTOP, 130 + i * 60, 166, 54, 26, IDC_KEY0 + i), 0, 0);
             SendMessageW(e, EM_LIMITTEXT, 29, 0);   // room for a whole pasted key; spread over the boxes on EN_CHANGE
             if (!part.empty()) SecureZeroMemory(&part[0], part.size() * sizeof(wchar_t));
         }
         cdkey::Wipe(k);
     }
-    Anch(Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 436, 264, 254, 20, IDC_KEYINFO), 1, 2);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 436, 170, 258, 22, IDC_KEYINFO), 0, 0);
     { std::string k = cdkey::Load(); KeyInfo(k); cdkey::Wipe(k); }
-    Anch(Label(L"Play mode:", 26, 298, 100), 0, 2);
-    HWND mode = Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 130, 294, 260, 200, IDC_MODE), 0, 2);
+    Anch(Label(L"Play mode", 26, 214, 100, 22), 0, 0);
+    HWND mode = Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 130, 210, 260, 200, IDC_MODE), 0, 0);
     ComboBox_AddString(mode, L"Automatic (Steam when possible)"); ComboBox_AddString(mode, L"Steam"); ComboBox_AddString(mode, L"LAN / IP (own CD key)");
     ComboBox_SetCurSel(mode, std::min(2, std::max(0, _wtoi(IniGet(L"mode", L"0").c_str()))));
-    Anch(Check(L"Borderless fullscreen", 26, 326, 250, IDC_BORDERLESS, IniGet(L"borderless", L"0") == L"1"), 0, 2);
-    Anch(Check(L"Create debug logs (needed to send logs with FEEDBACK)", 290, 326, 400, IDC_DEBUG, IniGet(L"debug", L"1") == L"1"), 0, 2);
-    Anch(Check(L"Skip this window from now on (hold Shift while starting to see it again)", 26, 350, 664, IDC_SKIP, IniGet(L"skip_window", L"0") == L"1"), 0, 2);
-    Anch(Label(L"Extra options:", 26, 382, 100), 0, 2);
-    Anch(Ctl(L"EDIT", IniGet(L"extra_args", L"").c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 130, 378, 400, 24, IDC_EXTRA), 1, 2);
-    Anch(Btn(L"OTHER EXE...", 540, 377, 150, 26, IDC_BROWSE), 2, 2);
-    Anch(Ctl(L"STATIC", L"", SS_LEFT, 26, 410, 504, 40, IDC_INFO), 1, 2);
-    Anch(Btn(L"OPEN LOGS", 26, 462, 116, 44, IDC_OPENLOGS), 0, 2);
-    Anch(Btn(L"ZIP LOGS", 150, 462, 116, 44, IDC_ZIPLOGS), 0, 2);
-    Anch(Btn(L"FEEDBACK", 274, 462, 116, 44, IDC_GOFEEDBACK), 0, 2);
+    Anch(LinkBtn(L"OPTIONS", 26, 466, 110, 28, IDC_OPTIONS), 0, 2);
     Anch(Btn(L"PLAY", 540, 452, 150, 54, IDC_PLAY, true), 2, 2);
 
     // --- SERVERS
@@ -672,17 +675,63 @@ static void BuildUi() {
     Anch(Btn(L"OPEN LOG FOLDER", 26, 466, 150, 40, IDC_OPENDIR), 0, 2);
     Anch(Btn(L"ZIP LOGS", 184, 466, 116, 40, IDC_FBZIP), 0, 2);
     Anch(Btn(L"SEND", 540, 452, 150, 54, IDC_SEND, true), 2, 2);
+
+    // --- overlays on the PLAY tab (shown over the page, so the default view stays calm): What's new and Options
+    g_curPage = -2;
+    OverlaySheet();
+    PanelLabel(L"What's new", 36, 98, 500, 26, IDC_NOTES_TITLE, g_fontSub);
+    theme::g_onPanel.insert(IDC_NOTES);
+    Anch(Ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 36, 134, 648, 352, IDC_NOTES), 1, 1);
+    Anch(Btn(L"CLOSE", 564, 492, 120, 28, IDC_NOTESCLOSE), 2, 2);
+
+    g_curPage = -3;
+    OverlaySheet();
+    PanelLabel(L"Options", 36, 98, 300, 26, IDC_OPT_TITLE, g_fontSub);
+    PanelLabel(L"Mod version", 36, 142, 100, 22, IDC_OPT_LBLVER);
+    Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 140, 138, 360, 300, IDC_VER), 0, 0);
+    Anch(Btn(L"CHECK NOW", 512, 137, 110, 26, IDC_VERREFRESH), 0, 0);
+    theme::g_onPanel.insert(IDC_DEBUG);
+    Anch(Check(L"Create debug logs (needed to send logs with FEEDBACK)", 36, 180, 600, IDC_DEBUG, IniGet(L"debug", L"1") == L"1"), 0, 0);
+    theme::g_onPanel.insert(IDC_SKIP);
+    Anch(Check(L"Skip this window from now on (hold Shift while starting to see it again)", 36, 208, 640, IDC_SKIP, IniGet(L"skip_window", L"0") == L"1"), 0, 0);
+    PanelLabel(L"Extra options", 36, 248, 100, 22, IDC_OPT_LBLEXTRA);
+    Anch(Ctl(L"EDIT", IniGet(L"extra_args", L"").c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 140, 244, 300, 24, IDC_EXTRA), 0, 0);
+    Anch(Btn(L"OTHER EXE...", 450, 243, 120, 26, IDC_BROWSE), 0, 0);
+    theme::g_onPanel.insert(IDC_INFO);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT, 36, 282, 648, 42, IDC_INFO), 1, 0);
+    Anch(Btn(L"OPEN LOGS", 36, 340, 116, 34, IDC_OPENLOGS), 0, 0);
+    Anch(Btn(L"ZIP LOGS", 160, 340, 116, 34, IDC_ZIPLOGS), 0, 0);
+    Anch(Btn(L"FEEDBACK", 284, 340, 116, 34, IDC_GOFEEDBACK), 0, 0);
+    Anch(Btn(L"CLOSE", 564, 492, 120, 28, IDC_OPTCLOSE), 2, 2);
+}
+static void HideOverlay() {
+    if (g_overlaySel < 0) return;
+    for (HWND h : g_overlay[g_overlaySel]) ShowWindow(h, SW_HIDE);
+    g_overlaySel = -1;
+    for (HWND h : g_page[g_tabSel]) ShowWindow(h, SW_SHOW);
+    InvalidateRect(g_hwnd, nullptr, TRUE);
+}
+static void ShowOverlay(int i) {
+    if (g_overlaySel == i) return;
+    for (HWND h : g_page[g_tabSel]) ShowWindow(h, SW_HIDE);
+    if (g_overlaySel >= 0) for (HWND h : g_overlay[g_overlaySel]) ShowWindow(h, SW_HIDE);
+    g_overlaySel = i;
+    for (HWND h : g_overlay[i]) ShowWindow(h, SW_SHOW);
+    InvalidateRect(g_hwnd, nullptr, TRUE);
 }
 static void SelectTab(int t) {
     g_tabSel = t; theme::g_activeTab = IDC_TAB0 + t;
+    if (g_overlaySel >= 0) for (HWND h : g_overlay[g_overlaySel]) ShowWindow(h, SW_HIDE);
+    g_overlaySel = -1;
     for (int p = 0; p < 4; p++) for (HWND h : g_page[p]) ShowWindow(h, p == t ? SW_SHOW : SW_HIDE);
     for (int i = 0; i < 4; i++) InvalidateRect(H(IDC_TAB0 + i), nullptr, FALSE);
+    InvalidateRect(g_hwnd, nullptr, FALSE);
     if (t == 3) RefreshSessions();
     if (t == 1 && g_servers.empty() && !g_refreshing) RefreshServers();
 }
 static void SaveSettings() {
     IniSet(L"mode", std::to_wstring(ComboBox_GetCurSel(H(IDC_MODE)))); IniSet(L"debug", Checked(IDC_DEBUG) ? L"1" : L"0");
-    IniSet(L"borderless", Checked(IDC_BORDERLESS) ? L"1" : L"0"); IniSet(L"skip_window", Checked(IDC_SKIP) ? L"1" : L"0");
+    IniSet(L"skip_window", Checked(IDC_SKIP) ? L"1" : L"0");
     IniSet(L"extra_args", GetText(IDC_EXTRA)); IniSet(L"mod_version", W(PinnedChoice()));
     IniSet(L"server_source", std::to_wstring(ComboBox_GetCurSel(H(IDC_SRC)))); IniSet(L"hide_empty", Checked(IDC_HIDEEMPTY) ? L"1" : L"0");
     IniSet(L"hide_full", Checked(IDC_HIDEFULL) ? L"1" : L"0"); IniSet(L"hide_pw", Checked(IDC_HIDEPW) ? L"1" : L"0"); IniSet(L"hide_mod", Checked(IDC_HIDEMOD) ? L"1" : L"0");
@@ -714,9 +763,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND: return 1;   // WM_PAINT fills everything
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)w; int id = GetDlgCtrlID((HWND)l);
-        if (id == IDC_NOTES) { SetTextColor(dc, kText); SetBkColor(dc, kPanel); return (LRESULT)g_panel; }
+        if (id == IDC_OV_SHADE) { SetBkColor(dc, kShade); return (LRESULT)g_shade; }
+        if (id == IDC_OV_FRAME) { SetBkColor(dc, kBorder); return (LRESULT)g_border; }
+        if (id == IDC_OV_PANEL || g_onPanel.count(id)) {   // labels / edits on a kPanel sheet (What's new, Options)
+            SetBkMode(dc, TRANSPARENT); SetBkColor(dc, kPanel);
+            SetTextColor(dc, (id == IDC_OPT_LBLVER || id == IDC_OPT_LBLEXTRA || id == IDC_INFO) ? kDim : kText);
+            return (LRESULT)g_panel;
+        }
         SetBkMode(dc, TRANSPARENT); SetBkColor(dc, kBg);
-        SetTextColor(dc, id == IDC_UPDLBL ? kAccent : (id == IDC_STATUS || id == IDC_INFO || id == IDC_UPD || id == IDC_KEYINFO) ? kDim : kText);
+        SetTextColor(dc, (id == IDC_STATUS || id == IDC_INFO || id == IDC_KEYINFO) ? kDim : kText);
         return (LRESULT)g_bg; }
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         HDC dc = (HDC)w; SetTextColor(dc, kText); SetBkColor(dc, kPanel); return (LRESULT)g_panel; }
@@ -727,6 +782,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         RECT bg = rc; bg.top = S(64); FillRect(dc, &bg, g_bg);
         RECT band = {0, 0, rc.right, S(64)}; FillRect(dc, &band, g_band);
         RECT line = {0, S(64), rc.right, S(65)}; Fill(dc, line, kBorder);
+        if (g_tabSel == 0) { RECT ln = {S(26), S(142), rc.right - S(26), S(143)}; Fill(dc, ln, kBorder); }   // under the version line
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, g_fontTitle); SetTextColor(dc, kText); TextOutW(dc, S(20), S(6), L"CALL OF DUTY 2", 14);
         SelectObject(dc, g_fontSub); SetTextColor(dc, kAccent); TextOutW(dc, S(22), S(40), L"ONLINE", 6);
@@ -768,7 +824,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
             if (GetOpenFileNameW(&of)) SetGameExe(f);
             break; }
-        case IDC_BORDERLESS: case IDC_SKIP: case IDC_DEBUG: SaveSettings(); break;
+        case IDC_SKIP: case IDC_DEBUG: SaveSettings(); break;
+        case IDC_NOTESBTN: ShowNotes(); ShowOverlay(0); SetFocus(H(IDC_NOTESCLOSE)); break;
+        case IDC_OPTIONS: ShowOverlay(1); SetFocus(H(IDC_OPTCLOSE)); break;
+        case IDC_NOTESCLOSE: case IDC_OPTCLOSE: HideOverlay(); break;
         case IDC_OPENLOGS: case IDC_OPENDIR: OpenLogs(); break;
         case IDC_ZIPLOGS: case IDC_FBZIP: ZipLogs(); break;
         case IDC_GOFEEDBACK: SelectTab(3); SetFocus(H(IDC_COMMENT)); break;
@@ -877,7 +936,7 @@ static HFONT MakeFont(const wchar_t* face, int px, int weight) {
     return CreateFontIndirectW(&lf);
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
-    InitPaths(); RotateLog();
+    InitPaths(); RotateLog(); CleanupLegacyIni();
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool selftest = false, handedOver = false; ws selftestOut, gameExeArg;
     for (int i = 1; i < argc; i++) {
@@ -923,6 +982,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (!FileExists(exe) && FileExists(g_selfDir + L"\\CoD2Online.exe")) exe = g_selfDir + L"\\CoD2Online.exe";
     SetGameExe(exe);
     int tab = _wtoi(EnvVar(L"COD2O_TAB").c_str()); SelectTab(tab >= 0 && tab <= 3 ? tab : 0);
+    if (tab == 0 && !g_shotFile.empty()) {   // tests: a screenshot of an overlay (COD2O_OVERLAY=notes|options)
+        ws ov = Lower(EnvVar(L"COD2O_OVERLAY"));
+        if (ov == L"notes") { ShowNotes(); ShowOverlay(0); } else if (ov == L"options") ShowOverlay(1);
+    }
     {   // window size and maximized state from the last session
         int ww = _wtoi(IniGet(L"win_w", L"0").c_str()), wh = _wtoi(IniGet(L"win_h", L"0").c_str());
         if (ww > 0 && wh > 0 && g_shotFile.empty()) SetWindowPos(g_hwnd, nullptr, 0, 0, ww, wh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -941,7 +1004,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     std::thread(FeedThread).detach();
 
     MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) { if (!IsDialogMessageW(g_hwnd, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); } }
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && g_overlaySel >= 0) { HideOverlay(); continue; }   // Esc closes What's new / Options
+        if (!IsDialogMessageW(g_hwnd, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
     WSACleanup();
     return 0;
 }

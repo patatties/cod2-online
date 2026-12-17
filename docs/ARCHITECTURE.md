@@ -214,6 +214,15 @@ variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
 `COD2ONLINE_VFS_EXE=<repack exe>` and `COD2ONLINE_VFS_ROOT=<loader folder>` (set by the full VFS repack launcher; absent in the TwoFly/loose-mod paths so the game reads from the real game folder): `vfs::install` reads the trailer/index from the repack exe, opens the `.bin` parts and hooks the main module's kernel32 file APIs (`CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`, `GetFileSize(Ex)`, `GetFileInformationByHandle`, `CloseHandle`, `CreateFileMappingA/W`, `MapViewOfFile(Ex)`, `UnmapViewOfFile`, `GetFileAttributesA/W/ExA/ExW`, `FindFirstFileA/W`, `FindNextFileA/W`, `FindClose`, `CreateDirectoryA/W`). Virtual handles are real disk handles (a CreateFile on the repack exe, not an Event); physical files in the loader folder win over archive entries; `FindFirstFile` merges physical and virtual children (so the generated `main\zz_cod2online.iwd` is seen next to the virtual stock iwds); write-opens inside the loader folder materialize the archive file into the temp folder; everything else (`fs_homepath` = `Documents\My Games\CoD2-Online`) is real disk. Only the main module's IAT is patched (no Toolhelp sweep of all modules). Log: `vfs active: root ..., N files, M bins, repack X, mod Y` and `vfs open <rel> (<size> bytes)` for the first unique opens.
 
+Steam exe IAT note (0.2.3): the unpacked SteamStub image leaves a minimal in-memory import directory (only the stub's
+4 kernel32 functions, with `OriginalFirstThunk == FirstThunk` holding resolved addresses). The VFS IAT walk now ignores
+non-RVA thunk values and matches by resolved address; when the directory does not list a game import, `PatchIat` falls
+back to the fixed kernel32 IAT slot RVAs of the official exe (`kKernel32Slots`: CreateFileA, ReadFile, SetFilePointer,
+CloseHandle, GetFileAttributesA, FindFirstFileA, FindNextFileA, FindClose, CreateDirectoryA) and only patches a slot
+whose current value equals the expected kernel32 export. Before 0.2.3 the walk dereferenced a resolved address as a
+name RVA and crashed with 0xC0000005 right after `vfs active` in Steam mode (the retail-exe LAN test passed). Log:
+`vfs: 9 IAT hooks installed on the main module`, optional `vfs: IAT slot fallback for ... at +0x...`.
+
 ## Log files (what to collect)
 
 All in the home folder (`%USERPROFILE%\Documents\My Games\CoD2-Online`, or `COD2ONLINE_HOME`):

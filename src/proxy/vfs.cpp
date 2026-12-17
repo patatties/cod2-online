@@ -626,37 +626,76 @@ BOOL WINAPI hCreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa) {
 // IAT patch of the main module only (never all modules via Toolhelp).
 struct HookSlot { ULONG_PTR* slot = nullptr; void* fn = nullptr; };
 std::vector<HookSlot> g_hooks;
+// The official exe's import table is the same in the retail 1.3 exe and the unpacked Steam exe (identical .text/.data;
+// only imports/resources differ). SteamStub replaces the in-memory import DIRECTORY with its own 4-function kernel32
+// table (and resolves the original IAT slots itself), so the directory walk below cannot see the game's imports on
+// the Steam exe. The kernel32 IAT slot addresses are fixed in both images; fall back to them after checking that the
+// slot still points at the expected kernel32 export (never patch an unknown value).
+struct KnownSlot { const char* func; uint32_t rva; };
+constexpr KnownSlot kKernel32Slots[] = {
+    {"CreateFileA", 0x00193238}, {"ReadFile", 0x00193184}, {"SetFilePointer", 0x001930A0},
+    {"CloseHandle", 0x0019315C}, {"GetFileAttributesA", 0x001931C8}, {"FindFirstFileA", 0x001930F4},
+    {"FindNextFileA", 0x001930F0}, {"FindClose", 0x00193100}, {"CreateDirectoryA", 0x001930EC},
+};
+static uint32_t KnownSlotRva(const char* dll, const char* func) {
+    if (_stricmp(dll, "KERNEL32.dll") != 0) return 0;
+    for (const auto& k : kKernel32Slots) if (!strcmp(k.func, func)) return k.rva;
+    return 0;
+}
+static void* InstallSlot(ULONG_PTR* slot, void* real, void* hook) {
+    void* prev = (void*)*slot;
+    if (prev == hook) return nullptr;
+    if (real && prev != real) return nullptr;
+    DWORD old = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return nullptr;
+    *slot = (ULONG_PTR)hook;
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    g_hooks.push_back(HookSlot{slot, hook});
+    return prev;
+}
 void* PatchIat(const char* dll, const char* func, void* hook) {
     HMODULE mod = GetModuleHandleW(nullptr);
     auto base = (BYTE*)mod;
     auto dos = (IMAGE_DOS_HEADER*)base;
     auto nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
     auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return nullptr;
     HMODULE target = GetModuleHandleA(dll);
     void* real = target ? (void*)GetProcAddress(target, func) : nullptr;
-    for (auto imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; ++imp) {
-        if (_stricmp((char*)(base + imp->Name), dll) != 0) continue;
-        auto thunk = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
-        auto orig = imp->OriginalFirstThunk ? (IMAGE_THUNK_DATA*)(base + imp->OriginalFirstThunk) : nullptr;
-        for (; thunk->u1.Function; ++thunk, orig = orig ? orig + 1 : nullptr) {
-            bool match = false;
-            if (orig && !(orig->u1.Ordinal & IMAGE_ORDINAL_FLAG)) {
-                auto ibn = (IMAGE_IMPORT_BY_NAME*)(base + orig->u1.AddressOfData);
-                match = strcmp((char*)ibn->Name, func) == 0;
-            } else if (real) match = (void*)thunk->u1.Function == real;
-            if (match) {
-                ULONG_PTR* slot = (ULONG_PTR*)&thunk->u1.Function;
-                void* prev = (void*)*slot;
-                if (prev == hook) return nullptr;
-                DWORD old = 0;
-                if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return nullptr;
-                *slot = (ULONG_PTR)hook;
-                VirtualProtect(slot, sizeof(void*), old, &old);
-                g_hooks.push_back(HookSlot{slot, hook});
-                return prev;
+    if (dir.VirtualAddress) {
+        for (auto imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; ++imp) {
+            if (_stricmp((char*)(base + imp->Name), dll) != 0) continue;
+            auto thunk = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
+            auto orig = imp->OriginalFirstThunk ? (IMAGE_THUNK_DATA*)(base + imp->OriginalFirstThunk) : nullptr;
+            for (; thunk->u1.Function; ++thunk, orig = orig ? orig + 1 : nullptr) {
+                bool match = false;
+                if (orig && !(orig->u1.Ordinal & IMAGE_ORDINAL_FLAG)) {
+                    // SteamStub sets OriginalFirstThunk == FirstThunk and stores resolved addresses there: only
+                    // read a name when the value really points inside the image (never dereference an address).
+                    uintptr_t v = (uintptr_t)orig->u1.AddressOfData;
+                    if (v >= 0x1000 && v < nt->OptionalHeader.SizeOfImage) {
+                        auto ibn = (IMAGE_IMPORT_BY_NAME*)(base + v);
+                        match = strcmp((char*)ibn->Name, func) == 0;
+                    }
+                }
+                if (!match && real) match = (void*)thunk->u1.Function == real;
+                if (match) {
+                    void* prev = InstallSlot((ULONG_PTR*)&thunk->u1.Function, real, hook);
+                    if (prev) return prev;
+                }
             }
         }
+    }
+    uint32_t rva = KnownSlotRva(dll, func);
+    if (rva) {
+        ULONG_PTR* slot = (ULONG_PTR*)(base + rva);
+        void* prev = InstallSlot(slot, real, hook);
+        if (prev) {
+            log_info("vfs: IAT slot fallback for %s!%s at +0x%X (import directory hidden by the packed exe)", dll, func, rva);
+            return prev;
+        }
+        if (*(void**)slot != hook)
+            log_info("vfs: IAT slot fallback %s!%s at +0x%X holds %p, expected %p: left alone", dll, func, rva,
+                     *(void**)slot, real);
     }
     log_info("vfs: IAT %s!%s not imported by the main module", dll, func);
     return nullptr;

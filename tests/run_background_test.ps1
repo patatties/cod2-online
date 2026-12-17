@@ -1006,6 +1006,27 @@ if (Want "repack") {
     $homeFiles = @(Get-ChildItem $home_ -Recurse -File -ErrorAction SilentlyContinue)
     $homeMB = [Math]::Round((($homeFiles | Measure-Object Length -Sum).Sum) / 1MB, 2)
     Check ($homeMB -lt 20) "My Games folder stays small ($homeMB MB, $($homeFiles.Count) files)"
+    # Steam exe + VFS repack: the SteamStub image's in-memory import directory is the stub's own tiny kernel32 table
+    # (OriginalFirstThunk == FirstThunk, resolved addresses); the old VFS IAT walk dereferenced those as name RVAs and
+    # crashed with 0xC0000005 right after "vfs active". Needs the Steam client (SteamStub DRM), same as `client`.
+    if (Test-SteamRunning) {
+        $homeS = Join-Path $TestRoot "home-repack-steam"; if (Test-Path $homeS) { Remove-Item $homeS -Recurse -Force }
+        $logS = Join-Path $rp "launcher-steam.log"; Remove-Item $logS -ErrorAction SilentlyContinue
+        if (Test-Path $tempGame) { Remove-Item $tempGame -Recurse -Force }
+        $resS = Invoke-Hidden (Join-Path $rp "CoD2Online.exe") "--steam --no-ui --no-update --cache-dir `"$cache`" $common +set logfile 2 +set r_fullscreen 0 +set r_customMode 3440x1440 +wait 800 +quit" $boot @{ COD2ONLINE_HOME = $homeS; COD2ONLINE_HEADLESS = "1"; COD2ONLINE_TESTMODE = "1"; COD2O_LAUNCHER_LOG = $logS } -Game
+        $ls = if (Test-Path $logS) { Get-Content $logS -Raw } else { "" }
+        $gs = if (Test-Path (Join-Path $homeS "cod2online.log")) { Get-Content (Join-Path $homeS "cod2online.log") -Raw } else { "" }
+        ($gs -split "`n" | Where-Object { $_ -match "vfs active|IAT|r_customMode|aspect ratio|version display|patching done" } | Select-Object -First 30) | ForEach-Object { Write-Host "  | $($_.TrimEnd())" }
+        Check ($resS -like "exit:*") "steam VFS repack: Steam-mode game started and exited cleanly ($resS)"
+        Check ($ls -match "start \(steam mode\)" -and $ls -match "CoD2MP_s\.exe .*\+set logfile 2") "steam VFS repack: launcher started CoD2MP_s.exe in steam mode"
+        Check ($gs -match "vfs active: .*80 files, 2 bins" -and $gs -match "vfs: 9 IAT hooks installed on the main module") "steam VFS repack: VFS active and all kernel32 IAT hooks installed despite the SteamStub import table"
+        Check ($gs -match "vfs open main.iw_[0-9]+") "steam VFS repack: iwds served from the .bin parts"
+        Check ($gs -match "r_customMode: window 3440x1440 instead of r_mode" -and $gs -match "aspect ratio: 3440x1440 -> 2\.3889") "steam VFS repack: 3440x1440 window + exact 21:9 aspect ratio"
+        Check ($gs -match "menu: version display patched" -and $gs -match "steam: init online") "steam VFS repack: main menu reached and Steam layer online"
+        Check (-not (Test-Path $tempGame)) "steam VFS repack: temporary loader folder removed after exit"
+        Check (-not (Test-Path $cache)) "steam VFS repack: no persistent cache dir created"
+        Remove-Item $homeS -Recurse -Force -ErrorAction SilentlyContinue
+    } else { Skip "steam VFS repack (Steam client not running)" }
     $vr = Invoke-Hidden (Join-Path $rp "CoD2Online.exe") "--verify-only --no-ui --no-update --cache-dir `"$cache`"" $boot @{ COD2O_LAUNCHER_LOG = $log }
     $ltext2 = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
     Check ($vr -eq "exit:0" -and $ltext2 -match "verify OK: trailer, index, mod blob and 2 data part") "repack --verify-only: trailer, index, mod blob and both .bin SHA-256 hashes OK"

@@ -295,6 +295,29 @@ static void logDisplayAndWindow(IDirect3D9* d3d, UINT adapter, HWND hwnd) {
              style, exstyle, cw, ch, wr.left, wr.top, wr.right, wr.bottom);
 }
 
+// Display refresh: the adapter mode logged at device creation, else the current desktop mode.
+static int displayRefreshNow() {
+    if (g_displayHz > 0) return g_displayHz;
+    DEVMODEA dev = {};
+    dev.dmSize = sizeof(dev);
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dev) && dev.dmDisplayFrequency > 1) return (int)dev.dmDisplayFrequency;
+    return 0;
+}
+
+// Vsync on: the engine's own frame cap (default 85, or a value saved in the config) must not sit below the panel's
+// refresh. A cap under the refresh makes the frame limiter and vsync fight: each frame waits 1 or 2 vertical blanks
+// (judder). Raise it to 0 (uncapped) once, live through the engine's dvar setter; vsync then sets the pace.
+static void adjustMaxFps() {
+    if (dvarInt("r_swapInterval", 0) == 0) return;
+    dvar_t* maxfps = Dvar_FindVar("com_maxfps");
+    if (!maxfps || maxfps->type == 7 /* string */ || maxfps->type == 0 /* bool */) return;
+    int cur = maxfps->current.integer;
+    int hz = displayRefreshNow();
+    if (cur <= 0 || hz <= 0 || cur >= hz) return;
+    Dvar_SetInt(maxfps, 0);
+    log_info("framepacing: com_maxfps %d -> 0 (vsync on, display %d Hz)", cur, hz);
+}
+
 // ================================================================ present parameters: fix + log
 // The parameters as the renderer built them (see the header comment) + our fix: when r_swapInterval says vsync is
 // wanted, make sure D3DPRESENT_INTERVAL_ONE reaches the device, windowed or not.
@@ -379,6 +402,7 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     g_d3dDepth++;
     logDvars("create");
     logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
+    adjustMaxFps();
     fixPresentParms("device create", pp);
     HRESULT hr = h->create(d3d, adapter, type, hwnd, flags, pp, out);
     g_d3dDepth--;
@@ -396,6 +420,7 @@ static HRESULT STDMETHODCALLTYPE hookReset(IDirect3DDevice9* dev, D3DPRESENT_PAR
     if (g_d3dDepth > 0) return h->reset(dev, pp);
     g_d3dDepth++;
     logDvars("reset");
+    adjustMaxFps();
     fixPresentParms("device reset", pp);
     HRESULT hr = h->reset(dev, pp);
     g_d3dDepth--;
@@ -504,6 +529,8 @@ void onDirect3D(IDirect3D9* d3d) {
 
 void install() {
     hooks::onClInit([] { Cmd_AddCommand("cod2o_fps", cmdFps); });
+    // After Com_Init the config has been executed: a saved com_maxfps (or the 85 default) is known here.
+    hooks::onComInitDone([] { adjustMaxFps(); });
     hooks::onGfxLoaded([](HMODULE) {
         static bool once = false;
         if (once) return;

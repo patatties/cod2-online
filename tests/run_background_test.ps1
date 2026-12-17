@@ -1124,6 +1124,31 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\)") "driver reports IMMEDIATE back"
     Check ($r.Log -notmatch "framepacing: device create: PresentationInterval 0x") "no interval override when r_swapInterval is 0"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|error" })
+
+    Write-Host "== fpslog: windowed with r_swapInterval 1 and a low com_maxfps cap (saved config / 85 default)"
+    $cfg = @("wait 200", "cod2o_fps", "wait 300", "quit")
+    $r = Invoke-Game "home-fpslogcap" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 30 +set cod2o_fpslog 0 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 .* com_maxfps=30 ") "at device creation the cap is still 30"
+    Check ($r.Log -match "framepacing: com_maxfps 30 -> 0 \(vsync on, display 60 Hz\)") "vsync on, cap below the display refresh: com_maxfps 30 raised to 0 (uncapped) automatically"
+    Check ($r.Log -notmatch "framepacing: com_maxfps 0 -> ") "no second adjustment once it is 0"
+    $pc = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+    Check ($pc -and (Get-Content $pc[0].FullName -Raw) -match 'seta com_maxfps "0"') "config_mp.cfg now has the adjusted com_maxfps"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|cod2o_fps|error" })
+
+    Write-Host "== fpslog: windowed with r_swapInterval 1 and com_maxfps above the display refresh (must stay)"
+    $r = Invoke-Game "home-fpslogcaphi" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 90 +set cod2o_fpslog 0 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 .* com_maxfps=90 ") "vsync on: a cap at or above the refresh stays (90 on a 60 Hz display)"
+    Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync on: no adjustment when the cap is already at or above the refresh"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
+
+    Write-Host "== fpslog: windowed with r_swapInterval 0 and com_maxfps 30 (cap must stay)"
+    $r = Invoke-Game "home-fpslogcap0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 30 +set cod2o_fpslog 0 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 .* com_maxfps=30 ") "vsync off: com_maxfps stays 30"
+    Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync off: no com_maxfps adjustment"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

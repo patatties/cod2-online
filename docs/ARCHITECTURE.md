@@ -39,7 +39,7 @@ Call of Duty 2\
    redirect the `call WinMain` at `0x0057DCD3`. Nothing else. With `COD2ONLINE_SELFTEST=1`
    it instead runs the self-test (dry-run of every patch) and exits.
 2. `winMainHook`: set the launcher's `COD2ONLINE_STARTED_EVENT` (WinMain reached = Steam DRM passed), resolve home folder (`core/paths`), open `cod2online.log`, `mod_mode::init` (steam or lan, see "Build and test"), run
-   `mod_fixes::installEarly` (DPI, timer), `hooks::install`, then every module's `install()`.
+   `vfs::install` (VFS repack only: opens the repack .exe/.bin parts, patches the main module's kernel32 IAT), `mod_fixes::installEarly` (DPI, timer), `hooks::install`, then every module's `install()`.
 3. Original WinMain -> Com_Init (our command-line prefix) -> SV_Init -> CL_Init -> renderer
    load -> Com_Init done -> frames.
 
@@ -49,6 +49,7 @@ Call of Duty 2\
 |------|---------|
 | `src/main.cpp` | DllMain, WinMain hook, module install order, self-test |
 | `src/proxy/` | Miles proxy (generated .def/.inc, stub resolver) |
+| `src/proxy/vfs.*` | Virtual filesystem: serves the vanilla game files (main\*.iwd) straight from the repack .exe/.bin parts (VFS repack only; COD2ONLINE_VFS_EXE/ROOT env) |
 | `src/core/log.*` | `cod2online.log` in the home folder + OutputDebugString + game console |
 | `src/core/patch.*` | byte/call/jmp/u32/nop patch helpers; each checks expected original bytes; dry-run mode |
 | `src/core/detour.*` | inline detour with trampoline (caller supplies exact prologue bytes) |
@@ -211,6 +212,7 @@ variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2ONLINE_DEBUG=1` (verbose connect/watchdog logging, src/mod/connlog.cpp; set by the prelauncher's debug mode),
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
+`COD2ONLINE_VFS_EXE=<repack exe>` and `COD2ONLINE_VFS_ROOT=<loader folder>` (set by the full VFS repack launcher; absent in the TwoFly/loose-mod paths so the game reads from the real game folder): `vfs::install` reads the trailer/index from the repack exe, opens the `.bin` parts and hooks the main module's kernel32 file APIs (`CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`, `GetFileSize(Ex)`, `GetFileInformationByHandle`, `CloseHandle`, `CreateFileMappingA/W`, `MapViewOfFile(Ex)`, `UnmapViewOfFile`, `GetFileAttributesA/W/ExA/ExW`, `FindFirstFileA/W`, `FindNextFileA/W`, `FindClose`, `CreateDirectoryA/W`). Virtual handles are real disk handles (a CreateFile on the repack exe, not an Event); physical files in the loader folder win over archive entries; `FindFirstFile` merges physical and virtual children (so the generated `main\zz_cod2online.iwd` is seen next to the virtual stock iwds); write-opens inside the loader folder materialize the archive file into the temp folder; everything else (`fs_homepath` = `Documents\My Games\CoD2-Online`) is real disk. Only the main module's IAT is patched (no Toolhelp sweep of all modules). Log: `vfs active: root ..., N files, M bins, repack X, mod Y` and `vfs open <rel> (<size> bytes)` for the first unique opens.
 
 ## Log files (what to collect)
 

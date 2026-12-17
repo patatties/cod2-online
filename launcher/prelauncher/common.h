@@ -20,6 +20,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include "../pak_format.h"   // Sha256, Hex, payload footer/index (read the mod version of CoD2Online.exe)
+#include "../cod2pack.h"     // VFS repack trailer (mod version in the trailer)
 #include "../json_ver.h"     // Json, JParse, ParseVer, VerNewer
 #include "version.h"
 #pragma comment(lib, "winhttp.lib")

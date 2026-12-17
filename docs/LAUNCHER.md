@@ -1,40 +1,59 @@
 # CoD2 Online launcher + packer
 
-`CoD2Online.exe` = native x86 launcher stub (`launcher\`) + payload appended as PE overlay (built by `tools\pack`).
-No runtime dependencies; compression is the Windows Compression API (LZMS), hashes are CNG SHA-256.
+`CoD2Online.exe` = native x86 launcher stub (`launcher\`) + VFS repack overlay (mod blob + vanilla index + trailer);
+the raw vanilla game data lives in `CoD2Online.bin`, `CoD2Online.bin.001`, ... next to the exe (built by `tools\pack`).
+No runtime dependencies; hashes are CNG SHA-256, the game reads its data straight from the `.bin` parts via the VFS in
+`mss32.dll` (`src\proxy\vfs.cpp`), so nothing large is ever unpacked.
 
 ## Build
 - `launcher\build.bat` -> `build\launcher\launcher.exe` (stub, x86), `pack.exe` (x64), `CoD2MP_s.exe` (test dummy game).
-- `tools\pack\make-full.bat` -> `build\CoD2Online.exe` (PRIVATE: contains Activision files; never commit/publish).
+- `tools\pack\make-full.bat` -> `build\CoD2Online.exe` + `build\CoD2Online.bin*` (PRIVATE: contains Activision files; never commit/publish).
+  (`COD2_GAMEDIR` overrides the CoD2 install; a stage that already holds `CoD2MP_s_retail.exe` is used as is.)
+  `repack\build-repack.bat` (local, never on GitHub) copies the result to `repack\dist\` and verifies it.
 - `build\launcher\menutool.exe` (`tools\menutool`): the menu patcher of `launcher\menupatch.h` as a console tool (gen/extract/apply/make; see "Menus").
   Not named `*patch*`: Windows installer detection would ask for elevation.
-- Generic: `pack.exe --stub launcher.exe --out X.exe --stage <dir> [--stage <dir2>...] [--mod-version V] [--args "..."] [--exclude name]`
-  Stages are overlaid in order (later wins). Default excludes: servercache.dat, games_mp.log, hunkusage.dat, instscript.vdf, pb/, punkbuster/, *.log,
-  `zz_cod2online.iwd` (Activision-derived, always generated at runtime, see "Menus").
+- Generic: `pack.exe --stub launcher.exe --out X.exe --stage <dir> [--rename from=to] [--mod-stage <dir>] [--mod-version V] [--args "..."] [--exclude name]`
+  Files from `--stage` are vanilla data; files from `--mod-stage` are our mod files (mod blob). If no stage holds `CoD2MP_s.exe`,
+  the output is the public mod-only payload (no bins, NeedsSteamBase): all staged files go into the mod blob.
+  Default excludes: servercache.dat, games_mp.log, hunkusage.dat, instscript.vdf, pb/, punkbuster/, *.log,
+  `zz_cod2online.iwd` (Activision-derived, always generated at runtime, see "Menus"), players/, mods/, steam_appid.txt.
 - Icon: if a stage holds `CoD2MP_s.exe`, pack.exe copies its first `RT_GROUP_ICON` + the `RT_ICON` images into the stub copy
   (`BeginUpdateResource`/`UpdateResource`, before the payload is appended: `UpdateResource` would drop an overlay). The icon is
   Activision's, so it is never in git; a source without an icon (public mod-only pack) just gives an exe without icon.
-- Public variant: pack only `build\mod` (no `CoD2MP_s.exe` in the stage) -> index flag NeedsSteamBase is set automatically.
 
-## Payload format (launcher\pak_format.h)
-`[stub][8 MB chunks, LZMS or raw][index][footer]`. Chunks that do not compress (iwd files are already deflated) are stored raw,
-so the full build is ~3.44 GiB (< 4 GB). Footer carries index SHA-256; payload id = first 8 bytes (hex) of it, and the index holds each
-file's SHA-256, so the id changes with any content change. Paths are validated (no `..`, drive or absolute paths).
+## Payload format (launcher\cod2pack.h, format 2)
+`CoD2Online.exe = [stub PE][overlay: mod blob][vanilla index][Trailer]`, plus `CoD2Online.bin`, `CoD2Online.bin.001`, ...
+`[BinHeader][raw file data]`.
+- Vanilla files are stored **raw** (uncompressed, no chunk headers), each file wholly inside one `.bin` part; parts stay below 2 GiB
+  (`1900 MiB` data per part). The vanilla index (in the exe overlay) holds every file's path, size, SHA-256 and stream offset.
+- The mod blob is small, raw, and holds our files (`mss32.dll`, `steam_api.dll`, `patches\*.patch`).
+- The Trailer (fixed size, at the very end of the exe) carries `overlaySize`, mod blob and index offsets/hashes, buildId, the
+  size and SHA-256 of every `.bin` part, repack/mod version, bin base name and its own SHA-256. All overlay offsets are relative
+  to the overlay start, so a stub self-update (new stub + same overlay) leaves the index and `.bin` parts untouched. Paths are
+  validated (no `..`, drive or absolute paths). The payload id is the first 8 hex bytes of the trailer SHA-256.
+- Legacy format 1 (`pak_format.h`: 8 MB LZMS chunks in the exe) is kept only for reading old exes in the prelauncher.
 
-## Runtime behaviour
+## Runtime behaviour (full VFS repack)
 1. `UpdateCheck()` (`launcher\update.h`): mod auto-update, see "Auto-update" below. Never blocks or fails the start.
-2. Payload extracted to `%LOCALAPPDATA%\CoD2-Online\cache\<id>\` (plus `%LOCALAPPDATA%\CoD2-Online\mod\` for updates). Files are written as `.part`, hash-checked, then renamed,
-   so an interrupted run resumes and a present file with the right size is trusted. Progress window only when work is needed.
-   Other cache ids are deleted afterwards. A named mutex serialises concurrent launchers.
-3. Menus (payload mode, also with `--verify-only`): `main\zz_cod2online.iwd` is generated from the stock iwds + `patches\*.patch`, see "Menus".
-4. Picks the play mode (see "Play modes"), then starts the Steam `CoD2MP_s.exe` (steam) or the retail `CoD2MP_s_retail.exe` (lan)
-   (`CoD2SP_s.exe` with `--sp`, no mode logic) in the cache dir, with manifest `--args` then the user's args (e.g. `+connect ip:port`), waits, returns its exit code.
-   Game settings/saves are NOT in the cache: the patch DLL redirects homepath to `Documents\My Games\CoD2-Online\`.
-
-Launcher flags (consumed, not passed to the game): `--verify-only` (extract/hash everything, do not start; no UI), `--repair` (hash all existing files and re-extract bad ones),
-`--no-ui`, `--no-update`, `--sp`, `--mp`, `--cache-dir <p>`, `--game-dir <p>` (Steam install override), `--version`,
-`--lan` (force LAN mode), `--steam` (force Steam mode), `--detect-only` (log the mode decision, start nothing),
-`--update-only` (launcher >= 0.2.3: update launcher, mod and prelauncher, then exit; see "Update only").
+2. The launcher extracts **only the loader subset** Windows/engine need on disk before the mod DLL is active: the top-level
+   files (CoD2MP_s.exe, CoD2MP_s_retail.exe, CoD2SP_s.exe, gfx_d3d*.dll, mss32_orig.dll, bitmaps, localization.txt, ...),
+   `miles\` and `Docs\` (52 files, ~11 MB) plus the small mod blob, into `%TEMP%\CoD2Online\` (in ~0.25 s). An old leftover loader
+   folder is removed at the start; the folder is removed again when the launcher exits (also after a crash: the next start cleans it).
+   The 3.5 GB `main\*.iwd` files are **never** unpacked.
+3. Menus: `main\zz_cod2online.iwd` is generated from the stock iwds read straight out of the `.bin` parts (virtual byte-range
+   zip reader in `menupatch.h`) + `patches\*.patch`, see "Menus"; written into the loader folder.
+4. Play mode is picked from the extracted exes (see "Play modes"). The game is started from the loader folder with
+   `COD2ONLINE_VFS_EXE=<this exe>` and `COD2ONLINE_VFS_ROOT=<loader folder>`; the patch DLL (`src\proxy\vfs.cpp`) serves every
+   vanilla file from the `.exe`/`.bin` parts through IAT hooks (main module only). `mss32.dll` proxy, `steam_api.dll` and patches
+   are real files in the loader folder (physical files win over the archive). Settings/saves stay in `Documents\My Games\CoD2-Online\`.
+5. The launcher no longer creates `%LOCALAPPDATA%\CoD2-Online\cache\`; old 3.5 GB caches from earlier exes are removed best effort
+   at the first start. `--verify-only` rehashes the trailer, index, mod blob and every `.bin` part and unpacks nothing.
+- Mod-only payloads (public variant, NeedsSteamBase) keep the old cache dir layout: mod blob extracted into
+  `%LOCALAPPDATA%\CoD2-Online\cache\<id>\` + Steam engine files seeded / iwds hard-linked around it (see "Steam mode").
+- `--verify-only` (full archive: trailer/index/mod blob/every `.bin` SHA-256; mod-only: extract/seed and verify menus, no game),
+  `--repair` (full archive: verify only; mod-only: re-extract bad files), `--no-ui`, `--no-update`, `--sp`, `--mp`, `--cache-dir <p>`,
+  `--game-dir <p>` (Steam install override), `--version`, `--lan`, `--steam`, `--detect-only`, `--update-only` (launcher >= 0.2.3),
+  `--mod-version X` as before.
 `--mod-version X` (launcher >= 0.2.0, set by the prelauncher, docs\PRELAUNCHER.md): use exactly mod X: the payload's own files if X is its version (or older), else the installed
 `mod\X\`, else release `vX` is downloaded (`releases/tags/vX`, same checks as an update). No newer version is installed while pinned; a pinned dir is never pruned. Not available -> logged, payload's mod.
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
@@ -95,8 +114,9 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
   size + SHA-256, and that paths are exactly `mss32.dll` or `patches\<name>.patch` (never `steam_api.dll`, never an iwd, never other names).
 - Install: stage in `mod\.stage-<ver>-<pid>\`, verify again, rename to `mod\<ver>\` (atomic), keep the newest 2 valid versions (rollback),
   delete older/invalid/stale ones. An update dir that fails its hash check at start is ignored (-> previous version -> payload's mod).
-- Apply: after extraction, the files of the active update are copied over the run dir (`cache\<id>\`; `.overlay-files` remembers which, so a rollback
-  restores the payload's file even if the size is equal); the extractor leaves those paths alone. Works in Steam mode too.
+- Apply: after the loader extraction / mod blob unpack, the files of the active update are copied over the loader folder (full
+  repack) or run dir (`cache\<id>\`; mod-only variant, `.overlay-files` remembers which, so a rollback restores the payload's file
+  even if the size is equal).
 - Package format `C2MODPK1` (uncompressed, ~230 KB) and manifest layout: header of `tools\release\make-modpkg.ps1`.
 - The launcher part of the exe updates itself too: see "Launcher self-update" below.
 - Tests: `tests\run_background_test.ps1 -Mode update` (fake feed `tests\update_feed_server.ps1` on 127.0.0.1): offline, newer, same/older, bad file hash,
@@ -108,9 +128,10 @@ Peter (2026-12-11): the single exe updates itself in place, like his other games
   `manifest.json` under `launcher` (file, version from its version resource, size, SHA-256).
 - At a normal start (UI; not `--no-ui`/`--no-update`/`--verify-only`), before the prelauncher step: if that version is newer than
   `LAUNCHER_VERSION`, download + verify it (progress window "Updating CoD2 Online launcher ..."), and write `CoD2Online.exe.new` next to the exe:
-  new stub + the unchanged chunk bytes + the index with every chunk offset moved by the stub size difference (file hashes unchanged) + footer.
-  It is checked (footer, index hash, first/last chunk bytes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
-  `.new` -> `CoD2Online.exe`, `cache\<old id>` -> `cache\<new id>` (same files: nothing extracted again), and the new exe runs with the same
+  new stub + the unchanged overlay (mod blob + index + trailer) + the `.bin` parts stay untouched; all overlay offsets are
+  relative to the overlay start, so the payload id and file hashes do not change.
+  It is checked (size, trailer SHA-256, index hash, new stub bytes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
+  `.new` -> `CoD2Online.exe`, and the new exe runs with the same
   command line and `COD2O_LAUNCHER_UPDATED=<old version>` (no second update); the old process waits and returns its exit code.
 - `.old`/`.new` leftovers are deleted at the next start. Needs free space for one more copy of the exe (else skipped, logged).
   Every failure: logged, the old launcher carries on.
@@ -146,9 +167,10 @@ a shortcut), env `COD2O_NO_PRELAUNCHER=1`, or the start comes from the prelaunch
 ## Menus (Steam tab): generated on the user's machine
 Neither git nor a release (nor the private exe) carries an Activision-derived menu: our edits ship as `patches\*.patch` (from `assets\patches`,
 payload or mod update). After extraction/overlay/Steam seeding, inside the extract mutex, `GenerateMenus` (`launcher\menupatch.h`):
-- reads each patch's target (`ui_mp/joinserver.menu`, `ui/options_look.menu`) from the stock iwds: run dir `main\*.iwd` (private payload, or hard links), or the Steam
-  install's `main\` in the fs_cdpath fallback; all `*.iwd` except `zz_cod2online.iwd`, sorted by name case-insensitively, last one holding the
-  file wins (as in the game). Own zip reader + inflate (no libraries, no downloads); CRC-checked.
+- reads each patch's target (`ui_mp/joinserver.menu`, `ui/options_look.menu`) from the stock iwds: for the full VFS repack straight
+  from the `.bin` parts through a virtual byte-range zip reader (never unpacked); for the mod-only variant from run dir `main\*.iwd`
+  (hard links) or the Steam install's `main\` in the fs_cdpath fallback; all `*.iwd` except `zz_cod2online.iwd`, sorted by name
+  case-insensitively, last one holding the file wins (as in the game). Own zip reader + inflate (no libraries, no downloads); CRC-checked.
 - checks the stock SHA-256 from the patch, applies the hunks (each with an 8-hex anchor hash of its stock context), checks the result SHA-256;
 - writes `main\zz_cod2online.iwd` (store-only zip, fixed timestamp, written as `.part` + rename). The zip comment `cod2o-menus <key>` holds a hash of
   (file, stock SHA-256, patch SHA-256) of every entry: same key and intact entries -> reused, nothing written.
@@ -157,18 +179,32 @@ payload or mod update). After extraction/overlay/Steam seeding, inside the extra
 `zz_cod2online.iwd` is never packed (pack.exe default exclude) and never accepted from an update. `build.bat` runs the same code
 (`build\launcher\menutool.exe gen`) to put a dev copy in `build\mod\main\` for the DLL tests. Editing the menu: docs\STEAM.md.
 
-## Final layout (both modes)
+## Final layout
+Full VFS repack (on disk, next to each other):
 ```
-<game dir>\CoD2MP_s.exe, gfx_d3d_mp_x86_s.dll, ...   (Activision, unchanged)
-<game dir>\CoD2MP_s_retail.exe  private exe only: the official retail 1.3 exe (LAN mode, see "Play modes")
-<game dir>\mss32.dll         our proxy (build\mod)
-<game dir>\mss32_orig.dll    the game's own Miles mss32.dll, renamed at pack time (pack --rename) or by the launcher
-<game dir>\steam_api.dll     third_party\steamworks\redistributable_bin (build\mod)
-<game dir>\patches\*.patch   our menu patches (build\mod, from assets\patches)
-<game dir>\main\iw_*.iwd ... stock data;  main\zz_cod2online.iwd  our menus, generated at start (see "Menus")
+CoD2Online.exe        stub + overlay (mod blob, vanilla index, trailer)   ~1 MB
+CoD2Online.bin        raw vanilla stream part 0 (BinHeader + files)        ~1.79 GiB
+CoD2Online.bin.001    raw vanilla stream part 1                            ~1.74 GiB
 ```
-`build.bat` stages `build\mod`; `tools\pack\make-full.bat` = `--stage <Steam CoD2> --rename mss32.dll=mss32_orig.dll --stage build\mod`.
+At runtime the launcher extracts only the loader subset + mod files to `%TEMP%\CoD2Online\` (removed on exit):
+```
+%TEMP%\CoD2Online\CoD2MP_s.exe, CoD2MP_s_retail.exe, CoD2SP_s.exe, gfx_d3d*.dll
+%TEMP%\CoD2Online\mss32.dll         our proxy (build\mod), mss32_orig.dll the game's own Miles DLL
+%TEMP%\CoD2Online\steam_api.dll     third_party\steamworks\redistributable_bin (build\mod)
+%TEMP%\CoD2Online\patches\*.patch   our menu patches (build\mod)
+%TEMP%\CoD2Online\miles\, Docs\, localization.txt, bitmaps, version.inf
+%TEMP%\CoD2Online\main\zz_cod2online.iwd  our menus, generated at start from the .bin iwds (see "Menus")
+```
+`main\*.iwd` are NOT in that folder: the VFS in `mss32.dll` (`src\proxy\vfs.cpp`) serves them (and every other vanilla file)
+straight from `CoD2Online.exe`/`.bin*` via IAT hooks on the game exe's kernel32 imports (main module only). Virtual handles are
+real disk handles (CreateFile on the repack exe) so CRT checks pass; physical loader files win over archive entries; `FindFirstFile`
+merges physical and virtual entries (so the generated zip iwd is seen next to the stock iwds); write-opens inside the loader folder
+materialize the virtual file into the temp folder; writes/state go to the game's `fs_homepath` = `Documents\My Games\CoD2-Online\`.
+`build.bat` stages `build\mod`; `tools\pack\make-full.bat` = `--stage <CoD2> --rename mss32.dll=mss32_orig.dll --mod-stage build\mod`.
 pack.exe default excludes also drop `players\` (profiles), `mods\` (third-party mods) and `steam_appid.txt`.
+
+Mod-only (public) variant keeps the old runtime layout: mod files + seeded Steam engine files in `cache\<id>\`, `main\*.iwd` hard-linked
+(or read via `+set fs_cdpath`). See "Steam mode".
 
 ## Steam mode (public variant)
 - No payload at all: runs the Steam install directly (stock game, no mod).
@@ -184,9 +220,9 @@ pack.exe default excludes also drop `players\` (profiles), `mods\` (third-party 
 - The child's PATH gets the Steam client folder appended (both modes): without it the SteamStub DRM shows "Failed to find Steam"
   even with Steam running (docs\STEAM.md, AppID).
 - Manifest `launcher\launcher.manifest` (embedded by `launcher\build.bat`): `asInvoker` + Windows 10/11 supportedOS, so Windows
-  installer detection never elevates the 3.4 GB 32-bit exe; pack.exe's icon update keeps it. An elevated launcher is logged as a warning.
+  installer detection never elevates the 32-bit launcher; pack.exe's icon update keeps it. An elevated launcher is logged as a warning.
 ## Tests (background only; see CLAUDE.md)
 `tests\run_background_test.ps1` cases `launcher` and `update` (dummy game + fake Steam folder: links, cdpath fallback, env, rename, Steam folder unchanged, menu generation with fake zip iwds + a synthetic patch;
-real Steam install --verify-only incl. the hash of every generated menu), `-FullExe` (full exe --verify-only into a scratch cache: generated menu, icon resource, packed retail exe + mode detection), play mode (decision table, steam/none/ask starts, failed-DRM fallback, gathering from a fake Steam/Activision registry key and a fake running steam.exe, official-retail-exe check), `lan` / `lanplay` (retail exe in LAN mode offscreen: no SteamAPI, Steam tab note; retail dedicated server; LAN browser + direct IP connect in both modes).
-Packer/extractor tested with fake stage (random + compressible + empty + unicode names + excluded files), corruption repair, deleted-file restore, old-cache cleanup,
-dummy exe start with arg passthrough (exit code propagated), mod-only and no-payload modes, plus one full-size pack/extract/verify. `build\launcher\CoD2MP_s.exe` is the dummy game.
+real Steam install --verify-only incl. the hash of every generated menu), `repack` (full VFS repack, retail exe LAN mode offscreen: loader subset + mod files extracted to `%TEMP%\CoD2Online`, menus from the virtual `.bin` iwds, DLL log `vfs active` + virtual opens of `main\iw_*.iwd`, main menu reached, temp folder removed, no cache dir, My Games small, `--verify-only` hashes all parts), `-FullExe` (build\CoD2Online.exe `--verify-only`: trailer/index/mod blob/.bin SHA-256, no extraction, icon resource, .bin parts > 3 GB), play mode (decision table, steam/none/ask starts, failed-DRM fallback, gathering from a fake Steam/Activision registry key and a fake running steam.exe, official-retail-exe check), `lan` / `lanplay` (retail exe in LAN mode offscreen: no SteamAPI, Steam tab note; retail dedicated server; LAN browser + direct IP connect in both modes).
+Packer/extractor tested with fake stage (random + compressible + empty + unicode names + excluded files), corruption/repair paths, deleted-file restore, old-cache cleanup,
+dummy exe start with arg passthrough (exit code propagated), mod-only and no-payload modes, plus one full-size pack/verify. `build\launcher\CoD2MP_s.exe` is the dummy game.

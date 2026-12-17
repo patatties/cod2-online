@@ -12,7 +12,7 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 | `CoD2Online-Prelauncher.exe` | the prelauncher (our own exe, `launcher\prelauncher`); `manifest.json` names it under `prelauncher` (file, version, size, SHA-256). Prelaunchers update themselves from it (docs\PRELAUNCHER.md). Must contain the Discord webhook: `secrets\discord_webhook.txt` present at build time (`build.bat` warns if not). |
 | `CoD2Online-Launcher.exe` | the bare launcher stub (`build\launcher\launcher.exe`, no payload); `manifest.json` names it under `launcher`. Every `CoD2Online.exe` (launcher 0.2.2+) rebuilds itself around it when it is newer (docs\LAUNCHER.md "Launcher self-update"). A launcher change: bump `launcher\version.h`. |
 
-Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (3.4 GB, game inside).
+Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (+ `CoD2Online.bin*`, game inside).
 Never an iwd or a (stock or edited) menu: those are Activision-derived; the launcher builds `zz_cod2online.iwd` itself.
 The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest, whatever it says.
 
@@ -31,7 +31,9 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    ```
 6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
    (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new
-   private exe (`tools\pack\make-full.bat`); report that instead of building or copying it unasked.
+   private exe (`tools\pack\make-full.bat` -> exe + `CoD2Online.bin*`); report that instead of building or copying it unasked.
+   Format change (VFS repack, launcher 0.3.0): old exes rebuild their old-format payload around the new stub and do not match it,
+   so an exe older than the VFS repack must be replaced once by hand (the new build is exe + `.bin` parts).
 
 Before pushing run the audit: `git log --all --stat` and `git ls-files` show no `*.iwd`, `*.menu`, `*.exe`, `*.dll`, `steam_api.dll`, no Activision files
 (`git rev-list --all --objects | findstr /i "\.menu \.iwd"` must print nothing).

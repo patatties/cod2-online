@@ -4,6 +4,7 @@
 // On start: extract/verify the payload into %LOCALAPPDATA%\CoD2-Online\cache\<payload-id>\, start the
 // game from there, wait, exit. Writes only under %LOCALAPPDATA%\CoD2-Online\ (cache\, mod\ for updates).
 #include "pak_format.h"
+#include "cod2pack.h"
 #include "version.h"
 #include "menupatch.h"
 #include "mode.h"
@@ -74,6 +75,24 @@ static void RemoveTree(const ws& dir) {
         FindClose(h);
     }
     RemoveDirectoryW(dir.c_str());
+}
+// Old exes extracted the whole 3.5 GB payload into %LOCALAPPDATA%\CoD2-Online\cache\<id>\. The VFS repack never
+// creates that cache: remove leftovers best effort.
+static void CleanLegacyCache(const ws& cacheRoot) {
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((cacheRoot + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    int n = 0;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) {
+            ws p = cacheRoot + L"\\" + fd.cFileName;
+            RemoveTree(p);
+            Log("removed old persistent cache %s", A(p).c_str());
+            n++;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    RemoveDirectoryW(cacheRoot.c_str());
+    if (n) Log("legacy cache cleanup: %d folder(s) removed", n);
 }
 static ws EnvVar(const wchar_t* n) { wchar_t b[2048]; DWORD k = GetEnvironmentVariableW(n, b, 2048); return (k && k < 2048) ? ws(b, k) : ws(); }
 static ws Quote(const ws& a) {
@@ -149,113 +168,177 @@ struct Ui {
 };
 
 static bool IsOverlayPath(const std::string& rel);   // update.h
-// ------------------------------------------------------------------ payload
-struct Payload { ws exe; uint64_t exeSize = 0; Index ix; std::string id; };
+// ------------------------------------------------------------------ payload (cod2pack v2: raw bins + mod blob + trailer)
+struct Payload {
+    ws exe; uint64_t exeSize = 0, stubSize = 0;
+    cod2p::Trailer tr{};
+    cod2p::Index ix;
+    std::vector<uint8_t> modBlob;
+    cod2p::ModBlobHdr modHdr{};
+    std::vector<cod2p::Entry> modEntries;
+    size_t modDataStart = 0;
+    bool needsSteamBase = false;
+    std::string id;
+};
 
+static bool ReadAtHandle(HANDLE h, uint64_t off, void* buf, size_t n) {
+    LARGE_INTEGER o; o.QuadPart = (LONGLONG)off;
+    if (!SetFilePointerEx(h, o, nullptr, FILE_BEGIN)) return false;
+    uint8_t* p = (uint8_t*)buf; size_t done = 0;
+    while (done < n) { DWORD g = 0; if (!ReadFile(h, p + done, (DWORD)(n - done), &g, nullptr) || !g) return false; done += g; }
+    return true;
+}
 static bool OpenPayload(Payload& p) {
     wchar_t me[MAX_PATH * 2]; DWORD n = GetModuleFileNameW(nullptr, me, MAX_PATH * 2); if (!n || n >= MAX_PATH * 2) return false;
     p.exe = me;
     HANDLE h = CreateFileW(me, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     bool ok = false; LARGE_INTEGER sz;
-    if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart > sizeof(Footer)) {
-        p.exeSize = sz.QuadPart; Footer ft; DWORD g; LARGE_INTEGER o; o.QuadPart = sz.QuadPart - sizeof ft;
-        if (SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, &ft, sizeof ft, &g, nullptr) && g == sizeof ft &&
-            !memcmp(ft.magic, kMagic, 8) && ft.formatVersion == kFormatVersion && ft.indexSize < (256u << 20) &&
-            ft.indexOffset + ft.indexSize + sizeof ft == p.exeSize) {
-            std::vector<uint8_t> idx((size_t)ft.indexSize); o.QuadPart = ft.indexOffset;
-            if (SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, idx.data(), (DWORD)idx.size(), &g, nullptr) && g == idx.size()) {
-                uint8_t sha[32]; Sha256Buf(idx.data(), idx.size(), sha);
-                if (HexEq(sha, ft.indexSha) && Parse(idx.data(), idx.size(), p.ix)) { p.id = Hex(sha, 8); ok = true; }
+    if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart > sizeof(cod2p::Trailer)) {
+        p.exeSize = (uint64_t)sz.QuadPart;
+        cod2p::Trailer& t = p.tr;
+        if (ReadAtHandle(h, p.exeSize - sizeof(t), &t, sizeof t) && cod2p::TrailerValid(t) &&
+            t.overlaySize <= p.exeSize && t.binCount <= cod2p::kMaxBins &&
+            t.modSize < (64u << 20) && t.vanIdxSize < (64u << 20) &&
+            t.modOff + t.modSize <= t.overlaySize && t.vanIdxOff + t.vanIdxSize <= t.overlaySize &&
+            t.vanIdxOff + t.vanIdxSize + sizeof(t) <= t.overlaySize) {
+            p.stubSize = p.exeSize - t.overlaySize;
+            p.modBlob.resize((size_t)t.modSize);
+            std::vector<uint8_t> idx((size_t)t.vanIdxSize);
+            uint8_t sha[32]; Sha256 s;
+            if (ReadAtHandle(h, p.stubSize + t.modOff, p.modBlob.data(), p.modBlob.size())) {
+                s.update(p.modBlob.data(), p.modBlob.size()); s.final(sha);
+                if (HexEq(sha, t.modSha) && cod2p::ParseModBlob(p.modBlob.data(), p.modBlob.size(), p.modHdr, p.modEntries, p.modDataStart)) {
+                    if (ReadAtHandle(h, p.stubSize + t.vanIdxOff, idx.data(), idx.size())) {
+                        Sha256 si; si.update(idx.data(), idx.size()); si.final(sha);
+                        if (HexEq(sha, t.vanIdxSha) && cod2p::ParseIndex(idx.data(), idx.size(), p.ix)) {
+                            bool valid = true;
+                            for (auto& f : p.ix.files) if (f.off + f.size > t.vanRawBytes) valid = false;
+                            if (valid && (t.binCount || p.ix.files.empty())) {
+                                p.id = Hex(t.sha, 8);
+                                p.needsSteamBase = (p.ix.flags & cod2p::kFlagNeedsSteamBase) != 0;
+                                ok = true;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
     CloseHandle(h); return ok;
 }
 
-// Extract (or verify) a single file. fullVerify: hash existing file instead of trusting its size.
-static bool DoFile(const Payload& p, size_t fi, const ws& root, bool fullVerify, DECOMPRESSOR_HANDLE dec, HANDLE src, std::vector<uint8_t>& cbuf, std::vector<uint8_t>& ubuf, std::string& err) {
-    const FileEnt& f = p.ix.files[fi];
-    if (IsOverlayPath(f.path)) { g_prog.done += f.size; return true; }   // replaced by the installed mod update
-    ws dst = root + L"\\" + W(f.path);
-    uint64_t have;
-    if (FileSize(dst, have) && have == f.size) {
-        if (!fullVerify) { g_prog.done += f.size; return true; }
-        HANDLE h = CreateFileW(dst.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            Sha256 s; uint64_t left = f.size; bool rd = true;
-            while (left && !g_prog.cancel) { DWORD k = left > ubuf.size() ? (DWORD)ubuf.size() : (DWORD)left, g = 0; if (!ReadFile(h, ubuf.data(), k, &g, nullptr) || !g) { rd = false; break; } s.update(ubuf.data(), g); left -= g; }
-            CloseHandle(h);
-            uint8_t sha[32]; s.final(sha);
-            if (g_prog.cancel) { err = "cancelled"; return false; }
-            if (rd && HexEq(sha, f.sha)) { g_prog.done += f.size; return true; }
-            Log("repairing %s (hash mismatch)", f.path.c_str());
+// Reads the raw .bin parts of the repack (each part starts with a BinHeader; a file never crosses a part).
+struct BinReader {
+    std::vector<HANDLE> hs;
+    std::vector<uint64_t> starts, sizes;
+    ~BinReader() { Close(); }
+    void Close() { for (auto h : hs) if (h != INVALID_HANDLE_VALUE) CloseHandle(h); hs.clear(); starts.clear(); sizes.clear(); }
+    bool Open(const Payload& p, std::string& err, bool hashAll) {
+        Close();
+        ws dir = p.exe.substr(0, p.exe.find_last_of(L'\\') + 1);
+        uint64_t expectOff = 0;
+        for (uint32_t i = 0; i < p.tr.binCount; i++) {
+            ws path = dir + ws(p.tr.binBase) + W(cod2p::BinName(i));
+            HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+            if (h == INVALID_HANDLE_VALUE) { err = "missing repack data file " + A(path) + " (error " + std::to_string(GetLastError()) + ")"; Close(); return false; }
+            LARGE_INTEGER sz; cod2p::BinHeader bh{};
+            bool ok = GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart == p.tr.binSize[i] && (uint64_t)sz.QuadPart > sizeof(bh) &&
+                      ReadAtHandle(h, 0, &bh, sizeof bh) && !memcmp(bh.magic, cod2p::kMagicBin, 8) && bh.format == cod2p::kFormat &&
+                      bh.headerSize == sizeof(bh) && bh.index == i && bh.count == p.tr.binCount &&
+                      !memcmp(bh.buildId, p.tr.buildId, 16) && bh.dataSize == (uint64_t)sz.QuadPart - sizeof(bh) &&
+                      bh.streamOffset == expectOff;
+            if (!ok) { CloseHandle(h); err = "repack data file does not match this exe: " + A(path); Close(); return false; }
+            if (hashAll) {
+                HANDLE r = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                Sha256 s; std::vector<uint8_t> buf(4u << 20); bool hok = r != INVALID_HANDLE_VALUE;
+                while (hok) { DWORD g = 0; if (!ReadFile(r, buf.data(), (DWORD)buf.size(), &g, nullptr)) { hok = false; break; } if (!g) break; s.update(buf.data(), g); }
+                if (r != INVALID_HANDLE_VALUE) CloseHandle(r);
+                uint8_t d[32]; if (hok) s.final(d);
+                if (!hok || !HexEq(d, p.tr.binSha[i])) { CloseHandle(h); err = "SHA-256 mismatch: " + A(path); Close(); return false; }
+            }
+            hs.push_back(h); starts.push_back(bh.streamOffset); sizes.push_back(bh.dataSize);
+            expectOff += bh.dataSize;
         }
+        if (expectOff != p.tr.vanRawBytes) { err = "repack data size does not match the trailer"; Close(); return false; }
+        return true;
     }
-    // (re)extract via .part
-    size_t sl = dst.find_last_of(L'\\'); MkDirs(dst.substr(0, sl));
-    ws part = dst + L".part";
-    SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
-    HANDLE o = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (o == INVALID_HANDLE_VALUE) { err = "cannot create " + f.path + " (error " + std::to_string(GetLastError()) + ")"; return false; }
-    Sha256 s; uint64_t nch = (f.size + p.ix.chunkSize - 1) / p.ix.chunkSize; bool ok = true;
-    for (uint64_t c = 0; c < nch && ok; c++) {
-        if (g_prog.cancel) { err = "cancelled"; ok = false; break; }
-        const Chunk& ck = p.ix.chunks[(size_t)(f.firstChunk + c)];
-        uint32_t ulen = (uint32_t)std::min<uint64_t>(p.ix.chunkSize, f.size - c * p.ix.chunkSize);
-        if (ck.csize > cbuf.size() || ulen > ubuf.size() || ck.offset + ck.csize > p.exeSize) { err = "corrupt index"; ok = false; break; }
-        LARGE_INTEGER lo; lo.QuadPart = (LONGLONG)ck.offset; DWORD g = 0;
-        if (!SetFilePointerEx(src, lo, nullptr, FILE_BEGIN) || !ReadFile(src, cbuf.data(), ck.csize, &g, nullptr) || g != ck.csize) { err = "payload read error"; ok = false; break; }
-        const uint8_t* data = cbuf.data();
-        if (ck.method == kMethodLzms) {
-            SIZE_T outn = 0;
-            if (!Decompress(dec, cbuf.data(), ck.csize, ubuf.data(), ulen, &outn) || outn != ulen) { err = "decompress failed in " + f.path; ok = false; break; }
-            data = ubuf.data();
-        } else if (ck.method != kMethodRaw || ck.csize != ulen) { err = "bad chunk"; ok = false; break; }
-        s.update(data, ulen);
-        DWORD w; if (!WriteFile(o, data, ulen, &w, nullptr) || w != ulen) { err = "write error (disk full?) for " + f.path; ok = false; break; }
-        g_prog.done += ulen;
+    bool ReadAt(uint64_t off, void* buf, size_t n) {
+        if (!n) return true;
+        uint8_t* d = (uint8_t*)buf; size_t done = 0;
+        while (done < n) {
+            int bi = -1;
+            for (size_t i = 0; i < starts.size(); i++) if (off >= starts[i] && off < starts[i] + sizes[i]) { bi = (int)i; break; }
+            if (bi < 0) return false;
+            uint64_t inBin = off - starts[bi];
+            size_t k = (size_t)std::min<uint64_t>(sizes[bi] - inBin, n - done);
+            if (!ReadAtHandle(hs[bi], sizeof(cod2p::BinHeader) + inBin, d + done, k)) return false;
+            done += k; off += k;
+        }
+        return true;
     }
-    CloseHandle(o);
-    if (ok) {
-        uint8_t sha[32]; s.final(sha);
-        if (!HexEq(sha, f.sha)) { err = "hash mismatch after extract: " + f.path; ok = false; }
-    }
-    if (ok && !MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) { err = "rename failed for " + f.path; ok = false; }
-    if (!ok) DeleteFileW(part.c_str());
-    return ok;
+};
+
+static bool IsLoaderFile(const std::string& path) {
+    std::string l = path; for (auto& c : l) c = (char)tolower((unsigned char)c);
+    if (l.find('\\') == std::string::npos) return true;            // exe, DLLs, localization.txt, bitmaps, ...
+    if (l.rfind("miles\\", 0) == 0) return true;                   // Miles providers (small, needed by the engine)
+    if (l.rfind("docs\\", 0) == 0) return true;                    // docs (small)
+    return false;                                                  // main\*.iwd (the 3.5 GB) stays in the .bins via VFS
 }
 
-// Quick check: every file present with the right size.
-static bool QuickComplete(const Payload& p, const ws& root) {
-    for (auto& f : p.ix.files) { if (IsOverlayPath(f.path)) continue; uint64_t s; if (!FileSize(root + L"\\" + W(f.path), s) || s != f.size) return false; }
+// Extracts only the small loader subset Windows/the engine needs on disk before the mod DLL is active.
+static bool ExtractLoaderFiles(const Payload& p, BinReader& br, const ws& dstRoot, std::string& err) {
+    uint64_t total = 0; size_t count = 0;
+    for (auto& e : p.ix.files) {
+        if (!IsLoaderFile(e.path)) continue;
+        ws out = dstRoot + L"\\" + W(e.path);
+        size_t sl = out.find_last_of(L'\\'); MkDirs(out.substr(0, sl));
+        SetFileAttributesW(out.c_str(), FILE_ATTRIBUTE_NORMAL);
+        HANDLE o = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (o == INVALID_HANDLE_VALUE) { err = "cannot create " + A(out) + " (error " + std::to_string(GetLastError()) + ")"; return false; }
+        uint64_t off = e.off, left = e.size; std::vector<uint8_t> buf(4u << 20); bool ok = true;
+        while (left) {
+            DWORD k = (DWORD)std::min<uint64_t>(left, buf.size()), w = 0;
+            if (!br.ReadAt(off, buf.data(), k) || !WriteFile(o, buf.data(), k, &w, nullptr) || w != k) { ok = false; break; }
+            off += k; left -= k;
+        }
+        CloseHandle(o);
+        if (!ok) { err = "failed to extract " + e.path; return false; }
+        total += e.size; count++;
+    }
+    Log("loader files extracted to %s: %zu files, %llu bytes (the game data stays in the .bins via VFS)", A(dstRoot).c_str(), count, (unsigned long long)total);
     return true;
 }
 
-static bool ExtractAll(const Payload& p, const ws& root, bool fullVerify, std::string& err) {
-    unsigned nt = std::min(8u, std::max(2u, std::thread::hardware_concurrency()));
-    std::vector<size_t> order(p.ix.files.size()); for (size_t i = 0; i < order.size(); i++) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p.ix.files[a].size > p.ix.files[b].size; });
-    std::atomic<size_t> next{0}; std::mutex em; bool failed = false;
-    std::vector<std::thread> th;
-    for (unsigned t = 0; t < nt; t++) th.emplace_back([&] {
-        DECOMPRESSOR_HANDLE dec = nullptr; CreateDecompressor(COMPRESS_ALGORITHM_LZMS | COMPRESS_RAW, nullptr, &dec);
-        HANDLE src = CreateFileW(p.exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
-        std::vector<uint8_t> cbuf(p.ix.chunkSize + 65536), ubuf(p.ix.chunkSize);
-        for (;;) {
-            size_t k = next++; if (k >= order.size()) break;
-            { std::lock_guard<std::mutex> l(em); if (failed) break; }
-            std::string e;
-            if (src == INVALID_HANDLE_VALUE || !dec) e = "cannot open payload";
-            else if (DoFile(p, order[k], root, fullVerify, dec, src, cbuf, ubuf, e)) continue;
-            std::lock_guard<std::mutex> l(em); if (!failed) { failed = true; err = e; }
-            break;
-        }
-        if (src != INVALID_HANDLE_VALUE) CloseHandle(src);
-        if (dec) CloseDecompressor(dec);
-    });
-    for (auto& t : th) t.join();
-    return !failed;
+// Writes the small mod blob (our proxy mss32.dll, steam_api.dll, patches\*.patch) into the game folder.
+// skipSameSize (mod-only cache): leave an existing file with the same size alone (the cache is reused).
+static bool ExtractModBlob(const Payload& p, const ws& dstRoot, std::string& err, bool skipSameSize = false) {
+    const uint8_t* base = p.modBlob.data() + p.modDataStart;
+    size_t written = 0;
+    for (auto& e : p.modEntries) {
+        ws out = dstRoot + L"\\" + W(e.path);
+        if (skipSameSize) { uint64_t have; if (FileSize(out, have) && have == e.size) { written++; continue; } }
+        size_t sl = out.find_last_of(L'\\'); MkDirs(out.substr(0, sl));
+        SetFileAttributesW(out.c_str(), FILE_ATTRIBUTE_NORMAL);
+        HANDLE o = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (o == INVALID_HANDLE_VALUE) { err = "cannot create " + A(out) + " (error " + std::to_string(GetLastError()) + ")"; return false; }
+        DWORD w = 0; bool ok = e.size == 0 || (WriteFile(o, base + e.off, (DWORD)e.size, &w, nullptr) && w == e.size);
+        CloseHandle(o);
+        if (!ok) { err = "cannot write " + e.path; return false; }
+        written++;
+    }
+    Log("mod files unpacked to %s: %zu files", A(dstRoot).c_str(), written);
+    return true;
+}
+
+static bool VerifyBinsFull(const Payload& p, std::string& err) {
+    BinReader br; return br.Open(p, err, true);
+}
+static ws TempGameDir() {
+    wchar_t b[MAX_PATH]; DWORD n = GetTempPathW(MAX_PATH, b);
+    ws s(b, n); if (!s.empty() && s.back() != L'\\') s += L'\\';
+    return s + L"CoD2Online";
 }
 
 // ------------------------------------------------------------------ Steam install discovery (mode b)
@@ -350,7 +433,7 @@ static bool SameFile(const ws& a, const ws& b) {
 //    are and the game gets +set fs_cdpath "<steam install>": the engine reads paks from fs_cdpath but never writes
 //    there (it writes to fs_homepath). Returns true if that fallback is needed.
 static bool SeedEngineFiles(const ws& steam, const ws& root, const Payload& p) {
-    std::vector<ws> own; for (auto& f : p.ix.files) own.push_back(Lower(W(f.path)));
+    std::vector<ws> own; for (auto& f : p.modEntries) own.push_back(Lower(W(f.path)));
     own.push_back(Lower(ws(L"main\\") + menupatch::kOutName));   // generated at start from the stock iwds (GenerateMenus)
     auto isOwn = [&](const ws& rel) { return std::find(own.begin(), own.end(), Lower(rel)) != own.end(); };
     static const wchar_t* skip[] = {L"servercache.dat", L"hunkusage.dat", L"instscript.vdf", L"steam_appid.txt", L"games_mp.log", L"console_mp.log"};
@@ -433,17 +516,19 @@ static bool PathListHas(const ws& list, const ws& dir) {
 // When the launcher itself was started by Steam (e.g. as a non-Steam shortcut) these variables name another app.
 // COD2ONLINE_MODE (steam|lan) tells the patch DLL whether to start its Steam layer (src\mod\mode.cpp);
 // COD2ONLINE_STARTED_EVENT names the event the DLL sets when the game reaches WinMain (Steam DRM passed).
-static std::vector<wchar_t> ChildEnvironment(bool lan, const ws& startedEvent) {
+static std::vector<wchar_t> ChildEnvironment(bool lan, const ws& startedEvent, const ws& vfsExe, const ws& vfsRoot) {
     std::vector<wchar_t> env;
     ws steamDir = lan ? ws() : SteamClientDir(); bool pathSeen = false;   // the retail exe has no Steam DRM
-    for (const ws& var : {ws(L"COD2ONLINE_MODE=") + (lan ? L"lan" : L"steam"), L"COD2ONLINE_STARTED_EVENT=" + startedEvent}) {
+    std::vector<ws> extra = {ws(L"COD2ONLINE_MODE=") + (lan ? L"lan" : L"steam"), L"COD2ONLINE_STARTED_EVENT=" + startedEvent};
+    if (!vfsExe.empty()) { extra.push_back(L"COD2ONLINE_VFS_EXE=" + vfsExe); extra.push_back(L"COD2ONLINE_VFS_ROOT=" + vfsRoot); }
+    for (const ws& var : extra) {
         env.insert(env.end(), var.begin(), var.end()); env.push_back(0);
     }
     LPWCH block = GetEnvironmentStringsW();
     for (LPWCH p = block; p && *p; p += wcslen(p) + 1) {
         ws var = p; size_t eq = var.find(L'=', 1);
         ws key = Lower(var.substr(0, eq)), val = eq == ws::npos ? ws() : var.substr(eq + 1);
-        if (key == L"cod2online_mode" || key == L"cod2online_started_event") continue;   // ours, set above
+        if (key == L"cod2online_mode" || key == L"cod2online_started_event" || key == L"cod2online_vfs_exe" || key == L"cod2online_vfs_root") continue;   // ours, set above
         if ((key == L"steamappid" || key == L"steamgameid" || key == L"steamoverlaygameid") && val != L"2630") {
             Log("not passing %s=%s to the game", A(var.substr(0, eq)).c_str(), A(val).c_str());
             continue;
@@ -554,9 +639,40 @@ static const char* kNeedOwnership =
 static void GenerateMenus(const Payload& p, const ws& root, const ws& iwdDir) {
     ws rel = ws(L"main\\") + menupatch::kOutName;
     for (auto& f : p.ix.files) if (Lower(W(f.path)) == Lower(rel)) { Log("menus: prebuilt %s in the payload, not generated", A(rel).c_str()); return; }
+    for (auto& f : p.modEntries) if (Lower(W(f.path)) == Lower(rel)) { Log("menus: prebuilt %s in the payload, not generated", A(rel).c_str()); return; }
     MkDirs(root + L"\\main");
     DWORD t0 = GetTickCount();
     if (menupatch::Generate({iwdDir}, root + L"\\patches", root + L"\\" + rel, Log)) Log("menus: ready in %lu ms", GetTickCount() - t0);
+}
+
+// A stock iwd inside the repack archive (raw file in a .bin): byte-range reader for menupatch (never unpacked).
+struct ArchiveIwdReader : menupatch::IZipReader {
+    BinReader* br; uint64_t off, sz;
+    ArchiveIwdReader(BinReader* b, uint64_t o, uint64_t s) : br(b), off(o), sz(s) {}
+    bool ReadAt(uint64_t o, void* buf, DWORD n) override {
+        if (o > sz || n > sz - o) return false;
+        return br->ReadAt(off + o, buf, n);
+    }
+    uint64_t Size() override { return sz; }
+};
+// Full payload: stock iwds come straight from the .bin parts; the generated iwd is written to the loader folder.
+static void GenerateMenusVfs(const Payload& p, BinReader& br, const ws& root) {
+    ws rel = ws(L"main\\") + menupatch::kOutName;
+    for (auto& f : p.ix.files) if (Lower(W(f.path)) == Lower(rel)) { Log("menus: prebuilt %s in the payload, not generated", A(rel).c_str()); return; }
+    MkDirs(root + L"\\main");
+    std::vector<ArchiveIwdReader> readers; readers.reserve(p.ix.files.size());
+    std::vector<menupatch::StockIwd> stock;
+    for (auto& f : p.ix.files) {
+        std::string l = f.path; for (auto& c : l) c = (char)tolower((unsigned char)c);
+        if (l.rfind("main\\", 0) != 0 || l.size() < 4 || l.compare(l.size() - 4, 4, ".iwd") != 0) continue;
+        if (l.find('\\', 5) != std::string::npos) continue;
+        ws name = Lower(W(f.path.substr(5)));
+        if (name == Lower(menupatch::kOutName)) continue;
+        readers.emplace_back(&br, f.off, f.size);
+        stock.push_back(menupatch::StockIwd{name, &readers.back()});
+    }
+    DWORD t0 = GetTickCount();
+    if (menupatch::GenerateFrom(stock, root + L"\\patches", root + L"\\" + rel, Log)) Log("menus: ready in %lu ms", GetTickCount() - t0);
 }
 
 // ------------------------------------------------------------------ state in Documents\My Games\CoD2-Online
@@ -629,6 +745,14 @@ static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bo
 }
 
 // ------------------------------------------------------------------ main
+struct TempDirGuard {
+    ws dir;
+    ~TempDirGuard() {
+        if (dir.empty()) return;
+        RemoveTree(dir);
+        Log("temporary loader folder removed: %s", A(dir).c_str());
+    }
+};
 static void Die(bool ui, const std::string& msg) {
     Log("ERROR: %s", msg.c_str());
     if (ui) MessageBoxW(nullptr, W(msg).c_str(), (ws(L"CoD2 Online ") + LAUNCHER_VERSION_W).c_str(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
@@ -698,41 +822,60 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (!verifyOnly && !detectOnly) WriteModVersionFile(haveMod ? activeMod.ver : (p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion));
     }
 
-    ws gameDir, extra; bool steamMode = false;
+    ws gameDir, extra, vfsExe, vfsRoot; bool steamMode = false;
+    TempDirGuard guard;
+    bool fullPayload = hasPayload && !p.needsSteamBase;
     if (hasPayload) {
         g_footerText = ws(L"launcher ") + LAUNCHER_VERSION_W + L"  |  payload " + W(p.ix.modVersion.empty() ? "?" : p.ix.modVersion) + L" (" + W(p.id) + L")";
-        ws root = cacheRoot + L"\\" + W(p.id);
-        MkDirs(root);
-        HANDLE mtx = CreateMutexW(nullptr, FALSE, (L"Local\\CoD2OnlineExtract-" + W(p.id)).c_str());
-        WaitForSingleObject(mtx, INFINITE);
-        PrepareOverlay(root);
-        bool complete = !repair && QuickComplete(p, root);
-        if (!complete || repair || verifyOnly) {
-            // verifyOnly/repair hash every file; otherwise only missing/short files are (re)extracted.
-            Ui ui; if (wantUi && !complete) ui.Start();
-            uint64_t tot = 0; for (auto& f : p.ix.files) tot += f.size; g_prog.total = (long long)tot;
-            g_prog.SetStatus(complete ? L"Verifying game files..." : L"Preparing game files (first start only)...");
-            DWORD t0 = GetTickCount(); std::string err;
-            bool ok = ExtractAll(p, root, repair || verifyOnly, err);
-            ui.Stop();
-            if (!ok) { Die(wantUi, "Could not prepare the game files: " + err); ReleaseMutex(mtx); return 1; }
-            Log("payload %s ready (%llu bytes) in %.1fs", p.id.c_str(), (unsigned long long)tot, (GetTickCount() - t0) / 1000.0);
-        } else Log("payload %s already extracted", p.id.c_str());
-        if (haveMod) ApplyOverlay(activeMod, root);
-        gameDir = root; ws iwdDir = root + L"\\main";   // stock iwds: extracted/linked here, or read from the Steam install (fs_cdpath)
-        if (p.ix.flags & kFlagNeedsSteamBase) {
-            ws steam = FindSteamGame(gameDirOverride);
-            if (steam.empty()) { Die(wantUi, "Call of Duty 2 was not found. Install it from Steam (AppID 2630), or pass --game-dir <folder>."); ReleaseMutex(mtx); return 1; }
-            steamMode = true;
-            if (SeedEngineFiles(steam, root, p)) { extra = L"+set fs_cdpath " + Quote(steam); iwdDir = steam + L"\\main"; }
-        }
-        GenerateMenus(p, root, iwdDir);
-        ReleaseMutex(mtx); CloseHandle(mtx);
-        // remove caches of other payload versions (best effort; skips anything still in use)
-        WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((cacheRoot + L"\\*").c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do { if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..") && W(p.id) != fd.cFileName) RemoveTree(cacheRoot + L"\\" + fd.cFileName); } while (FindNextFileW(h, &fd));
-            FindClose(h);
+        if (fullPayload) {
+            std::string err;
+            if (verifyOnly || repair) {
+                if (!VerifyBinsFull(p, err)) { Die(wantUi, "Repack data check failed: " + err); return 1; }
+                Log("verify OK: trailer, index, mod blob and %u data part(s) match their SHA-256", p.tr.binCount);
+                return 0;
+            }
+            ws loader = TempGameDir();
+            if (DirExists(loader)) { RemoveTree(loader); Log("removed old loader folder %s", A(loader).c_str()); }
+            MkDirs(loader);
+            guard.dir = loader;
+            BinReader br;
+            if (!br.Open(p, err, false)) { Die(wantUi, "Repack data is missing or corrupt: " + err + " (keep CoD2Online.exe and its .bin files together)"); return 1; }
+            DWORD t0 = GetTickCount();
+            if (!ExtractLoaderFiles(p, br, loader, err) || !ExtractModBlob(p, loader, err)) {
+                Die(wantUi, "Could not prepare the game files: " + err); return 1;
+            }
+            if (haveMod) ApplyOverlay(activeMod, loader);
+            GenerateMenusVfs(p, br, loader);
+            br.Close();
+            gameDir = loader; vfsExe = p.exe; vfsRoot = loader;
+            Log("vfs repack ready in %lu ms: %s (game data stays in %u .bin part(s), VFS active in the game DLL)", GetTickCount() - t0, A(loader).c_str(), p.tr.binCount);
+            CleanLegacyCache(cacheRoot);
+        } else {
+            // Public mod-only variant (NeedsSteamBase): the game files come from the Steam install. The mod files are
+            // extracted into the cache dir and the Steam engine files are seeded/hard-linked around them (as before).
+            ws root = cacheRoot + L"\\" + W(p.id);
+            MkDirs(root);
+            HANDLE mtx = CreateMutexW(nullptr, FALSE, (L"Local\\CoD2OnlineExtract-" + W(p.id)).c_str());
+            WaitForSingleObject(mtx, INFINITE);
+            PrepareOverlay(root);
+            std::string err;
+            if (!ExtractModBlob(p, root, err, true)) { Die(wantUi, "Could not prepare the game files: " + err); ReleaseMutex(mtx); CloseHandle(mtx); return 1; }
+            if (haveMod) ApplyOverlay(activeMod, root);
+            gameDir = root; ws iwdDir = root + L"\\main";   // stock iwds: extracted/linked here, or read from the Steam install (fs_cdpath)
+            if (p.needsSteamBase) {
+                ws steam = FindSteamGame(gameDirOverride);
+                if (steam.empty()) { Die(wantUi, "Call of Duty 2 was not found. Install it from Steam (AppID 2630), or pass --game-dir <folder>."); ReleaseMutex(mtx); CloseHandle(mtx); return 1; }
+                steamMode = true;
+                if (SeedEngineFiles(steam, root, p)) { extra = L"+set fs_cdpath " + Quote(steam); iwdDir = steam + L"\\main"; }
+            }
+            GenerateMenus(p, root, iwdDir);
+            ReleaseMutex(mtx); CloseHandle(mtx);
+            // remove caches of other payload versions (best effort; skips anything still in use)
+            WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((cacheRoot + L"\\*").c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do { if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..") && W(p.id) != fd.cFileName) RemoveTree(cacheRoot + L"\\" + fd.cFileName); } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
         }
     } else {
         ws steam = FindSteamGame(gameDirOverride);
@@ -797,7 +940,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, evName);
         STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
         std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
-        std::vector<wchar_t> env = ChildEnvironment(lanMode, ev ? ws(evName) : ws());
+        std::vector<wchar_t> env = ChildEnvironment(lanMode, ev ? ws(evName) : ws(), vfsExe, vfsRoot);
         started = false;
         if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), gameDir.c_str(), &si, &pi)) {
             Die(wantUi, "Could not start " + A(exe) + " (error " + std::to_string(GetLastError()) + ")"); if (ev) CloseHandle(ev); return -1;

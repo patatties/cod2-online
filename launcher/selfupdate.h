@@ -29,19 +29,23 @@ static bool ReadAt(HANDLE h, uint64_t off, void* d, DWORD n) {
     return SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, d, n, &g, nullptr) && g == n;
 }
 
-// Writes `out` = stub + p's chunk bytes + moved index + footer. Returns the new payload id in newId.
+// Writes `out` = new stub + the unchanged overlay (mod blob + index + trailer). All overlay offsets are relative
+// to the overlay start, so the index and the .bin parts need no changes. Returns the payload id in newId.
 static bool RebuildExe(const Payload& p, const std::string& stub, const ws& out, std::string& newId, std::string& err) {
     HANDLE src = CreateFileW(p.exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (src == INVALID_HANDLE_VALUE) { err = "cannot read this exe"; return false; }
-    Footer ft; bool ok = ReadAt(src, p.exeSize - sizeof ft, &ft, sizeof ft);
-    uint64_t dataStart = ft.indexOffset; for (auto& c : p.ix.chunks) dataStart = std::min(dataStart, c.offset);
-    if (!ok || dataStart < 64 || dataStart > ft.indexOffset) { CloseHandle(src); err = "payload layout unreadable"; return false; }
-    int64_t delta = (int64_t)stub.size() - (int64_t)dataStart;
+    uint64_t overlaySize = p.tr.overlaySize;
+    if (p.stubSize + overlaySize != p.exeSize || overlaySize < sizeof(cod2p::Trailer) || p.stubSize < 64) {
+        CloseHandle(src); err = "payload layout unreadable"; return false;
+    }
+    Log("launcher: rebuilding exe: stub %llu -> %zu bytes, overlay %llu bytes, exe %llu -> %llu bytes",
+        (unsigned long long)p.stubSize, stub.size(), (unsigned long long)overlaySize, (unsigned long long)p.exeSize,
+        (unsigned long long)((uint64_t)stub.size() + overlaySize));
     HANDLE dst = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (dst == INVALID_HANDLE_VALUE) { CloseHandle(src); err = "cannot create " + A(out) + " (error " + std::to_string(GetLastError()) + ")"; return false; }
     DWORD w = 0;
-    ok = WriteFile(dst, stub.data(), (DWORD)stub.size(), &w, nullptr) && w == stub.size();
-    std::vector<uint8_t> buf(4 << 20); uint64_t left = ft.indexOffset - dataStart, pos = dataStart;
+    bool ok = WriteFile(dst, stub.data(), (DWORD)stub.size(), &w, nullptr) && w == stub.size();
+    std::vector<uint8_t> buf(4u << 20); uint64_t left = overlaySize, pos = p.stubSize;
     g_prog.done = 0; g_prog.total = (long long)left;
     while (ok && left) {
         if (g_prog.cancel) { err = "cancelled"; ok = false; break; }
@@ -49,34 +53,27 @@ static bool RebuildExe(const Payload& p, const std::string& stub, const ws& out,
         if (!ReadAt(src, pos, buf.data(), k) || !WriteFile(dst, buf.data(), k, &w, nullptr) || w != k) { err = "copy failed (error " + std::to_string(GetLastError()) + ")"; ok = false; break; }
         pos += k; left -= k; g_prog.done += k;
     }
-    Index ix = p.ix; for (auto& c : ix.chunks) c.offset = (uint64_t)((int64_t)c.offset + delta);
-    std::vector<uint8_t> idx = Serialize(ix);
-    Footer nf = {}; nf.indexOffset = (uint64_t)((int64_t)ft.indexOffset + delta); nf.indexSize = idx.size(); Sha256Buf(idx.data(), idx.size(), nf.indexSha);
-    nf.formatVersion = kFormatVersion; memcpy(nf.magic, kMagic, 8);
-    if (ok) ok = WriteFile(dst, idx.data(), (DWORD)idx.size(), &w, nullptr) && w == idx.size() && WriteFile(dst, &nf, sizeof nf, &w, nullptr) && w == sizeof nf && FlushFileBuffers(dst);
+    if (ok) ok = FlushFileBuffers(dst);
     CloseHandle(dst); CloseHandle(src);
     if (!ok) { if (err.empty()) err = "write failed"; DeleteFileW(out.c_str()); return false; }
-    // check the result like a start would: footer, index hash, same files and the first and last chunk bytes
-    Payload q; q.exe = out; HANDLE h = CreateFileW(out.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    // check the result like a start would: size, trailer, overlay hash and vanilla index hash
     bool good = false;
+    HANDLE h = CreateFileW(out.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER sz; Footer f2; std::vector<uint8_t> i2((size_t)nf.indexSize);
-        if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart == nf.indexOffset + nf.indexSize + sizeof nf && ReadAt(h, sz.QuadPart - sizeof f2, &f2, sizeof f2) &&
-            !memcmp(&f2, &nf, sizeof nf) && ReadAt(h, nf.indexOffset, i2.data(), (DWORD)i2.size()) && i2 == idx && Parse(i2.data(), i2.size(), q.ix) &&
-            q.ix.files.size() == p.ix.files.size()) {
-            good = true;
-            HANDLE o = CreateFileW(p.exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-            for (size_t ci : {(size_t)0, p.ix.chunks.size() ? p.ix.chunks.size() - 1 : (size_t)0}) {
-                if (!good || p.ix.chunks.empty() || o == INVALID_HANDLE_VALUE) break;
-                DWORD n = std::min<DWORD>(p.ix.chunks[ci].csize, 1 << 20); std::vector<uint8_t> a(n), b(n);
-                good = ReadAt(o, p.ix.chunks[ci].offset, a.data(), n) && ReadAt(h, q.ix.chunks[ci].offset, b.data(), n) && a == b;
-            }
-            if (o != INVALID_HANDLE_VALUE) CloseHandle(o);
+        LARGE_INTEGER sz; cod2p::Trailer t2{};
+        std::vector<uint8_t> i2((size_t)p.tr.vanIdxSize);
+        if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart == (uint64_t)stub.size() + overlaySize &&
+            ReadAt(h, (uint64_t)sz.QuadPart - sizeof t2, &t2, sizeof t2) && cod2p::TrailerValid(t2) &&
+            t2.overlaySize == overlaySize && !memcmp(t2.sha, p.tr.sha, 32) &&
+            ReadAt(h, (uint64_t)stub.size() + t2.vanIdxOff, i2.data(), (DWORD)i2.size())) {
+            uint8_t d[32]; Sha256 s; s.update(i2.data(), i2.size()); s.final(d);
+            good = !memcmp(d, t2.vanIdxSha, 32);
+            if (good) { uint8_t sd[32]; Sha256Buf(stub.data(), stub.size(), sd); std::vector<uint8_t> f((size_t)std::min<size_t>(stub.size(), 1 << 20)); good = ReadAt(h, 0, f.data(), (DWORD)f.size()) && !memcmp(f.data(), stub.data(), f.size()); }
         }
         CloseHandle(h);
     }
     if (!good) { err = "the rebuilt exe failed verification"; DeleteFileW(out.c_str()); return false; }
-    newId = Hex(nf.indexSha, 8); return true;
+    newId = Hex(p.tr.sha, 8); return true;
 }
 
 // Returns true when a new exe ran (exitCode = its exit code): the caller returns that at once.
@@ -127,18 +124,7 @@ static bool LauncherSelfUpdate(const Payload& p, const ws& cacheRoot, bool wantU
         Log("launcher: cannot put the new exe in place (error %lu), restoring", GetLastError());
         MoveFileExW(old.c_str(), exe.c_str(), 0); DeleteFileW(neu.c_str()); *failed = true; return false;
     }
-    Log("launcher: updated %s -> %s in place (payload id %s -> %s)", LAUNCHER_VERSION, ver.c_str(), p.id.c_str(), newId.c_str());
-    // the extracted game files stay valid: only the chunk offsets changed
-    ws oc = cacheRoot + L"\\" + W(p.id), nc = cacheRoot + L"\\" + W(newId);
-    if (DirExists(oc) && !DirExists(nc)) {
-        HANDLE mtx = CreateMutexW(nullptr, FALSE, (L"Local\\CoD2OnlineExtract-" + W(p.id)).c_str());
-        if (mtx && WaitForSingleObject(mtx, 10000) != WAIT_TIMEOUT) {
-            if (MoveFileExW(oc.c_str(), nc.c_str(), 0)) Log("launcher: cache %s kept as %s", A(oc).c_str(), A(nc).c_str());
-            else Log("launcher: cache rename failed (error %lu): the game files are extracted again", GetLastError());
-            ReleaseMutex(mtx);
-        }
-        if (mtx) CloseHandle(mtx);
-    }
+    Log("launcher: updated %s -> %s in place (payload id %s -> %s; overlay and .bin parts untouched)", LAUNCHER_VERSION, ver.c_str(), p.id.c_str(), newId.c_str());
     // run the new exe with the same command line; this process only waits and passes its exit code on
     SetEnvironmentVariableW(L"COD2O_LAUNCHER_UPDATED", W(std::string(LAUNCHER_VERSION)).c_str());
     ws cmd = GetCommandLineW(); std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);

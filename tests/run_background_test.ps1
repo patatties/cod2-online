@@ -88,11 +88,13 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
     [string]$TestRoot = (Join-Path $env:LOCALAPPDATA "CoD2-Online-test"),
+    # Folder holding the VFS repack build (CoD2Online.exe + CoD2Online.bin[.NNN]) for -Mode repack
+    [string]$RepackDir = "",
     [int]$TimeoutSec = 90,
     [switch]$FullExe,
     [switch]$UserDesktop,
@@ -105,6 +107,7 @@ $retailSha = "8F482E647B250BABE098C6E3DEB10129F9A935D013E852C99689CF8DFF0D12CC"
 $script:haveRetail = (Test-Path $RetailExe) -and (Get-FileHash $RetailExe -Algorithm SHA256).Hash -eq $retailSha
 if ($UserDesktop -and -not $IAskedPeter) { throw "-UserDesktop shows the game on the user's screen: only with -IAskedPeter (the default test mode runs offscreen)" }
 $repo = Split-Path $PSScriptRoot -Parent
+if (-not $RepackDir) { $RepackDir = Join-Path $repo "build" }
 $dll = Join-Path $repo "build\mss32.dll"
 $modStage = Join-Path $repo "build\mod"
 $launcherDir = Join-Path $repo "build\launcher"
@@ -800,7 +803,7 @@ if (Want "update") {
         $sha = [Security.Cryptography.SHA256]::Create()
         Check ((Get-Item $sexe).Length -eq $len0 + 4096 -and [BitConverter]::ToString($sha.ComputeHash($head)) -eq [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($stubPad)))) "self-update: exe = new stub + payload (4096 bytes longer)"
         $id1 = @(Get-ChildItem $scache -Directory | ForEach-Object Name)
-        Check ($id0.Count -eq 1 -and $id1.Count -eq 1 -and $id1[0] -ne $id0[0] -and $sl -match "cache .* kept as" -and $sl -match "already extracted") "self-update: cache renamed to the new payload id, nothing extracted again"
+        Check ($id0.Count -eq 1 -and $id1.Count -eq 1 -and $id1[0] -eq $id0[0] -and $sl -match "overlay and \.bin parts untouched") "self-update: payload id and overlay unchanged (cache stays valid, nothing extracted again)"
         Check (Test-Path "$sexe.old") "self-update: old exe kept as .old while it ran"
         $r = Invoke-Hidden $sexe "--verify-only --no-update --cache-dir `"$scache`" --game-dir `"$ufake`"" $sup @{}
         Check ($r -eq "exit:0" -and -not (Test-Path "$sexe.old")) "self-update: rebuilt exe passes --verify-only (every file hash), .old removed at the next start"
@@ -961,32 +964,70 @@ if (Want "prelauncher") {
     Remove-Item $pr -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# ---------------------------------------------------------------- VFS repack (full exe, raw .bins, no unpacking)
+if (Want "repack") {
+    Write-Host "== vfs repack: full exe, raw .bin parts, loader subset in %TEMP%, game data via VFS (retail exe, LAN mode, offscreen)"
+    $rp = Join-Path $TestRoot "repack"
+    if (Test-Path $rp) { Remove-Item $rp -Recurse -Force }
+    New-Item -ItemType Directory -Force $rp | Out-Null
+    $srcExe = Join-Path $RepackDir "CoD2Online.exe"
+    if (-not (Test-Path $srcExe)) { throw "repack build missing: $srcExe" }
+    Copy-Item $srcExe $rp -Force
+    $bins = @(Get-ChildItem $RepackDir -Filter "CoD2Online.bin*")
+    Check ($bins.Count -ge 1) "repack build has data parts ($($bins.Count): $((($bins | ForEach-Object { $_.Name + '=' + [Math]::Round($_.Length / 1MB) + 'MB' }) -join ', ')))"
+    foreach ($b in $bins) { New-Item -ItemType HardLink -Path (Join-Path $rp $b.Name) -Target $b.FullName | Out-Null }
+    $boot = Join-Path $rp "boot"; New-Item -ItemType Directory -Force $boot | Out-Null   # start from another folder than the exe
+    $home_ = Join-Path $TestRoot "home-repack"; if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
+    $cache = Join-Path $rp "cache"; $log = Join-Path $rp "launcher.log"
+    $tempGame = Join-Path $env:TEMP "CoD2Online"
+    if (Test-Path $tempGame) { Remove-Item $tempGame -Recurse -Force }
+    $res = Invoke-Hidden (Join-Path $rp "CoD2Online.exe") "--lan --no-ui --no-update --cache-dir `"$cache`" $common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 1 +wait 400 +quit" $boot @{ COD2ONLINE_HOME = $home_; COD2ONLINE_HEADLESS = "1"; COD2ONLINE_TESTMODE = "1"; COD2O_LAUNCHER_LOG = $log } -Game
+    $ltext = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+    $gtext = if (Test-Path (Join-Path $home_ "cod2online.log")) { Get-Content (Join-Path $home_ "cod2online.log") -Raw } else { "" }
+    $ltext -split "`r?`n" | Where-Object { $_ -match "loader|mod files|vfs|menus|temporary|start|ERROR|old " } | ForEach-Object { Write-Host "  | $_" }
+    ($gtext -split "`n" | Where-Object { $_ -match "vfs|game folder|homepath redirected|version display|Steam browser tab|patching done|error|Error" } | Select-Object -First 40) | ForEach-Object { Write-Host "  | $($_.TrimEnd())" }
+    Check ($res -like "exit:*") "full exe started the game via the VFS repack and it exited ($res)"
+    Check ($ltext -match "loader files extracted to " -and $ltext -match "files, \d+ bytes \(the game data stays in the \.bins via VFS\)") "launcher extracted only the small loader subset"
+    Check ($ltext -match "mod files unpacked to " -and $ltext -match "menus: wrote .*zz_cod2online\.iwd \(4 file\(s\)") "mod files unpacked + menus generated from the virtual stock iwds"
+    Check ($ltext -match "vfs repack ready in \d+ ms" -and $ltext -match "start \(lan mode\)") "launcher started the retail exe in LAN mode with the VFS env"
+    Check ($gtext -match "vfs active: root .*?, 80 files, 2 bins, repack 0\.2\.0, mod 0\.2\.0") "DLL log: VFS active (80 virtual files, 2 bins)"
+    Check ($gtext -match "vfs: stock game data is read straight from the repack") "DLL log: game data read from the .bins"
+    Check ($gtext -match "vfs open main\\iw_\d+\.iwd \(\d+ bytes\)") "DLL log: virtual opens of the stock iwds from the .bins"
+    Check ($gtext -match "homepath redirected: fs_homepath = ") "fs_homepath redirected to My Games"
+    Check ($gtext -match "patching done, 0 patch\(es\) skipped") "all patches applied"
+    Check ($gtext -match "menu: version display patched" -and $gtext -match "menu: Steam browser tab loaded") "main menu reached (version display + Steam tab menu loaded)"
+    Check ($gtext -match [regex]::Escape("game folder: $tempGame")) "game runs from the temporary loader folder"
+    Check (-not (Test-Path $tempGame)) "temporary loader folder removed after exit ($tempGame)"
+    Check (-not (Test-Path $cache)) "no persistent cache dir created (no 3.5 GB in LOCALAPPDATA)"
+    $homeFiles = @(Get-ChildItem $home_ -Recurse -File -ErrorAction SilentlyContinue)
+    $homeMB = [Math]::Round((($homeFiles | Measure-Object Length -Sum).Sum) / 1MB, 2)
+    Check ($homeMB -lt 20) "My Games folder stays small ($homeMB MB, $($homeFiles.Count) files)"
+    $vr = Invoke-Hidden (Join-Path $rp "CoD2Online.exe") "--verify-only --no-ui --no-update --cache-dir `"$cache`"" $boot @{ COD2O_LAUNCHER_LOG = $log }
+    $ltext2 = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+    Check ($vr -eq "exit:0" -and $ltext2 -match "verify OK: trailer, index, mod blob and 2 data part") "repack --verify-only: trailer, index, mod blob and both .bin SHA-256 hashes OK"
+    Remove-Item $rp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # ---------------------------------------------------------------- full exe verify (offline, opt-in)
 if ($FullExe) {
-    Write-Host "== full exe: CoD2Online.exe --verify-only into a scratch cache"
+    Write-Host "== full exe: CoD2Online.exe --verify-only (trailer, index, mod blob, .bin SHA-256; nothing unpacked)"
     $full = Join-Path $repo "build\CoD2Online.exe"
     $fcache = Join-Path $TestRoot "fullcache"
     if (Test-Path $fcache) { Remove-Item $fcache -Recurse -Force }
     $old = $TimeoutSec; $TimeoutSec = 1800
     $flog = Join-Path $TestRoot "fullexe-launcher.log"; Remove-Item $flog -ErrorAction SilentlyContinue
-    $res = Invoke-Hidden $full "--verify-only --cache-dir `"$fcache`"" $TestRoot @{ COD2O_LAUNCHER_LOG = $flog }
+    $res = Invoke-Hidden $full "--verify-only --no-ui --no-update --cache-dir `"$fcache`"" $TestRoot @{ COD2O_LAUNCHER_LOG = $flog }
     $TimeoutSec = $old
     $ftext = if (Test-Path $flog) { Get-Content $flog -Raw } else { "" }
-    $froot = (Get-ChildItem $fcache -Directory | Select-Object -First 1).FullName
-    Check ($res -eq "exit:0") "full exe: every file extracted and hash-verified"
-    Check ((Get-FileHash "$froot\mss32_orig.dll").Hash -eq (Get-FileHash (Join-Path $GameDir "mss32.dll")).Hash) "full exe: mss32_orig.dll = Steam mss32.dll"
-    Check ((Get-FileHash "$froot\mss32.dll").Hash -eq (Get-FileHash "$modStage\mss32.dll").Hash) "full exe: mss32.dll = our proxy"
-    Check (Test-Path "$froot\steam_api.dll") "full exe: steam_api.dll in place"
-    if ($script:haveRetail) {
-        Check ((Test-Path "$froot\CoD2MP_s_retail.exe") -and (Get-FileHash "$froot\CoD2MP_s_retail.exe").Hash -eq $retailSha) "full exe: official retail exe packed as CoD2MP_s_retail.exe (LAN mode)"
-        Check ($ftext -match "mode: \S+ .*steamExe=1 retailExe=1") "full exe: launcher sees both exes (Steam + retail)"
-    } else { Skip "full exe: retail exe (not available at pack time)" }
-    Check-MenuPatches "$froot\main\zz_cod2online.iwd" "full exe (from the payload's stock iwds)"
+    Check ($res -eq "exit:0") "full exe: --verify-only OK (all hashes match)"
+    Check ($ftext -match "verify OK: trailer, index, mod blob and \d+ data part\(s\) match their SHA-256") "full exe: trailer/index/mod blob and .bin hashes verified"
+    Check (-not (Test-Path $fcache)) "full exe: --verify-only unpacked nothing (no cache dir)"
+    Check ((Test-Path (Join-Path $repo "build\CoD2Online.bin")) -and (Get-ChildItem (Join-Path $repo "build") -Filter "CoD2Online.bin*" | Measure-Object Length -Sum).Sum -gt 3000000000) "full exe: raw .bin parts next to the exe (> 3 GB)"
     Add-Type -Namespace W32 -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string f, int i, IntPtr[] l, IntPtr[] s, uint n);' -ErrorAction SilentlyContinue
     Check ([W32.Shell]::ExtractIconExW($full, -1, $null, $null, 0) -gt 0) "full exe: has the game's icon (copied by pack.exe)"
-    $bad = @(Get-ChildItem $froot -Recurse -Force | Where-Object { $_.Name -in "players", "mods", "steam_appid.txt", "servercache.dat" })
-    Check ($bad.Count -eq 0) "full exe: no profiles/mods/state files$(if ($bad.Count) { ': ' + ($bad.FullName -join ', ') })"
-    Remove-Item $fcache -Recurse -Force
+    if ($script:haveRetail) {
+        Check ((Get-FileHash (Join-Path $GameDir "CoD2MP_s_retail.exe") -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash -eq $retailSha) "full exe: official retail exe staged (LAN mode; checked via the VFS repack test's LAN start)"
+    }
 }
 
 # ---------------------------------------------------------------- LAN mode with the retail exe (no Steam needed)

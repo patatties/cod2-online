@@ -191,17 +191,30 @@ inline bool ReadAt(HANDLE h, uint64_t off, void* buf, DWORD n) {
     LARGE_INTEGER o; o.QuadPart = (LONGLONG)off; DWORD g = 0;
     return SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, buf, n, &g, nullptr) && g == n;
 }
+// Byte-range source for zip reads: a disk iwd (handle) or a virtual iwd in the repack archive (launcher).
+struct IZipReader {
+    virtual ~IZipReader() {}
+    virtual bool ReadAt(uint64_t off, void* buf, DWORD n) = 0;
+    virtual uint64_t Size() = 0;
+};
+struct HandleZipReader : IZipReader {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    uint64_t size = 0;
+    explicit HandleZipReader(HANDLE hh) : h(hh) { LARGE_INTEGER sz; if (GetFileSizeEx(hh, &sz)) size = (uint64_t)sz.QuadPart; }
+    bool ReadAt(uint64_t off, void* buf, DWORD n) override { return menupatch::ReadAt(h, off, buf, n); }
+    uint64_t Size() override { return size; }
+};
 // Reads the central directory. No zip64 (iwds are < 4 GB), no multi-disk.
-inline bool ZipReadDir(HANDLE h, ZipDir& d, std::string& err) {
-    LARGE_INTEGER sz; if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 22) { err = "not a zip (too small)"; return false; }
-    uint64_t fsz = (uint64_t)sz.QuadPart; DWORD tail = (DWORD)std::min<uint64_t>(fsz, 22 + 65535);
-    std::vector<uint8_t> t(tail); if (!ReadAt(h, fsz - tail, t.data(), tail)) { err = "read error"; return false; }
+inline bool ZipReadDir(IZipReader& rd, ZipDir& d, std::string& err) {
+    uint64_t fsz = rd.Size(); if (fsz < 22) { err = "not a zip (too small)"; return false; }
+    DWORD tail = (DWORD)std::min<uint64_t>(fsz, 22 + 65535);
+    std::vector<uint8_t> t(tail); if (!rd.ReadAt(fsz - tail, t.data(), tail)) { err = "read error"; return false; }
     int e = -1; for (int i = (int)tail - 22; i >= 0; i--) if (Rd32(&t[i]) == 0x06054b50u) { e = i; break; }
     if (e < 0) { err = "not a zip (no end of central directory)"; return false; }
     uint16_t count = Rd16(&t[e + 10]); uint32_t cdSize = Rd32(&t[e + 12]), cdOff = Rd32(&t[e + 16]); uint16_t clen = Rd16(&t[e + 20]);
     if ((uint64_t)e + 22 + clen <= tail) d.comment.assign((const char*)&t[e + 22], clen);
     if (count == 0xFFFF || cdOff == 0xFFFFFFFFu || (uint64_t)cdOff + cdSize > fsz || cdSize > (64u << 20)) { err = "unsupported zip (zip64 or bad directory)"; return false; }
-    std::vector<uint8_t> cd(cdSize); if (cdSize && !ReadAt(h, cdOff, cd.data(), cdSize)) { err = "read error"; return false; }
+    std::vector<uint8_t> cd(cdSize); if (cdSize && !rd.ReadAt(cdOff, cd.data(), cdSize)) { err = "read error"; return false; }
     size_t p = 0;
     for (unsigned i = 0; i < count; i++) {
         if (p + 46 > cd.size() || Rd32(&cd[p]) != 0x02014b50u) { err = "bad central directory"; return false; }
@@ -213,12 +226,12 @@ inline bool ZipReadDir(HANDLE h, ZipDir& d, std::string& err) {
     }
     return true;
 }
-inline bool ZipReadEnt(HANDLE h, const ZipEnt& z, std::string& out, std::string& err) {
+inline bool ZipReadEnt(IZipReader& rd, const ZipEnt& z, std::string& out, std::string& err) {
     if (z.flags & 1) { err = "encrypted entry"; return false; }
     if (z.usize > (16u << 20) || z.csize > (16u << 20)) { err = "entry too large"; return false; }
-    uint8_t lh[30]; if (!ReadAt(h, z.localOff, lh, 30) || Rd32(lh) != 0x04034b50u) { err = "bad local header"; return false; }
+    uint8_t lh[30]; if (!rd.ReadAt(z.localOff, lh, 30) || Rd32(lh) != 0x04034b50u) { err = "bad local header"; return false; }
     uint64_t data = (uint64_t)z.localOff + 30 + Rd16(lh + 26) + Rd16(lh + 28);
-    std::vector<uint8_t> c(z.csize); if (z.csize && !ReadAt(h, data, c.data(), z.csize)) { err = "read error"; return false; }
+    std::vector<uint8_t> c(z.csize); if (z.csize && !rd.ReadAt(data, c.data(), z.csize)) { err = "read error"; return false; }
     if (z.method == 0) { if (z.csize != z.usize) { err = "bad stored entry"; return false; } out.assign((const char*)c.data(), c.size()); }
     else if (z.method == 8) { if (!Inflate(c.data(), c.size(), z.usize, out)) { err = "inflate failed"; return false; } }
     else { err = "unsupported compression method " + std::to_string(z.method); return false; }
@@ -226,14 +239,19 @@ inline bool ZipReadEnt(HANDLE h, const ZipEnt& z, std::string& out, std::string&
     return true;
 }
 // 1 = found (out filled), 0 = not in this zip, -1 = error
+inline int ZipFind(IZipReader& rd, const std::string& name, std::string& out, std::string& err) {
+    ZipDir d; int r = -1; std::string want = LowerA(name);
+    if (ZipReadDir(rd, d, err)) {
+        r = 0;
+        for (auto& z : d.ents) if (LowerA(z.name) == want) { r = ZipReadEnt(rd, z, out, err) ? 1 : -1; break; }
+    }
+    return r;
+}
 inline int ZipFind(const ws& zip, const std::string& name, std::string& out, std::string& err) {
     HANDLE h = CreateFileW(zip.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
     if (h == INVALID_HANDLE_VALUE) { err = "cannot open (error " + std::to_string(GetLastError()) + ")"; return -1; }
-    ZipDir d; int r = -1; std::string want = LowerA(name);
-    if (ZipReadDir(h, d, err)) {
-        r = 0;
-        for (auto& z : d.ents) if (LowerA(z.name) == want) { r = ZipReadEnt(h, z, out, err) ? 1 : -1; break; }
-    }
+    HandleZipReader rd(h);
+    int r = ZipFind(rd, name, out, err);
     CloseHandle(h); return r;
 }
 // Store-only zip, fixed timestamp (2026-01-01 00:00) -> same input, same bytes.
@@ -355,10 +373,12 @@ inline bool MakePatch(const std::string& stock, const std::string& edited, const
 }
 
 // ------------------------------------------------------------------ generate main\zz_cod2online.iwd
-// iwdDirs: folders with the stock iwds (later folder wins for equal names); all *.iwd except our own output, sorted by
-// name (case-insensitive) like the game, last one holding the file wins. patchDir: *.patch. outIwd: the iwd to write.
+// Stock iwds as byte-range readers: disk files (menutool, public launcher) or virtual iwds inside the
+// repack archive (full launcher: VFS repack, the stock iwds are never unpacked).
+struct StockIwd { ws name; IZipReader* rd; };
+// Sorted by name (case-insensitive) like the game; last one holding a file wins. patchDir: *.patch. outIwd: the iwd to write.
 // Returns 1 = written, 2 = up to date (cache hit), 0 = nothing to generate / failed (outIwd removed).
-inline int Generate(const std::vector<ws>& iwdDirs, const ws& patchDir, const ws& outIwd, LogFn log) {
+inline int GenerateFrom(std::vector<StockIwd> iwds, const ws& patchDir, const ws& outIwd, LogFn log) {
     std::vector<ws> patches;
     { WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((patchDir + L"\\*.patch").c_str(), &fd);
       if (h != INVALID_HANDLE_VALUE) { do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) patches.push_back(fd.cFileName); } while (FindNextFileW(h, &fd)); FindClose(h); } }
@@ -366,19 +386,7 @@ inline int Generate(const std::vector<ws>& iwdDirs, const ws& patchDir, const ws
     ws outName = LowerW(outIwd.substr(outIwd.find_last_of(L'\\') + 1));
     auto drop = [&](const char* why) { if (DeleteFileW(outIwd.c_str())) log("menus: removed stale %s", Narrow(outName).c_str()); if (why) log("menus: %s - no Steam tab menu, the game starts without it", why); return 0; };
     if (patches.empty()) return drop("no patch files");
-
-    std::vector<std::pair<ws, ws>> iwds;   // (lower name, full path)
-    for (auto& d : iwdDirs) {
-        WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((d + L"\\*.iwd").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            ws ln = LowerW(fd.cFileName); if (ln == outName) continue;
-            bool found = false; for (auto& e : iwds) if (e.first == ln) { e.second = d + L"\\" + fd.cFileName; found = true; }
-            if (!found) iwds.emplace_back(ln, d + L"\\" + fd.cFileName);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    std::sort(iwds.begin(), iwds.end());
+    std::sort(iwds.begin(), iwds.end(), [](const StockIwd& a, const StockIwd& b) { return a.name < b.name; });
     if (iwds.empty()) return drop("no stock iwds found");
 
     std::vector<std::pair<std::string, std::string>> files; std::string key;
@@ -387,9 +395,9 @@ inline int Generate(const std::vector<ws>& iwdDirs, const ws& patchDir, const ws
         if (!ReadFileAll(patchDir + L"\\" + pn, text, 4u << 20) || !ParsePatch(text, p, err)) { log("menus: %s unreadable: %s", Narrow(pn).c_str(), err.c_str()); continue; }
         std::string stock; int r = 0;
         for (size_t k = iwds.size(); k-- > 0 && r == 0;) {
-            std::string e; r = ZipFind(iwds[k].second, p.file, stock, e);
-            if (r < 0) { log("menus: %s: %s (skipped)", Narrow(iwds[k].second).c_str(), e.c_str()); r = 0; }
-            else if (r == 1) log("menus: stock %s from %s", p.file.c_str(), Narrow(iwds[k].first).c_str());
+            std::string e; r = ZipFind(*iwds[k].rd, p.file, stock, e);
+            if (r < 0) { log("menus: %s: %s (skipped)", Narrow(iwds[k].name).c_str(), e.c_str()); r = 0; }
+            else if (r == 1) log("menus: stock %s from %s", p.file.c_str(), Narrow(iwds[k].name).c_str());
         }
         if (r != 1) { log("menus: %s not found in the stock iwds", p.file.c_str()); continue; }
         std::string out;
@@ -405,8 +413,8 @@ inline int Generate(const std::vector<ws>& iwdDirs, const ws& patchDir, const ws
     // cache: same key and every entry intact -> keep
     HANDLE h = CreateFileW(outIwd.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
-        ZipDir d; std::string e; bool ok = ZipReadDir(h, d, e) && d.comment == comment && d.ents.size() == files.size();
-        for (size_t k = 0; ok && k < files.size(); k++) { std::string data; ok = d.ents[k].name == files[k].first && ZipReadEnt(h, d.ents[k], data, e) && data == files[k].second; }
+        HandleZipReader rd(h); ZipDir d; std::string e; bool ok = ZipReadDir(rd, d, e) && d.comment == comment && d.ents.size() == files.size();
+        for (size_t k = 0; ok && k < files.size(); k++) { std::string data; ok = d.ents[k].name == files[k].first && ZipReadEnt(rd, d.ents[k], data, e) && data == files[k].second; }
         CloseHandle(h);
         if (ok) { log("menus: %s up to date (%zu file(s))", Narrow(outName).c_str(), files.size()); return 2; }
     }
@@ -418,6 +426,33 @@ inline int Generate(const std::vector<ws>& iwdDirs, const ws& patchDir, const ws
     }
     log("menus: wrote %s (%zu file(s), %zu bytes)", Narrow(outIwd).c_str(), files.size(), zip.size());
     return 1;
+}
+// Disk variant: iwdDirs: folders with the stock iwds (later folder wins for equal names).
+inline int Generate(const std::vector<ws>& iwdDirs, const ws& patchDir, const ws& outIwd, LogFn log) {
+    ws outName = LowerW(outIwd.substr(outIwd.find_last_of(L'\\') + 1));
+    std::vector<std::pair<ws, ws>> iwds;   // (lower name, full path)
+    for (auto& d : iwdDirs) {
+        WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((d + L"\\*.iwd").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            ws ln = LowerW(fd.cFileName); if (ln == outName) continue;
+            bool found = false; for (auto& e : iwds) if (e.first == ln) { e.second = d + L"\\" + fd.cFileName; found = true; }
+            if (!found) iwds.emplace_back(ln, d + L"\\" + fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(iwds.begin(), iwds.end());
+    std::vector<HANDLE> hs; std::vector<StockIwd> src;
+    for (auto& e : iwds) {
+        HANDLE h = CreateFileW(e.second.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        hs.push_back(h);
+        src.push_back(StockIwd{e.first, new HandleZipReader(h)});
+    }
+    int r = GenerateFrom(src, patchDir, outIwd, log);
+    for (auto& s : src) delete s.rd;
+    for (auto h : hs) CloseHandle(h);
+    return r;
 }
 
 } // namespace menupatch

@@ -46,11 +46,20 @@ static std::string FileVersionOf(const ws& exe) {
     VS_FIXEDFILEINFO* fi = nullptr; UINT len = 0; if (!VerQueryValueW(b.data(), L"\\", (void**)&fi, &len) || !fi) return std::string();
     return Fmt("%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS));
 }
-// Reads only the payload footer + index at the end of the (3.4 GB) exe.
+// Reads only the payload trailer/index at the end of the (small) exe. Supports the VFS repack format
+// ("COD2RPK", mod version in the trailer) and the old packed format ("COD2ONLP") for existing exes.
 static std::string PayloadModVersion(const ws& exe) {
     HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return std::string();
     std::string ver; LARGE_INTEGER sz;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart >= (LONGLONG)sizeof(cod2p::Trailer)) {
+        cod2p::Trailer tr{}; DWORD g = 0; LARGE_INTEGER o; o.QuadPart = sz.QuadPart - sizeof tr;
+        if (SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, &tr, sizeof tr, &g, nullptr) && g == sizeof tr &&
+            cod2p::TrailerValid(tr)) {
+            ver.assign(tr.modVersion, strnlen(tr.modVersion, sizeof tr.modVersion));
+            CloseHandle(h); return ver;
+        }
+    }
     if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart > sizeof(pak::Footer)) {
         pak::Footer ft; DWORD g; LARGE_INTEGER o; o.QuadPart = sz.QuadPart - sizeof ft;
         if (SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, &ft, sizeof ft, &g, nullptr) && g == sizeof ft &&

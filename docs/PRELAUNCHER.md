@@ -74,7 +74,7 @@ Rule: exes in public repos update themselves at start. A release carries `CoD2On
 `"prelauncher": { "file", "version", "size", "sha256" }` (`tools\release\make-modpkg.ps1`). At start the prelauncher fetches the
 release list (`api.github.com/repos/patatties/cod2-online/releases`, also used for the version list); when the newest non-prerelease
 names a newer prelauncher it is downloaded (https, github.com hosts only, size + SHA-256), installed to
-`%LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\` (+ `.sha256`) and started with `--origin <folder of CoD2Online.exe>`; the old
+`Documents\My Games\CoD2-Online\cache\prelauncher\<version>\` (+ `.sha256`; prelauncher 0.3.2+, before that `%LOCALAPPDATA%\CoD2-Online\prelauncher\`) and started with `--origin <folder of CoD2Online.exe>`; the old
 one exits (only when no game/server/upload is running; otherwise at the next start). Every later start of the original exe hands
 over to the newest valid installed copy (hash + version resource must match). A copy started with `--origin` never hands over
 again, so a bad install cannot loop. The newest two are kept.

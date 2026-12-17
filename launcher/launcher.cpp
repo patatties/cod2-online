@@ -95,6 +95,18 @@ static void CleanLegacyCache(const ws& cacheRoot) {
     if (n) Log("legacy cache cleanup: %d folder(s) removed", n);
 }
 static ws EnvVar(const wchar_t* n) { wchar_t b[2048]; DWORD k = GetEnvironmentVariableW(n, b, 2048); return (k && k < 2048) ? ws(b, k) : ws(); }
+// Old launchers kept installed mod updates and the prelauncher in %LOCALAPPDATA%\CoD2-Online\mod|prelauncher.
+// Since launcher 0.3.1 they live in Documents\My Games\CoD2-Online\cache\ (AGENTS 5.4: all state in My Games);
+// remove the old folders best effort so nothing stays behind in %LOCALAPPDATA%.
+static void CleanLegacyLocalRoots() {
+    ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) return;
+    ws root = la + L"\\CoD2-Online";
+    for (const wchar_t* sub : { L"mod", L"prelauncher" }) {
+        ws p = root + L"\\" + sub;
+        if (DirExists(p)) { RemoveTree(p); Log("removed old LOCALAPPDATA\\CoD2-Online\\%s", A(sub).c_str()); }
+    }
+    if (DirExists(root) && RemoveDirectoryW(root.c_str())) Log("removed old LOCALAPPDATA\\CoD2-Online");
+}
 static ws Quote(const ws& a) {
     if (!a.empty() && a.find_first_of(L" \t\"") == ws::npos) return a;
     ws r = L"\""; size_t bs = 0;
@@ -713,7 +725,7 @@ static void UpdateLogLine(const std::string& line) {
 // prelauncher, never shows a message box (a progress window only while downloading, none with --no-ui).
 // Exit code: 0 up to date or updated, 1 an update failed (offline, bad download), 2 updates are off (--no-update, or an
 // exe without a game payload, which has nothing to update). docs\LAUNCHER.md "Update only".
-static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bool ui, bool noUpdate, const std::string& pinVer) {
+static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bool cacheOverridden, bool ui, bool noUpdate, const std::string& pinVer) {
     auto finish = [](int code, const std::string& what) {
         Log("update-only: exit %d: %s", code, what.c_str());
         UpdateLogLine(std::string("update-only (launcher ") + LAUNCHER_VERSION + "): exit " + std::to_string(code) + ": " + what);
@@ -728,7 +740,9 @@ static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bo
         // a newer launcher was put in place and has run this same --update-only (mod + prelauncher): its exit code is ours
         if (LauncherSelfUpdate(p, cacheRoot, ui, code, &launcherFailed)) return (int)code;
     }
-    size_t sl = cacheRoot.find_last_of(L'\\'); ws modRoot = (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod";
+    // mod updates live in Documents\\My Games\\CoD2-Online\\cache\\mod (tests with --cache-dir: next to it)
+    size_t sl = cacheRoot.find_last_of(L'\\');
+    ws modRoot = cacheOverridden ? (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod" : HomeDir() + L"\\cache\\mod";
     std::string base = p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion;
     ModDir active; bool modFailed = false;
     bool have = UpdateCheck(modRoot, base, ui, false, active, pinVer, &modFailed);
@@ -792,7 +806,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     ws cacheRoot = cacheOverride;
     if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }
     while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
-    if (updateOnly) return UpdateOnly(p, hasPayload, cacheRoot, !noUi, noUpdate, pinVer);
+    if (cacheOverride.empty()) CleanLegacyLocalRoots();   // old %LOCALAPPDATA%\CoD2-Online\mod|prelauncher|cache
+    if (updateOnly) return UpdateOnly(p, hasPayload, cacheRoot, !cacheOverride.empty(), !noUi, noUpdate, pinVer);
     // Launcher self-update (payload exe only): rebuild this exe with the release's launcher stub, run it, pass its exit code on.
     if (hasPayload) {
         CleanSelfUpdateLeftovers(p.exe);
@@ -811,11 +826,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (test) return want ? 6 : 5;
     }
 
-    // Mod auto-update (payload mode only). The mod dir sits next to the cache dir. --verify-only does not go online
+    // Mod auto-update (payload mode only). The mod dir is Documents\\My Games\\CoD2-Online\\cache\\mod (with --cache-dir: next to it). --verify-only does not go online
     // (unless a test feed is set) but still applies an already installed update.
     ModDir activeMod; bool haveMod = false;
     if (hasPayload) {
-        size_t sl = cacheRoot.find_last_of(L'\\'); ws modRoot = (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod";
+        size_t sl = cacheRoot.find_last_of(L'\\');
+        ws modRoot = !cacheOverride.empty() ? (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod" : HomeDir() + L"\\cache\\mod";
         bool skipNet = noUpdate || (verifyOnly && EnvVar(L"COD2O_TEST_UPDATE_URL").empty());
         haveMod = UpdateCheck(modRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod, pinVer);
         if (haveMod) for (auto& f : activeMod.files) g_overlay.push_back(Lower(W(f.path)));

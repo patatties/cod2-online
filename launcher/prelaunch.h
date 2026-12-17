@@ -7,8 +7,8 @@
 // any game argument (+connect from a shortcut etc. starts the game directly, as before).
 //
 // Where the prelauncher comes from, first hit wins:
-//   1. the newest valid copy in %LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\ (exe + .sha256, same layout the prelauncher's
-//      own self-update uses),
+//   1. the newest valid copy in Documents\My Games\CoD2-Online\cache\prelauncher\<version>\ (exe + .sha256, same layout the
+//      prelauncher's own self-update uses; COD2O_LOCAL_ROOT overrides the cache root, for tests),
 //   2. CoD2Online-Prelauncher.exe next to this exe,
 //   3. download: the "prelauncher" entry of manifest.json in the latest release (size + SHA-256 checked), installed as in 1.
 // Every failure is logged and the game starts directly, exactly as without a prelauncher.
@@ -78,7 +78,7 @@ static ws DownloadPrelauncher(const ws& root, bool wantUi, const std::string& ha
 // --update-only: bring the installed prelauncher (root\<version>\, where a plain start and its own self-update look) up to the
 // latest release, exactly what a plain start followed by the prelauncher's self-update would do. False on a failure.
 static bool UpdatePrelauncher(bool wantUi, std::string& verOut) {
-    ws root = LocalRoot(); if (root.empty()) { Log("prelauncher: no local folder (LOCALAPPDATA not set)"); return false; }
+    ws root = LocalRoot(); if (root.empty()) { Log("prelauncher: no cache folder (Documents not available)"); return false; }
     root += L"\\prelauncher";
     HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\CoD2OnlinePrelauncherGet");
     if (mtx && WaitForSingleObject(mtx, 60000) == WAIT_TIMEOUT) { CloseHandle(mtx); mtx = nullptr; }

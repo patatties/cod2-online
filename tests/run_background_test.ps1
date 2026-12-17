@@ -975,7 +975,10 @@ if (Want "repack") {
     Copy-Item $srcExe $rp -Force
     $bins = @(Get-ChildItem $RepackDir -Filter "CoD2Online.bin*")
     Check ($bins.Count -ge 1) "repack build has data parts ($($bins.Count): $((($bins | ForEach-Object { $_.Name + '=' + [Math]::Round($_.Length / 1MB) + 'MB' }) -join ', ')))"
-    foreach ($b in $bins) { New-Item -ItemType HardLink -Path (Join-Path $rp $b.Name) -Target $b.FullName | Out-Null }
+    foreach ($b in $bins) {
+        try { New-Item -ItemType HardLink -Path (Join-Path $rp $b.Name) -Target $b.FullName -ErrorAction Stop | Out-Null }
+        catch { Copy-Item $b.FullName (Join-Path $rp $b.Name) -Force }   # cloud/placeholder files refuse hardlinks
+    }
     $boot = Join-Path $rp "boot"; New-Item -ItemType Directory -Force $boot | Out-Null   # start from another folder than the exe
     $home_ = Join-Path $TestRoot "home-repack"; if (Test-Path $home_) { Remove-Item $home_ -Recurse -Force }
     $cache = Join-Path $rp "cache"; $log = Join-Path $rp "launcher.log"
@@ -990,7 +993,8 @@ if (Want "repack") {
     Check ($ltext -match "loader files extracted to " -and $ltext -match "files, \d+ bytes \(the game data stays in the \.bins via VFS\)") "launcher extracted only the small loader subset"
     Check ($ltext -match "mod files unpacked to " -and $ltext -match "menus: wrote .*zz_cod2online\.iwd \(4 file\(s\)") "mod files unpacked + menus generated from the virtual stock iwds"
     Check ($ltext -match "vfs repack ready in \d+ ms" -and $ltext -match "start \(lan mode\)") "launcher started the retail exe in LAN mode with the VFS env"
-    Check ($gtext -match "vfs active: root .*?, 80 files, 2 bins, repack 0\.2\.0, mod 0\.2\.0") "DLL log: VFS active (80 virtual files, 2 bins)"
+    $curVer = (Get-Content (Join-Path $repo 'VERSION') -Raw).Trim().Replace('.', '\.')
+    Check ($gtext -match "vfs active: root .*?, 80 files, 2 bins, repack $curVer, mod $curVer") "DLL log: VFS active (80 virtual files, 2 bins)"
     Check ($gtext -match "vfs: stock game data is read straight from the repack") "DLL log: game data read from the .bins"
     Check ($gtext -match "vfs open main\\iw_\d+\.iwd \(\d+ bytes\)") "DLL log: virtual opens of the stock iwds from the .bins"
     Check ($gtext -match "homepath redirected: fs_homepath = ") "fs_homepath redirected to My Games"

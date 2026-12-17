@@ -11,6 +11,7 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 | `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `patches\*.patch` (menu patches: `joinserver.menu.patch`, `options_look.menu.patch`, `ingame.menu.patch`, `options.menu.patch`; applied on the user's machine) |
 | `CoD2Online-Prelauncher.exe` | the prelauncher (our own exe, `launcher\prelauncher`); `manifest.json` names it under `prelauncher` (file, version, size, SHA-256). Prelaunchers update themselves from it (docs\PRELAUNCHER.md). Must contain the Discord webhook: `secrets\discord_webhook.txt` present at build time (`build.bat` warns if not). |
 | `CoD2Online-Launcher.exe` | the bare launcher stub (`build\launcher\launcher.exe`, no payload); `manifest.json` names it under `launcher`. Every `CoD2Online.exe` (launcher 0.2.2+) rebuilds itself around it when it is newer (docs\LAUNCHER.md "Launcher self-update"). A launcher change: bump `launcher\version.h`. |
+| `twofly.json` | the TwoFly manifest (id, title, type, version, entry, update, save_dir, multiplayer). Kept in the repo root (`twofly.json`) and uploaded with every release, like `checksums.txt`. |
 
 Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (+ `CoD2Online.bin*`, game inside).
 Never an iwd or a (stock or edited) menu: those are Activision-derived; the launcher builds `zz_cod2online.iwd` itself.
@@ -27,7 +28,7 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    ```
    git tag v0.2.0
    git push origin main v0.2.0
-   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes-file build\release\notes-0.2.0.md
+   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe twofly.json --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes-file build\release\notes-0.2.0.md
    ```
 6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
    (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new

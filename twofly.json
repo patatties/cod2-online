@@ -1,0 +1,16 @@
+{
+  "id": "call-of-duty-2",
+  "title": "Call of Duty 2",
+  "type": "mod",
+  "version": "0.2.1",
+  "requires_vanilla": {
+    "files": ["CoD2MP_s.exe", "main/iw_00.iwd"],
+    "sha256": { "CoD2MP_s.exe": "41124C4620C1E96B8B908611A4135E3CCEF4F675F56338D7F85BEA6684AFDF0E" },
+    "note": "Steam CoD2 1.3 (AppID 2630). The official retail 1.3 CoD2MP_s.exe (SHA-256 8F482E647B250BABE098C6E3DEB10129F9A935D013E852C99689CF8DFF0D12CC) is also accepted, for LAN mode."
+  },
+  "entry": "CoD2Online-Prelauncher.exe",
+  "update": { "provider": "github-releases", "repo": "patatties/cod2-online" },
+  "save_dir": "%DOCUMENTS%\\My Games\\CoD2-Online",
+  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 480 },
+  "notes": "LAN/direct IP with the official retail exe or a Steam copy; internet play uses Steam lobbies on Spacewar (AppID 480, lobby metadata game=call-of-duty-2). The prelauncher opens the server browser, has the PLAY tab and can host/join. State: Documents\\My Games\\CoD2-Online (config, saves, logs, cache)."
+}

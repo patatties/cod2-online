@@ -3,7 +3,7 @@
 // At every start (payload mode, unless --no-update): ask the GitHub release feed of the public repo for the latest release;
 // if its version is newer than the mod version in use (payload mod version or the newest valid update already installed),
 // download the small "mod package" (our files only), verify SHA-256 of the package and of every file against the manifest,
-// stage it in %LOCALAPPDATA%\CoD2-Online\mod\.stage-*, rename it atomically to mod\<version>\ and prune old versions.
+// stage it in Documents\My Games\CoD2-Online\cache\mod\.stage-*, rename it atomically to mod\<version>\ and prune old versions.
 // The newest valid mod\<version>\ is overlaid onto the run dir (cache\<payload id>) after the payload is extracted.
 // Every failure (offline, timeout, bad hash, ...) is logged and ignored: the game always starts with what is there.
 #pragma once
@@ -262,7 +262,7 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
 }
 
 // Returns true if `active` names the mod version to overlay (an installed update newer than the payload's mod).
-// modRoot: %LOCALAPPDATA%\CoD2-Online\mod. baseVer: mod version inside the payload.
+// modRoot: Documents\My Games\CoD2-Online\cache\mod (or <--cache-dir>\..\mod). baseVer: mod version inside the payload.
 // Pinned version (--mod-version X, chosen in the prelauncher): use exactly X. X == the payload's mod (or older) -> the payload's
 // own files (no overlay). Else the installed mod\X\, else download release vX (releases/tags/vX) and install it.
 // No newer version is installed while pinned. Failure -> logged, falls back to the payload's mod.

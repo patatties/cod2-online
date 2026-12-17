@@ -47,7 +47,9 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
    vanilla file from the `.exe`/`.bin` parts through IAT hooks (main module only). `mss32.dll` proxy, `steam_api.dll` and patches
    are real files in the loader folder (physical files win over the archive). Settings/saves stay in `Documents\My Games\CoD2-Online\`.
 5. The launcher no longer creates `%LOCALAPPDATA%\CoD2-Online\cache\`; old 3.5 GB caches from earlier exes are removed best effort
-   at the first start. `--verify-only` rehashes the trailer, index, mod blob and every `.bin` part and unpacks nothing.
+   at the first start. Mod updates and the prelauncher cache live in `Documents\My Games\CoD2-Online\cache\` (`mod\`, `prelauncher\`);
+   old `%LOCALAPPDATA%\CoD2-Online\mod|prelauncher` folders from launchers before 0.3.1 are removed best effort at the first start.
+   `--verify-only` rehashes the trailer, index, mod blob and every `.bin` part and unpacks nothing.
 - Mod-only payloads (public variant, NeedsSteamBase) keep the old cache dir layout: mod blob extracted into
   `%LOCALAPPDATA%\CoD2-Online\cache\<id>\` + Steam engine files seeded / iwds hard-linked around it (see "Steam mode").
 - `--verify-only` (full archive: trailer/index/mod blob/every `.bin` SHA-256; mod-only: extract/seed and verify menus, no game),
@@ -108,7 +110,7 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
 - Every start (payload mode; not with `--no-update`; `--verify-only` stays offline): WinHTTP GET
   `https://api.github.com/repos/patatties/cod2-online/releases/latest`, User-Agent `CoD2Online-Launcher` (nothing else is sent), timeouts 3 s each
   (whole check <= 9 s). Offline/404/timeout/garbage: log and carry on, the game starts with what is there.
-- "Mod version in use" = the newest valid update in `%LOCALAPPDATA%\CoD2-Online\mod\<version>\`, else the payload's `--mod-version`. If the tag is newer:
+- "Mod version in use" = the newest valid update in `Documents\My Games\CoD2-Online\cache\mod\<version>\`, else the payload's `--mod-version`. If the tag is newer:
   download `manifest.json` (asset urls must be https on github.com / *.githubusercontent.com), check version == tag, download the
   `.pkg` named there (progress window "Updating mod X -> Y ...", only shown when a download happens), verify package SHA-256, every file's
   size + SHA-256, and that paths are exactly `mss32.dll` or `patches\<name>.patch` (never `steam_api.dll`, never an iwd, never other names).
@@ -141,8 +143,8 @@ Peter (2026-12-11): the single exe updates itself in place, like his other games
 ## Update only (`--update-only`, launcher 0.2.3+, for TwoFly)
 `CoD2Online.exe --update-only` runs the normal self-update and exits: never the game, never the prelauncher, never a message box.
 - Same checks, files and places as a normal start: the launcher in place (as above; the new exe finishes the run with the same
-  command line), the mod package into `%LOCALAPPDATA%\CoD2-Online\mod\<version>\`, and the prelauncher into
-  `%LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\` when the release has a newer one. Nothing is extracted, nothing is started.
+  command line), the mod package into `Documents\My Games\CoD2-Online\cache\mod\<version>\`, and the prelauncher into
+  `Documents\My Games\CoD2-Online\cache\prelauncher\<version>\` when the release has a newer one. Nothing is extracted, nothing is started.
 - A progress window only while something downloads; `--update-only --no-ui` shows no window at all.
 - Exit code: `0` up to date or updated, `1` an update failed (offline, bad download, busy), `2` updates are off (`--no-update`,
   or an exe without a game payload, which has nothing to update). `--mod-version X` works as at a normal start.
@@ -156,7 +158,7 @@ Peter (2026-12-11): the single exe updates itself in place, like his other games
 ## Prelauncher (launcher\prelaunch.h)
 A plain start of `CoD2Online.exe` (no arguments, UI allowed) opens `CoD2Online-Prelauncher.exe` with `--game-exe <this exe>`
 and exits (Peter, 2026-12-11: the normal exe must show the prelauncher). Where it comes from, first hit wins: the newest valid
-copy in `%LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\` (exe + `.sha256`, the layout of the prelauncher's own
+copy in `Documents\My Games\CoD2-Online\cache\prelauncher\<version>\` (exe + `.sha256`, the layout of the prelauncher's own
 self-update), `CoD2Online-Prelauncher.exe` next to the exe, or a download of the `prelauncher` entry of `manifest.json` in the
 latest release (size + SHA-256 checked, installed into that folder). Any failure: logged, the game starts directly.
 No prelauncher when: `--no-prelauncher`, `--no-ui`/`--verify-only`/`--detect-only`, any other argument (e.g. `+connect` from

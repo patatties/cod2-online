@@ -141,7 +141,7 @@ static std::string Sha256Hex(const std::string& data) { uint8_t d[32]; pak::Sha2
 static ws g_home;        // Documents\My Games\CoD2-Online (COD2ONLINE_HOME overrides, like the patch DLL)
 static ws g_logsDir;     // g_home\logs
 static ws g_ini;         // g_home\prelauncher.ini
-static ws g_localRoot;   // %LOCALAPPDATA%\CoD2-Online (launcher cache, mod updates, prelauncher updates)
+static ws g_localRoot;   // Documents\My Games\CoD2-Online\cache (mod updates, prelauncher updates; COD2O_LOCAL_ROOT overrides, tests)
 static ws g_selfPath, g_selfDir, g_originDir;
 
 static ws SelfPath() { wchar_t b[MAX_PATH * 2]; DWORD n = GetModuleFileNameW(nullptr, b, MAX_PATH * 2); return (n && n < MAX_PATH * 2) ? ws(b, n) : ws(); }
@@ -157,7 +157,7 @@ static void InitPaths() {
     while (!h.empty() && (h.back() == L'\\' || h.back() == L'/')) h.pop_back();
     g_home = h; g_logsDir = h + L"\\logs"; g_ini = h + L"\\prelauncher.ini";
     MkDirs(g_logsDir);
-    ws la = EnvVar(L"COD2O_LOCAL_ROOT"); if (la.empty()) la = EnvVar(L"LOCALAPPDATA") + L"\\CoD2-Online";
+    ws la = EnvVar(L"COD2O_LOCAL_ROOT"); if (la.empty()) la = g_home + L"\\cache";   // all state in My Games; old %LOCALAPPDATA%\CoD2-Online is cleaned by the launcher
     g_localRoot = la;
     g_selfPath = SelfPath(); g_selfDir = DirOf(g_selfPath);
 }

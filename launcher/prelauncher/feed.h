@@ -77,7 +77,7 @@ static GameExeInfo ReadGameExe(const ws& exe) {
     i.canPin = !i.launcherVer.empty() && !VerNewer("0.2.0", i.launcherVer);
     return i;
 }
-// Mod updates the launcher installed (%LOCALAPPDATA%\CoD2-Online\mod\<version>\ with a .manifest.json), newest first.
+// Mod updates the launcher installed (Documents\My Games\CoD2-Online\cache\mod\<version>\ with a .manifest.json), newest first.
 static std::vector<std::string> InstalledMods() {
     std::vector<std::string> r;
     for (auto& d : ListDirs(g_localRoot + L"\\mod")) {
@@ -91,7 +91,7 @@ static std::vector<std::string> InstalledMods() {
 // ------------------------------------------------------------------ self-update
 // A newer prelauncher is published as release asset CoD2Online-Prelauncher.exe and described in the release's
 // manifest.json: "prelauncher": { "file", "version", "size", "sha256" }. It is installed to
-// %LOCALAPPDATA%\CoD2-Online\prelauncher\<version>\ (+ .sha256) and from then on every start of the original exe
+// Documents\My Games\CoD2-Online\cache\prelauncher\<version>\ (+ .sha256) and from then on every start of the original exe
 // hands over to the newest valid installed copy (a running exe cannot replace itself). Newest 2 are kept.
 static ws PrelauncherRoot() { return g_localRoot + L"\\prelauncher"; }
 static bool InstalledPrelauncherOk(const ws& dir, const std::string& ver) {

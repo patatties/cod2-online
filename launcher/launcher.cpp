@@ -734,15 +734,16 @@ static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bo
     if (noUpdate) return finish(2, "updates are off (--no-update)");
     if (!hasPayload) return finish(2, "updates are off: this exe has no game payload (development launcher)");
     bool launcherFailed = false;
-    CleanSelfUpdateLeftovers(p.exe);
-    if (EnvVar(L"COD2O_LAUNCHER_UPDATED").empty()) {
-        DWORD code = 0;
-        // a newer launcher was put in place and has run this same --update-only (mod + prelauncher): its exit code is ours
-        if (LauncherSelfUpdate(p, cacheRoot, ui, code, &launcherFailed)) return (int)code;
-    }
-    // mod updates live in Documents\\My Games\\CoD2-Online\\cache\\mod (tests with --cache-dir: next to it)
+    // mod updates live in Documents\My Games\CoD2-Online\cache\mod (tests with --cache-dir: next to it)
     size_t sl = cacheRoot.find_last_of(L'\\');
     ws modRoot = cacheOverridden ? (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod" : HomeDir() + L"\\cache\\mod";
+    CleanSelfUpdateLeftovers(p.exe);
+    {
+        DWORD code = 0;
+        // A newer launcher and/or a newer mod overlay was put in place (also after an older stub self-updated only the stub
+        // and restarted us with COD2O_LAUNCHER_UPDATED): the new exe runs this same --update-only, its exit code is ours.
+        if (LauncherSelfUpdate(p, cacheRoot, ui, code, &launcherFailed, modRoot)) return (int)code;
+    }
     std::string base = p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion;
     ModDir active; bool modFailed = false;
     bool have = UpdateCheck(modRoot, base, ui, false, active, pinVer, &modFailed);
@@ -808,13 +809,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
     if (cacheOverride.empty()) CleanLegacyLocalRoots();   // old %LOCALAPPDATA%\CoD2-Online\mod|prelauncher|cache
     if (updateOnly) return UpdateOnly(p, hasPayload, cacheRoot, !cacheOverride.empty(), !noUi, noUpdate, pinVer);
-    // Launcher self-update (payload exe only): rebuild this exe with the release's launcher stub, run it, pass its exit code on.
+    // Launcher self-update (payload exe only): rebuild this exe with the release's launcher stub and/or the newer mod
+    // overlay, run it, pass its exit code on.
+    ws payloadModRoot;
     if (hasPayload) {
+        size_t sl = cacheRoot.find_last_of(L'\\');
+        payloadModRoot = !cacheOverride.empty() ? (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod" : HomeDir() + L"\\cache\\mod";
         CleanSelfUpdateLeftovers(p.exe);
         bool force = !EnvVar(L"COD2O_TEST_SELFUPDATE").empty();   // tests: also with --no-ui
         DWORD code = 0;
-        if ((wantUi || force) && !noUpdate && !verifyOnly && !detectOnly && EnvVar(L"COD2O_LAUNCHER_UPDATED").empty() && EnvVar(L"COD2O_TEST_PRELAUNCH_ONLY").empty()
-            && LauncherSelfUpdate(p, cacheRoot, wantUi, code)) return (int)code;
+        if ((wantUi || force) && !noUpdate && !verifyOnly && !detectOnly && EnvVar(L"COD2O_TEST_PRELAUNCH_ONLY").empty()
+            && LauncherSelfUpdate(p, cacheRoot, wantUi, code, nullptr, payloadModRoot)) return (int)code;
     }
     // A plain start (no arguments) opens the prelauncher; it starts this exe again with COD2O_FROM_PRELAUNCHER=1 (prelaunch.h).
     // COD2O_LAUNCHER_LOG is set by every prelauncher session too (also by prelauncher 0.1/0.2, which predate the flag).
@@ -830,10 +835,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     // (unless a test feed is set) but still applies an already installed update.
     ModDir activeMod; bool haveMod = false;
     if (hasPayload) {
-        size_t sl = cacheRoot.find_last_of(L'\\');
-        ws modRoot = !cacheOverride.empty() ? (sl == ws::npos ? cacheRoot : cacheRoot.substr(0, sl)) + L"\\mod" : HomeDir() + L"\\cache\\mod";
         bool skipNet = noUpdate || (verifyOnly && EnvVar(L"COD2O_TEST_UPDATE_URL").empty());
-        haveMod = UpdateCheck(modRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod, pinVer);
+        haveMod = UpdateCheck(payloadModRoot, p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion, wantUi, skipNet, activeMod, pinVer);
         if (haveMod) for (auto& f : activeMod.files) g_overlay.push_back(Lower(W(f.path)));
         if (!verifyOnly && !detectOnly) WriteModVersionFile(haveMod ? activeMod.ver : (p.ix.modVersion.empty() ? std::string("0") : p.ix.modVersion));
     }

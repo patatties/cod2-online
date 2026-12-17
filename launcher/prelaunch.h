@@ -65,9 +65,12 @@ static ws DownloadPrelauncher(const ws& root, bool wantUi, const std::string& ha
     ws mu = assetUrl("manifest.json"); std::string mtext;
     if (mu.empty() || !HttpGet(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("prelauncher: manifest unavailable (http %lu)", st); *failed = true; return ws(); }
     Json m; if (!JParse(mtext, m) || m.t != 5) { *failed = true; return ws(); }
+    Checksums cs; if (!FetchChecksums(j, testHost, cs)) { *failed = true; return ws(); }
+    if (!ValidateReleaseChecksums(m, cs, mtext)) { *failed = true; return ws(); }
     const Json* p = m.Get("prelauncher"); if (!p || p->t != 5) { Log("prelauncher: the latest release has no prelauncher"); return ws(); }
     std::vector<int> v; std::string file = p->Str("file"), sha = p->Str("sha256"); const Json* sz = p->Get("size");
     if (!ParseVer(p->Str("version"), v) || file != A(kPrelauncherExeName) || !IsHex64(sha) || !sz || sz->t != 2 || sz->n <= 0 || sz->n > (32 << 20)) { Log("prelauncher: manifest entry invalid"); *failed = true; return ws(); }
+    if (!ChecksumMatch(cs, file, sha, "prelauncher")) { *failed = true; return ws(); }
     std::string ver = VerStr(v), data;
     if (!haveVer.empty() && !VerNewer(ver, haveVer)) { Log("prelauncher: %s is current (release has %s)", haveVer.c_str(), ver.c_str()); return ws(); }
     ws eu = assetUrl(file); if (eu.empty()) { Log("prelauncher: asset %s missing", file.c_str()); *failed = true; return ws(); }

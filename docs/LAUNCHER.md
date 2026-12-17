@@ -110,35 +110,53 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
 - Every start (payload mode; not with `--no-update`; `--verify-only` stays offline): WinHTTP GET
   `https://api.github.com/repos/patatties/cod2-online/releases/latest`, User-Agent `CoD2Online-Launcher` (nothing else is sent), timeouts 3 s each
   (whole check <= 9 s). Offline/404/timeout/garbage: log and carry on, the game starts with what is there.
-- "Mod version in use" = the newest valid update in `Documents\My Games\CoD2-Online\cache\mod\<version>\`, else the payload's `--mod-version`. If the tag is newer:
+- `checksums.txt` (sha256sum format) from the same release is fetched and checked first: `manifest.json`, the mod package, the launcher stub and
+  the prelauncher named by the manifest must all match it. Any mismatch or a missing checksums.txt rejects the whole release (nothing installed
+  or embedded).
+- "Mod version in use" = the mod version embedded in the exe (mod blob / trailer), the newest valid update in
+  `Documents\My Games\CoD2-Online\cache\mod\<version>\`, else the payload's `--mod-version`. If the tag is newer:
   download `manifest.json` (asset urls must be https on github.com / *.githubusercontent.com), check version == tag, download the
-  `.pkg` named there (progress window "Updating mod X -> Y ...", only shown when a download happens), verify package SHA-256, every file's
-  size + SHA-256, and that paths are exactly `mss32.dll` or `patches\<name>.patch` (never `steam_api.dll`, never an iwd, never other names).
-- Install: stage in `mod\.stage-<ver>-<pid>\`, verify again, rename to `mod\<ver>\` (atomic), keep the newest 2 valid versions (rollback),
-  delete older/invalid/stale ones. An update dir that fails its hash check at start is ignored (-> previous version -> payload's mod).
-- Apply: after the loader extraction / mod blob unpack, the files of the active update are copied over the loader folder (full
-  repack) or run dir (`cache\<id>\`; mod-only variant, `.overlay-files` remembers which, so a rollback restores the payload's file
-  even if the size is equal).
-- Package format `C2MODPK1` (uncompressed, ~230 KB) and manifest layout: header of `tools\release\make-modpkg.ps1`.
+  `.pkg` named there, verify package SHA-256 against the manifest and checksums.txt, every file's size + SHA-256, and that paths are exactly
+  `mss32.dll` or `patches\<name>.patch` (never `steam_api.dll`, never an iwd, never other names).
+- Install: stage in `mod\.stage-<ver>-<pid>\`, verify again, rename to `mod\<ver>\` (atomic), keep the newest valid versions (equal to the
+  embedded mod kept as a cache fallback copy, older ones removed). An update dir that fails its hash check at start is ignored.
+- Apply: the self-update folds a newer mod into the exe itself (see "Launcher self-update"): new mod blob + vanilla index with the new mod
+  version + new trailer, `.bin` parts untouched. When the exe cannot be rewritten (read-only folder), the installed cache copy is overlaid onto
+  the loader folder (full repack) or run dir (`cache\<id>\`; mod-only variant, `.overlay-files` remembers which, so a rollback restores the
+  payload's file even if the size is equal). After a successful embed the cache dir of the new version stays as fallback.
+- Package format `C2MODPK1` (uncompressed, ~230 KB) and manifest layout: header of `tools
+elease\make-modpkg.ps1`.
 - The launcher part of the exe updates itself too: see "Launcher self-update" below.
-- Tests: `tests\run_background_test.ps1 -Mode update` (fake feed `tests\update_feed_server.ps1` on 127.0.0.1): offline, newer, same/older, bad file hash,
+- Tests: `tests
+un_background_test.ps1 -Mode update` (fake feed `tests\update_feed_server.ps1` on 127.0.0.1): offline, newer, same/older, bad file hash,
   bad package hash, path outside the whitelist (steam_api.dll, an iwd), `--no-update`, prune/rollback, damaged update dir.
 
 ## Launcher self-update (launcher\selfupdate.h)
 Peter (2026-12-11): the single exe updates itself in place, like his other games; a launcher change no longer needs a new private exe.
+AGENTS.md 6.1: a newer mod is embedded into the exe itself, so after one start the exe still runs that mod without any cache (new PC, wiped
+cache, read-only Documents).
 - Each release carries the bare stub `CoD2Online-Launcher.exe` (`build\launcher\launcher.exe`, our code, no payload) and names it in
-  `manifest.json` under `launcher` (file, version from its version resource, size, SHA-256).
-- At a normal start (UI; not `--no-ui`/`--no-update`/`--verify-only`), before the prelauncher step: if that version is newer than
-  `LAUNCHER_VERSION`, download + verify it (progress window "Updating CoD2 Online launcher ..."), and write `CoD2Online.exe.new` next to the exe:
-  new stub + the unchanged overlay (mod blob + index + trailer) + the `.bin` parts stay untouched; all overlay offsets are
-  relative to the overlay start, so the payload id and file hashes do not change.
-  It is checked (size, trailer SHA-256, index hash, new stub bytes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
-  `.new` -> `CoD2Online.exe`, and the new exe runs with the same
-  command line and `COD2O_LAUNCHER_UPDATED=<old version>` (no second update); the old process waits and returns its exit code.
-- `.old`/`.new` leftovers are deleted at the next start. Needs free space for one more copy of the exe (else skipped, logged).
-  Every failure: logged, the old launcher carries on.
+  `manifest.json` under `launcher` (file, version from its version resource, size, SHA-256), plus the mod package / checksums.txt.
+- At a normal start (UI; not `--no-ui`/`--no-update`/`--verify-only`), before the prelauncher step, and in `--update-only`: if that launcher
+  version is newer than `LAUNCHER_VERSION` and/or the release's mod version (or a newer valid mod dir in the cache) is newer than the mod blob
+  inside this exe, download + verify it (checksums.txt, manifest, package; progress window) and write `CoD2Online.exe.new` next to the exe:
+  - stub-only update: new stub + the unchanged overlay bytes; payload id unchanged, `.bin` parts untouched;
+  - mod update: new stub (or the current stub) + a new mod blob built from the verified package/cache dir + the vanilla index re-serialised
+    with the new modVersion + a new Trailer (new mod blob/index hashes, repackVersion and modVersion; buildId and every `.bin` size/hash stay
+    identical). `.bin` parts are never opened for writing. The new payload id is the new trailer SHA-256.
+  The rebuilt exe is verified like a start (size, trailer SHA-256, mod blob hash + version, index hash + version, stub bytes, unchanged
+  buildId / `.bin` sizes and hashes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed; a chain uses `.old`, `.old2`, ...),
+  `.new` -> `CoD2Online.exe`, `cache\<old id>` -> `cache\<new id>` (best effort), and the new exe runs with the same
+  command line and `COD2O_LAUNCHER_UPDATED=<old version>` / `COD2O_SELFUPDATE_CHAIN=<n>` (max 3 restarts; after a stub swap only a newer mod
+  is folded). The old process waits and returns its exit code.
+- Migration: an installed 0.3.2 exe swaps its stub first (old behaviour, overlay kept) and restarts; the new 0.3.3 stub then sees that the
+  release's mod is newer than its embedded mod and folds it in on that same run, keeping the original command line (and args).
+- `.old*`/`.new` leftovers are deleted at the next start. Needs free space for one more copy of the exe (else skipped, logged).
+  Every failure: logged, the old launcher carries on and the mod cache stays the fallback (AGENTS 6.1 read-only path).
 - Bootstrapping: exes from before launcher 0.2.2 cannot update themselves; replace those once by hand.
-- Tests: `-Mode update` step 10 (padded stub announced as 9.0.0; `COD2O_TEST_SELFUPDATE=1` allows it with `--no-ui`).
+- Tests: `-Mode update` step 10 (padded stub announced as 9.0.0; `COD2O_TEST_SELFUPDATE=1` allows it with `--no-ui`), plus
+  `work\...`/scratch end-to-end runs that copy an installed 0.3.2 exe + `.bin`s, update to 0.2.6, check the embedded mod/trailer and that
+  both `.bin` hashes are unchanged.
 
 ## Update only (`--update-only`, launcher 0.2.3+, for TwoFly)
 `CoD2Online.exe --update-only` runs the normal self-update and exits: never the game, never the prelauncher, never a message box.

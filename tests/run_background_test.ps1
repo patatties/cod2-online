@@ -677,8 +677,11 @@ if (Want "update") {
         $pa = @(if ($prelauncher) { "-Prelauncher", $prelauncher } else { "-NoPrelauncher" })
         & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck @pa @la | Out-Null
         if ($tamper) { & $tamper "$d\files" }
+        # checksums.txt (AGENTS.md 6): every asset of the scenario, regenerated after a tamper so the test targets the intended check
+        $csLines = @(Get-ChildItem "$d\files" -File | Where-Object Name -ne "checksums.txt" | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()) *$($_.Name)" })
+        [IO.File]::WriteAllText("$d\files\checksums.txt", (($csLines -join "`n") + "`n"))
         $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name
-        $assets = @(@{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" }, @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" })
+        $assets = @(@{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" }, @{ name = "checksums.txt"; browser_download_url = "@BASE@/files/checksums.txt" }, @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" })
         if ($launcher) { $assets += @{ name = "CoD2Online-Launcher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Launcher.exe" } }
         if ($prelauncher) { $assets += @{ name = "CoD2Online-Prelauncher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Prelauncher.exe" } }
         $api = @{ tag_name = "v$ver"; assets = $assets } | ConvertTo-Json -Depth 5
@@ -938,8 +941,11 @@ if (Want "prelauncher") {
         New-Item -ItemType Directory -Force "$feed\lp\files" | Out-Null
         Copy-Item $dummy "$feed\lp\files\CoD2Online-Prelauncher.exe"
         [IO.File]::WriteAllText("$feed\lp\files\manifest.json", ([ordered]@{ format = 1; version = "0.9.0"; prelauncher = [ordered]@{ file = "CoD2Online-Prelauncher.exe"; version = "1.5.0"; size = $dlen; sha256 = $dh } } | ConvertTo-Json -Depth 4))
+        $lmh = (Get-FileHash "$feed\lp\files\manifest.json" -Algorithm SHA256).Hash.ToLower()
+        [IO.File]::WriteAllText("$feed\lp\files\checksums.txt", "$lmh *manifest.json`n$dh *CoD2Online-Prelauncher.exe`n")
         [IO.File]::WriteAllText("$feed\lp\api.json", (@{ tag_name = "v0.9.0"; assets = @(
             @{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" },
+            @{ name = "checksums.txt"; browser_download_url = "@BASE@/files/checksums.txt" },
             @{ name = "CoD2Online-Prelauncher.exe"; browser_download_url = "@BASE@/files/CoD2Online-Prelauncher.exe" }) } | ConvertTo-Json -Depth 4))
         $noFeed = "http://127.0.0.1:$fport/nothing/api"
         function Open-Pl($exe, $exeArgs, $envv) { $envv["COD2O_TEST_PRELAUNCH_ONLY"] = "1"; return Invoke-Hidden $exe $exeArgs (Split-Path $exe) $envv }

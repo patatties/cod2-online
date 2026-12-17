@@ -8,6 +8,7 @@
 // Every failure (offline, timeout, bad hash, ...) is logged and ignored: the game always starts with what is there.
 #pragma once
 #include <winhttp.h>
+#include <map>
 #pragma comment(lib, "winhttp.lib")
 
 static const char* kApiUrl = "https://api.github.com/repos/patatties/cod2-online/releases/latest";
@@ -143,7 +144,9 @@ static bool FindInstalled(const ws& modRoot, const std::string& baseVer, ModDir&
             if (!wcsncmp(fd.cFileName, L".stage-", 7)) { trash.push_back(dir); continue; }
             if (!DirVer(fd.cFileName, v)) continue;   // not ours: leave alone
             std::vector<int> base; ParseVer(baseVer, base);
-            if (VerCmp(v, base) <= 0 || !LoadModDir(dir, e.m) || VerStr(v) != e.m.ver || A(fd.cFileName) != e.m.ver) { trash.push_back(dir); continue; }
+            // Older than the payload's own mod: obsolete. Equal to it: a cache fallback copy the self-update installed
+            // next to the embedded mod blob, kept (it is never newer than the payload, so it only mirrors it).
+            if (VerCmp(v, base) < 0 || !LoadModDir(dir, e.m) || VerStr(v) != e.m.ver || A(fd.cFileName) != e.m.ver) { trash.push_back(dir); continue; }
             e.v = v; good.push_back(std::move(e));
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -204,6 +207,89 @@ static bool AssetUrlOk(const ws& url, const ws& testHost) {
     return https && (host == L"github.com" || ends(L".github.com") || ends(L".githubusercontent.com"));
 }
 
+// ------------------------------------------------------------------ checksums.txt (AGENTS.md 6, step 3)
+// Every release carries checksums.txt (sha256sum format: "<hex> *<name>" or "<hex>  <name>"). It is fetched from the same
+// release and every asset the updater uses (manifest.json, package, launcher, prelauncher) is checked against it before use.
+struct Checksums { std::map<std::string, std::string> sha; };
+static bool ParseChecksums(const std::string& t, Checksums& c) {
+    c.sha.clear(); size_t i = 0;
+    while (i < t.size()) {
+        size_t e = t.find('\n', i); if (e == std::string::npos) e = t.size();
+        std::string line = t.substr(i, e - i); i = e + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (line.empty()) continue;
+        if (line.size() < 66) return false;
+        std::string hx = line.substr(0, 64); for (auto& ch : hx) ch = (char)tolower((unsigned char)ch);
+        if (!IsHex64(hx)) return false;
+        size_t j = 64; if (line[j] != ' ' && line[j] != '\t') return false;
+        while (j < line.size() && (line[j] == ' ' || line[j] == '\t')) j++;
+        if (j < line.size() && line[j] == '*') j++;
+        std::string name = line.substr(j);
+        if (name.empty() || name.size() > 200 || name.find_first_of("/\\\r\n") != std::string::npos) return false;
+        c.sha[name] = hx;
+    }
+    return !c.sha.empty();
+}
+static bool FetchChecksums(const Json& api, const ws& testHost, Checksums& c, DWORD budgetMs = kCheckBudgetMs) {
+    const Json* assets = api.Get("assets"); if (!assets || assets->t != 4) { Log("update: release has no assets"); return false; }
+    ws u;
+    for (auto& a : assets->a) if (a.Str("name") == "checksums.txt") { ws x = W(a.Str("browser_download_url")); if (AssetUrlOk(x, testHost)) u = x; }
+    if (u.empty()) { Log("update: checksums.txt asset missing, rejected"); return false; }
+    std::string body; DWORD st = 0;
+    if (!HttpGet(u, 128 << 10, budgetMs, false, body, st) || !ParseChecksums(body, c)) { Log("update: checksums.txt unreadable (http %lu), rejected", st); return false; }
+    return true;
+}
+static bool ChecksumMatch(const Checksums& c, const std::string& name, const std::string& sha, const char* what) {
+    auto it = c.sha.find(name);
+    if (it == c.sha.end()) { Log("update: %s not listed in checksums.txt, rejected", what ? what : name.c_str()); return false; }
+    std::string s = sha; for (auto& ch : s) ch = (char)tolower((unsigned char)ch);
+    if (it->second != s) { Log("update: %s SHA-256 does not match checksums.txt, rejected", what ? what : name.c_str()); return false; }
+    return true;
+}
+static std::string ShaHex(const void* p, size_t n) { uint8_t d[32]; Sha256Buf(p, n, d); return Hex(d, 32); }
+
+// Every asset the manifest points at (manifest.json itself, the mod package, the launcher stub, the prelauncher) must match
+// checksums.txt. One mismatch rejects the whole release: nothing from it is installed or embedded.
+static bool ValidateReleaseChecksums(const Json& m, const Checksums& cs, const std::string& mtext) {
+    if (!ChecksumMatch(cs, "manifest.json", ShaHex(mtext.data(), mtext.size()), "manifest.json")) return false;
+    std::string pkg = m.Str("package"), pkgSha = m.Str("package_sha256");
+    if (!pkg.empty() && !ChecksumMatch(cs, pkg, pkgSha, "package")) return false;
+    const Json* l = m.Get("launcher");
+    if (l && l->t == 5 && !l->Str("file").empty() && !ChecksumMatch(cs, l->Str("file"), l->Str("sha256"), "launcher")) return false;
+    const Json* p = m.Get("prelauncher");
+    if (p && p->t == 5 && !p->Str("file").empty() && !ChecksumMatch(cs, p->Str("file"), p->Str("sha256"), "prelauncher")) return false;
+    return true;
+}
+
+// Verifies a downloaded package against the manifest and installs it into modRoot\<version>\ (stage + atomic rename).
+static bool InstallModPackage(const ws& modRoot, const ModDir& m, const std::string& mtext, const std::string& pkg, ModDir& out) {
+    uint8_t d[32]; Sha256Buf(pkg.data(), pkg.size(), d);
+    if (Hex(d, 32) != m.pkgSha) { Log("update: package SHA-256 mismatch, rejected"); return false; }
+    std::vector<std::pair<std::string, std::string>> ents;
+    if (!ParsePackage(pkg, ents) || ents.size() != m.files.size()) { Log("update: package content does not match the manifest"); return false; }
+    MkDirs(modRoot);
+    ws stage = modRoot + L"\\.stage-" + W(m.ver) + L"-" + std::to_wstring(GetCurrentProcessId());
+    RemoveTree(stage); MkDirs(stage);
+    bool good = true;
+    for (auto& f : m.files) {
+        const std::string* data = nullptr;
+        for (auto& e : ents) { std::string p = e.first; for (auto& c : p) if (c == '/') c = '\\'; if (Lower(W(p)) == Lower(W(f.path))) data = &e.second; }
+        if (!data || data->size() != f.size) { Log("update: %s missing or wrong size in package", f.path.c_str()); good = false; break; }
+        Sha256Buf(data->data(), data->size(), d);
+        if (Hex(d, 32) != f.sha) { Log("update: SHA-256 mismatch for %s, rejected", f.path.c_str()); good = false; break; }
+        ws dst = stage + L"\\" + W(f.path); MkDirs(dst.substr(0, dst.find_last_of(L'\\')));
+        if (!WriteWhole(dst, data->data(), data->size())) { Log("update: cannot write %s", f.path.c_str()); good = false; break; }
+    }
+    if (good && !WriteWhole(stage + L"\\.manifest.json", mtext.data(), mtext.size())) good = false;
+    ModDir chk; if (good && !LoadModDir(stage, chk)) { Log("update: staged files failed verification"); good = false; }
+    if (!good) { RemoveTree(stage); return false; }
+    ws target = modRoot + L"\\" + W(m.ver);
+    if (DirExists(target)) RemoveTree(target);   // invalid leftover (a valid one would have been found already)
+    if (!MoveFileExW(stage.c_str(), target.c_str(), 0)) { Log("update: rename failed (error %lu)", GetLastError()); RemoveTree(stage); return false; }
+    if (!LoadModDir(target, out)) { Log("update: installed dir failed verification"); RemoveTree(target); return false; }
+    return true;
+}
+
 // Downloads + verifies + installs the release described by `api`. Returns true and fills `out` on success.
 static bool InstallRelease(const Json& api, const ws& modRoot, const std::string& baseVer, const ws& testHost, bool wantUi, DWORD t0, ModDir& out) {
     const Json* assets = api.Get("assets"); if (!assets || assets->t != 4) { Log("update: release has no assets"); return false; }
@@ -219,6 +305,8 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
     std::vector<int> tagv; ParseVer(api.Str("tag_name"), tagv);
     if (VerStr(tagv) != m.ver) { Log("update: manifest version %s != tag %s", m.ver.c_str(), api.Str("tag_name").c_str()); return false; }
     if (!VerNewer(m.ver, baseVer)) return false;
+    Checksums cs; if (!FetchChecksums(api, testHost, cs, left)) return false;
+    Json mj; if (!JParse(mtext, mj) || mj.t != 5 || !ValidateReleaseChecksums(mj, cs, mtext)) return false;
     ws pu = assetUrl(m.pkg); if (pu.empty()) { Log("update: package asset %s missing", m.pkg.c_str()); return false; }
 
     g_footerText = ws(L"launcher ") + LAUNCHER_VERSION_W + L"  |  mod " + W(baseVer);
@@ -231,30 +319,8 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
     do {
         Log("update: downloading %s (%llu bytes)", m.pkg.c_str(), (unsigned long long)m.pkgSize);
         if (!HttpGet(pu, (size_t)m.pkgSize + 1, kDownloadBudgetMs, true, pkg, st) || pkg.size() != m.pkgSize) { Log("update: package download failed (http %lu, %zu bytes)", st, pkg.size()); break; }
-        uint8_t d[32]; Sha256Buf(pkg.data(), pkg.size(), d);
-        if (Hex(d, 32) != m.pkgSha) { Log("update: package SHA-256 mismatch, rejected"); break; }
-        std::vector<std::pair<std::string, std::string>> ents;
-        if (!ParsePackage(pkg, ents) || ents.size() != m.files.size()) { Log("update: package content does not match the manifest"); break; }
-        MkDirs(modRoot);
-        ws stage = modRoot + L"\\.stage-" + W(m.ver) + L"-" + std::to_wstring(GetCurrentProcessId());
-        RemoveTree(stage); MkDirs(stage);
-        bool good = true;
-        for (auto& f : m.files) {
-            const std::string* data = nullptr;
-            for (auto& e : ents) { std::string p = e.first; for (auto& c : p) if (c == '/') c = '\\'; if (Lower(W(p)) == Lower(W(f.path))) data = &e.second; }
-            if (!data || data->size() != f.size) { Log("update: %s missing or wrong size in package", f.path.c_str()); good = false; break; }
-            Sha256Buf(data->data(), data->size(), d);
-            if (Hex(d, 32) != f.sha) { Log("update: SHA-256 mismatch for %s, rejected", f.path.c_str()); good = false; break; }
-            ws dst = stage + L"\\" + W(f.path); MkDirs(dst.substr(0, dst.find_last_of(L'\\')));
-            if (!WriteWhole(dst, data->data(), data->size())) { Log("update: cannot write %s", f.path.c_str()); good = false; break; }
-        }
-        if (good && !WriteWhole(stage + L"\\.manifest.json", mtext.data(), mtext.size())) good = false;
-        ModDir chk; if (good && !LoadModDir(stage, chk)) { Log("update: staged files failed verification"); good = false; }
-        if (!good) { RemoveTree(stage); break; }
-        ws target = modRoot + L"\\" + W(m.ver);
-        if (DirExists(target)) RemoveTree(target);   // invalid leftover (a valid one would have been found already)
-        if (!MoveFileExW(stage.c_str(), target.c_str(), 0)) { Log("update: rename failed (error %lu)", GetLastError()); RemoveTree(stage); break; }
-        if (!LoadModDir(target, out)) { Log("update: installed dir failed verification"); RemoveTree(target); break; }
+        if (!ChecksumMatch(cs, m.pkg, ShaHex(pkg.data(), pkg.size()), "package")) break;
+        if (!InstallModPackage(modRoot, m, mtext, pkg, out)) break;
         ok = true;
     } while (false);
     ui.Stop(); g_prog.cancel = false; g_prog.done = 0; g_prog.total = 0;

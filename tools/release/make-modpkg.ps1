@@ -65,6 +65,7 @@ foreach ($r in $rel) {
 $bw.Flush()
 $pkgBytes = $ms.ToArray()
 [IO.File]::WriteAllBytes($pkgPath, $pkgBytes)
+$csAssets = @([ordered]@{ name = $pkgName; bytes = $pkgBytes })
 
 $manifest = [ordered]@{
     format = 1; name = "cod2online-mod"; version = $Version
@@ -80,6 +81,7 @@ if ((Test-Path $Prelauncher) -and -not $NoPrelauncher) {
     $pv = "$($fv.FileMajorPart).$($fv.FileMinorPart).$($fv.FileBuildPart)"
     Copy-Item $Prelauncher (Join-Path $Out "CoD2Online-Prelauncher.exe") -Force
     $manifest["prelauncher"] = [ordered]@{ file = "CoD2Online-Prelauncher.exe"; version = $pv; size = $pb.Length; sha256 = (Hex $sha.ComputeHash($pb)) }
+    $csAssets += [ordered]@{ name = "CoD2Online-Prelauncher.exe"; bytes = $pb }
     Write-Host "  prelauncher $pv ($($pb.Length) bytes) -> CoD2Online-Prelauncher.exe (third release asset)"
 } elseif (-not $NoPrelauncher) { throw "$Prelauncher missing - run build.bat first (or pass -NoPrelauncher)" }
 # Launcher stub (launcher\selfupdate.h): fourth release asset CoD2Online-Launcher.exe + "launcher" entry. Existing
@@ -93,9 +95,23 @@ if ((Test-Path $Launcher) -and -not $NoLauncher) {
     $lv = "$($fv.FileMajorPart).$($fv.FileMinorPart).$($fv.FileBuildPart)"
     Copy-Item $Launcher (Join-Path $Out "CoD2Online-Launcher.exe") -Force
     $manifest["launcher"] = [ordered]@{ file = "CoD2Online-Launcher.exe"; version = $lv; size = $lb.Length; sha256 = (Hex $sha.ComputeHash($lb)) }
+    $csAssets += [ordered]@{ name = "CoD2Online-Launcher.exe"; bytes = $lb }
     Write-Host "  launcher $lv ($($lb.Length) bytes) -> CoD2Online-Launcher.exe (fourth release asset)"
 } elseif (-not $NoLauncher) { throw "$Launcher missing - run launcher\build.bat first (or pass -NoLauncher)" }
 $json = $manifest | ConvertTo-Json -Depth 5
-[IO.File]::WriteAllText((Join-Path $Out "manifest.json"), $json, (New-Object Text.UTF8Encoding($false)))
+$utf8 = New-Object Text.UTF8Encoding($false)
+$manifestBytes = $utf8.GetBytes($json)
+[IO.File]::WriteAllBytes((Join-Path $Out "manifest.json"), $manifestBytes)
+$csAssets += [ordered]@{ name = "manifest.json"; bytes = $manifestBytes }
+# twofly.json (repo root) travels with every release, so it is covered by checksums.txt as well.
+$twofly = Join-Path $repo "twofly.json"
+if (Test-Path $twofly) {
+    $tb = [IO.File]::ReadAllBytes($twofly)
+    Copy-Item $twofly (Join-Path $Out "twofly.json") -Force
+    $csAssets += [ordered]@{ name = "twofly.json"; bytes = $tb }
+}
+# checksums.txt (AGENTS.md 6/9): sha256sum format, fetched and verified by every updater (launcher\update.h).
+$csLines = @($csAssets | ForEach-Object { "$(Hex $sha.ComputeHash($_.bytes)) *$($_.name)" })
+[IO.File]::WriteAllText((Join-Path $Out "checksums.txt"), (($csLines -join "`n") + "`n"), $utf8)
 Write-Host "mod package $Version -> $Out"
-Write-Host "  $pkgName ($($pkgBytes.Length) bytes), manifest.json, files: $($rel -join ', ')"
+Write-Host "  $pkgName ($($pkgBytes.Length) bytes), manifest.json, checksums.txt, files: $($rel -join ', ')"

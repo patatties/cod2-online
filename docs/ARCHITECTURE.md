@@ -57,7 +57,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log), framepacing (vsync fix at device creation/reset + fps and frame-time log) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -167,6 +167,8 @@ the same addresses: its .text and .data are byte-identical to the Steam exe's un
 | `0x0068A410` | cls.servername (last `connect` address) |
 | `0x004324C0` / `0x00435276` | Com_Error(code, fmt, ...) cdecl (1 = ERR_DROP: error popup) / its setjmp in the main loop around the frame body |
 | `0x0040D5B0` | CL_Disconnect_f (client states 0-2 = not connected; 3 connecting, 4 challenging, 5 connected, 7 primed, 8 active) |
+| `0x0040D780` | `vid_restart` command handler (exits early on a listen server, shuts the client renderer down and up again) |
+| `0x004340CC` | `com_maxfps` registration (`Dvar_RegisterInt`, default 85, 0..1000, flags 0x1001; 0 = uncapped) |
 | `0x004346B2` / `0x004326C0` | `push` imm of the `quit` handler / Com_Quit_f |
 | `0x00B1A4A0` | dvar_t* fs_cdpath (INIT, read-only pak path, used by the launcher fallback) |
 | `0x004CF2E0` / `0x004CF1A0` | CG_CalcFov (replaced, widescreen.cpp) / CG_GetViewFov (float in st0: cg_fov, ADS, * cg_fovScale, >= cg_fovMin) |
@@ -195,6 +197,13 @@ gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 | `0x00012D64` / `0x00012C50` | call / R_SetWndParms(parms @ esi): `r_mode` "WxH", `r_displayRefresh`, fullscreen = 1 |
 | `0x001CE80C` | dvar_t* r_aspectRatio (enum auto / standard / wide 16:10 / wide 16:9) |
 | `0x001D1BF8` | IDirect3DDevice9* (testmode.cpp back-buffer screenshot) |
+| `0x000114F0` | `R_BuildPresentParms(parms @ esi, GfxWindowParms @ ebx)`: fills `D3DPRESENT_PARAMETERS` (A8R8G8B8, 1 back buffer, MSAA from r_aaSamples, DISCARD, `Windowed = !fullscreen`, D24S8, Flags 0, RefreshInHz = fullscreen ? hz : 0, `PresentationInterval` = r_swapInterval != 0 ? ONE (1) : IMMEDIATE (0x80000000)) |
+| `0x00012730` | `R_CreateDevice`: `IDirect3D9::CreateDevice` (vtable `+0x40`), adapter `0x101D1BFC`, BehaviorFlags 0x40/0x44 (`D3DCREATE_MULTITHREADED` when `r_smp_backend_allowed`), 20 retries x Sleep(100), device stored at `0x101D1BF8` |
+| `0x00012910` | R_Init part 2 (after R_CreateWindow): registers `r_smp_backend_allowed`, builds present parms, calls `R_CreateDevice`, R_SetVidInfo, R_InitRenderState |
+| `0x00013800` | `R_ResetDevice`: same present parms, `IDirect3DDevice9::Reset` (vtable `+0x40`), called from R_RecoverLostDevice `0x13960` (`TestCooperativeLevel`; on `D3DERR_DEVICENOTRESET`) |
+| `0x00033F10`..`0x00033F3D` | frame swap: `IDirect3DSwapChain9::Present` (vtable `+0x0C`, all-null rects) on the implicit swap chain at `0x101D4940 + i*16`; failure `D3DERR_DEVICENOTRESET` sets the lost flag `0x101D492C` |
+| `0x0000B198` / `0x001CE7E4` | registration (flags 0x2021 = ARCHIVE\|LATCH\|RENDERER, default 0, int) / dvar_t* `r_swapInterval`; read only at `0x11510` in `R_BuildPresentParms`, so it needs `vid_restart` |
+| `0x0000B16A` / `0x001CE698` | registration (flags 0x2000 = RENDERER, default 1, int) / dvar_t* `r_smp_backend` |
 
 Sources: own disassembly (dumpbin of the unpacked image) cross-checked with CoD2x
 (`src/mss32/symbols_cod2mp_s.h`, `hook.cpp`, `window.cpp`, `src/shared/*.h`).

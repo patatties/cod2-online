@@ -56,6 +56,7 @@ static void modInit() {
     mod_menucursor::install();
     mod_testmode::install();
     mod_connlog::install();
+    mod_framepacing::install();
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 

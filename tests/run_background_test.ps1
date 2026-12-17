@@ -88,7 +88,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -1089,6 +1089,41 @@ elseif (Want "lan") {
     Check ($console -and (Get-Content $console[0].FullName -Raw) -match "CoD2 Online v$version") "cod2o_info output in console_mp.log"
     Check ($r.New.Count -eq 0) "nothing written into the game folder$(if ($r.New.Count) { ': ' + ($r.New -join ', ') })"
     Show-Log $r.Log
+}
+
+# Frame pacing / vsync (FIXES #24): present parameters at device creation (windowed offscreen runs, no Steam needed)
+# and the frame-time log: r_swapInterval 1 -> D3DPRESENT_INTERVAL_ONE is requested and reported back by the driver,
+# r_swapInterval 0 -> IMMEDIATE; per-second / summary lines and the cod2o_fps command. Exclusive fullscreen cannot
+# be created on an offscreen window (test mode always makes the window windowed), so only the windowed path runs.
+if ((Want "fpslog") -and -not $script:haveRetail) { Skip "fpslog ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "fpslog") {
+    Write-Host "== fpslog: windowed (borderless) with r_swapInterval 1, uncapped"
+    $cfg = @("wait 300", "cod2o_fps", "wait 1000", "cod2o_fps", "wait 200", "quit")
+    $r = Invoke-Game "home-fpslog" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 0 +set cod2o_fpslog 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 1, r_fullscreen 0 (windowed)"
+    Check ($r.Log -match "framepacing: create dvars: .* com_maxfps=0 .* r_smp_backend=1 ") "at device creation: com_maxfps 0 (uncapped), r_smp_backend 1"
+    Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x00000001 \(ONE\) \(r_swapInterval=1\) SwapEffect=1 BackBuffer=640x480 fmt=21 count=1") "windowed device: D3DPRESENT_INTERVAL_ONE is requested by the renderer"
+    Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x00000001 \(ONE\)") "driver reports D3DPRESENT_INTERVAL_ONE back (GetPresentParameters)"
+    Check ($r.Log -match "framepacing: device vtable \S+ hooked \(Present=ok Reset=ok\)") "device Present/Reset hooked"
+    Check ($r.Log -match "framepacing: swap chain vtable \S+ hooked \(Present ok\)") "swap chain Present hooked"
+    Check ($r.Log -match "framepacing: first frame presented via IDirect3DSwapChain9::Present") "frames arrive through IDirect3DSwapChain9::Present"
+    Check ($r.Log -match "framepacing: per second: [\d.]+ s, \d+ frames: avg [\d.]+ fps \([\d.]+ ms\), 1% low [\d.]+ fps") "per-second frame-time line (avg fps, 1% low, min/max, display Hz)"
+    Check ($r.Log -match "framepacing: per second: .*display \d+ Hz, vsync ") "frame-time line names the display refresh and the vsync verdict"
+    Check ($r.Log -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps summary command"
+    $cc = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
+    $ct = if ($cc) { Get-Content $cc[0].FullName -Raw } else { "" }
+    Check ($ct -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps prints to the console (console_mp.log)"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|cod2o_fps|error" })
+
+    Write-Host "== fpslog: windowed (borderless) with r_swapInterval 0"
+    $r = Invoke-Game "home-fpslog0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 0 +set cod2o_fpslog 1 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 0"
+    Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\) \(r_swapInterval=0\)") "windowed device, vsync off: D3DPRESENT_INTERVAL_IMMEDIATE"
+    Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\)") "driver reports IMMEDIATE back"
+    Check ($r.Log -notmatch "framepacing: device create: PresentationInterval 0x") "no interval override when r_swapInterval is 0"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|error" })
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

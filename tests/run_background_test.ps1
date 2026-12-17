@@ -916,6 +916,13 @@ if (Want "prelauncher") {
                 COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api"; COD2ONLINE_TESTMODE = "1"; COD2O_SCREENSHOT = $bmp; COD2O_TAB = "$t"; COD2O_SCREENSHOT_MS = "2500" }
             Check ($r -eq "exit:0" -and (Test-Path $bmp) -and (Get-Item $bmp).Length -gt 100000) "screenshot of tab $t ($bmp)"
         }
+        # the two overlays on the PLAY tab (WHAT'S NEW notes, OPTIONS): same hidden-desktop capture
+        foreach ($ov in @("notes", "options")) {
+            $bmp = Join-Path $shots "tab0-$ov.bmp"; Remove-Item $bmp -ErrorAction SilentlyContinue
+            $r = Invoke-Hidden $pe "--game-exe `"$game\CoD2Online.exe`"" $pr @{ COD2ONLINE_HOME = $shome; COD2O_LOCAL_ROOT = (Join-Path $pr "shotlocal")
+                COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api"; COD2ONLINE_TESTMODE = "1"; COD2O_SCREENSHOT = $bmp; COD2O_TAB = "0"; COD2O_OVERLAY = $ov; COD2O_SCREENSHOT_MS = "2500" }
+            Check ($r -eq "exit:0" -and (Test-Path $bmp) -and (Get-Item $bmp).Length -gt 100000) "screenshot of the PLAY overlay $ov ($bmp)"
+        }
 
         # CoD2Online.exe opens the prelauncher on a plain start (launcher\prelaunch.h). COD2O_TEST_PRELAUNCH_ONLY: the launcher
         # decides, opens and exits (0 opened, 5 not wanted, 6 none found), it never starts the game. The stand-in prelauncher

@@ -73,6 +73,19 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         std::string pv2 = FeedbackPreview(&fake, "", "x", "", "");
         check("feedback preview with logs", pv2.find("CD key is never sent") != std::string::npos, pv2);
     }
+    // exclusive fullscreen: every client start carries '+set r_fullscreen 1' (r_fullscreen is an ARCHIVE dvar, a config may hold 0);
+    // the removed 'Borderless fullscreen' option leaves no stored keys behind
+    {
+        std::vector<ws> a = {L"+connect", L"127.0.0.1:28960"};
+        AppendFullscreenArgs(a);
+        check("client start forces exclusive fullscreen", a.size() == 5 && a[2] == L"+set" && a[3] == L"r_fullscreen" && a[4] == L"1", A(a.empty() ? ws() : a.back()));
+        bool hadIni = FileExists(g_ini); std::string old = hadIni ? ReadWholeFile(g_ini, 1 << 20) : std::string();
+        IniSet(L"borderless", L"1"); IniSet(L"borderless_applied", L"1"); IniSet(L"debug", L"1");
+        CleanupLegacyIni();
+        check("old borderless ini keys removed", IniGet(L"borderless", L"").empty() && IniGet(L"borderless_applied", L"").empty() && IniGet(L"debug", L"") == L"1",
+              A(IniGet(L"borderless", L"")) + "/" + A(IniGet(L"borderless_applied", L"")));
+        if (hadIni) WriteWhole(g_ini, old.data(), old.size()); else DeleteFileW(g_ini.c_str());
+    }
     // ZIP LOGS uses Windows' own tar.exe
     {
         ws tmp = EnvVar(L"TEMP") + L"\\cod2o-ziptest"; CreateDirectoryW(tmp.c_str(), nullptr);

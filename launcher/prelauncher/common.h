@@ -188,6 +188,15 @@ static ws IniGet(const wchar_t* key, const ws& def, const ws& file = ws(), const
 static void IniSet(const wchar_t* key, const ws& val, const ws& file = ws(), const wchar_t* sect = L"prelauncher") {
     ws f = file.empty() ? g_ini : file; EnsureUnicodeIni(f); WritePrivateProfileStringW(sect, key, val.c_str(), f.c_str());
 }
+static void IniDel(const wchar_t* key, const ws& file = ws(), const wchar_t* sect = L"prelauncher") {
+    ws f = file.empty() ? g_ini : file; if (FileExists(f)) WritePrivateProfileStringW(sect, key, nullptr, f.c_str());
+}
+// The game always starts in exclusive fullscreen (Peter, 2026-12-17). r_fullscreen is an ARCHIVE dvar in the mod, so a
+// config may have saved it as 0: every client start passes '+set r_fullscreen 1' (after the user's extra options).
+static void AppendFullscreenArgs(std::vector<ws>& a) { a.push_back(L"+set"); a.push_back(L"r_fullscreen"); a.push_back(L"1"); }
+// The old 'Borderless fullscreen' option is gone (it forced a monitor-covering borderless window, where Windows' direct-flip
+// path ignores vsync and 'Sync Every Frame' still tears, docs\FIXES.md row 24). Remove its stored keys from an existing ini.
+static void CleanupLegacyIni() { IniDel(L"borderless"); IniDel(L"borderless_applied"); }
 
 // ------------------------------------------------------------------ HTTP (WinHTTP). https only (http for 127.0.0.1 = tests).
 static bool UrlParts(const ws& url, bool& https, ws& host, INTERNET_PORT& port, ws& pathq) {

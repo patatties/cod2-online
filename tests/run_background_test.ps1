@@ -433,6 +433,8 @@ if (Want "selftest") {
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
+    Check ($st.Log -match "self-test: own memset ok \(rep stos and 4-byte stores: aligned, unaligned, zero length, all byte values, 384 bytes\)") "own memset (the COD2O_MSVCRT_MEMSET redirect target) fills correctly"
+    Check ($st.Log -match "self-test: msvcrt!memset at msvcrt\.dll\+0x[0-9A-F]+") "msvcrt!memset resolves (COD2O_MSVCRT_MEMSET redirect target)"
     Check ($st.Log -match "self-test: log readable while open: ok") "cod2online.log is readable by another process while the mod holds it open (start-up watchdogs)"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
     Check ($st.Log -match "mode: steam \(exe: Steam, COD2ONLINE_MODE=<unset>\)") "Steam exe without COD2ONLINE_MODE: steam mode"
@@ -1372,8 +1374,9 @@ if ((Want "fpslog") -and -not $script:haveRetail) { Skip "fpslog ($RetailExe mis
 elseif (Want "fpslog") {
     Write-Host "== fpslog: windowed (borderless) with r_swapInterval 1, uncapped"
     $cfg = @("wait 300", "cod2o_fps", "wait 1000", "cod2o_fps", "wait 200", "quit")
-    $r = Invoke-Game "home-fpslog" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 0 +set cod2o_fpslog 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    $r = Invoke-Game "home-fpslog" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 0 +set cod2o_fpslog 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1"; COD2O_MSVCRT_MEMSET = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \((rep stos|4-byte stores), COD2O_MSVCRT_MEMSET=1\)") "msvcrt!memset redirected to our own implementation in a real game run (COD2O_MSVCRT_MEMSET=1)"
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 1, r_fullscreen 0 (windowed)"
     Check ($r.Log -match "framepacing: create dvars: .* com_maxfps=0 .* r_smp_backend=1 ") "at device creation: com_maxfps 0 (uncapped), r_smp_backend 1"
     Check ($r.Log -match "(?s)d3d: Direct3DCreate9\(sdk \d+\) enter.*d3d: Direct3DCreate9 -> [0-9A-F]+.*framepacing: CreateDevice hooked on vtable.*d3d: hooks installed \(modes\+CreateDevice\).*d3d: display modes enter.*framepacing: CreateDevice enter: Windowed=1 .*framepacing: CreateDevice -> hr=0x00000000") "Direct3D9 start-up steps logged in order"
@@ -1396,8 +1399,9 @@ elseif (Want "fpslog") {
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|cod2o_fps|error|d3d:|wine:" })
 
     Write-Host "== fpslog: windowed (borderless) with r_swapInterval 0"
-    $r = Invoke-Game "home-fpslog0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 0 +set cod2o_fpslog 1 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    $r = Invoke-Game "home-fpslog0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 0 +set cod2o_fpslog 1 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1"; COD2O_MSVCRT_MEMSET = "2" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
+    Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \(4-byte stores, COD2O_MSVCRT_MEMSET=2\)") "msvcrt!memset redirected to the 4-byte store variant in a real game run (COD2O_MSVCRT_MEMSET=2)"
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 0"
     Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\) \(r_swapInterval=0\)") "windowed device, vsync off: D3DPRESENT_INTERVAL_IMMEDIATE"
     Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\)") "driver reports IMMEDIATE back"

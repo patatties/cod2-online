@@ -433,8 +433,11 @@ if (Want "selftest") {
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
-    Check ($st.Log -match "self-test: own memset ok \(rep stos and 4-byte stores: aligned, unaligned, zero length, all byte values, 384 bytes\)") "own memset (the COD2O_MSVCRT_MEMSET redirect target) fills correctly"
-    Check ($st.Log -match "self-test: msvcrt!memset at msvcrt\.dll\+0x[0-9A-F]+") "msvcrt!memset resolves (COD2O_MSVCRT_MEMSET redirect target)"
+    Check ($st.Log -match "self-test: own memset ok \(rep stos, 4-byte stores and SSE2 16-byte stores: sizes 0-64 B and odd sizes to 384 B, offsets 0-31, all 256 byte values, 4 MB \+ 37 B\)") "own memset (the COD2O_MSVCRT_MEMSET redirect targets: rep stos, 4-byte and SSE2 16-byte stores) fills correctly"
+    Check ($st.Log -match "self-test: own memset counters ok \(\d+ calls, \d+ bytes, top 6 sizes, 0 other; 33 B x807, 4194341 B x3\)") "memset call/byte counters and size table match the self-test fills (33 B x807, 4 MB + 37 B x3)"
+    Check ($st.Log -match "memset: 0 s, \d+ calls, [\d.]+ MB zeroed, \d+ ms inside; top: \d+ B x\d+(, \d+ B x\d+)*(, other x\d+)?") "memset statistics line: calls, MB zeroed, ms inside, top sizes"
+    Check ($st.Log -match "memset: 0 s, 3495 calls, 24\.1 MB zeroed, \d+ ms inside; top: [^;]+; in progress: 1 call \(4352 B\)") "memset statistics line with the in-progress suffix (stuck call)"
+    Check ($st.Log -match "self-test: msvcrt!memset at msvcrt\.dll\+0x[0-9A-F]+ \(redirect target for COD2O_MSVCRT_MEMSET=1\|2\|3\)") "msvcrt!memset resolves (COD2O_MSVCRT_MEMSET redirect target)"
     Check ($st.Log -match "self-test: log readable while open: ok") "cod2online.log is readable by another process while the mod holds it open (start-up watchdogs)"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
     Check ($st.Log -match "mode: steam \(exe: Steam, COD2ONLINE_MODE=<unset>\)") "Steam exe without COD2ONLINE_MODE: steam mode"
@@ -1376,7 +1379,8 @@ elseif (Want "fpslog") {
     $cfg = @("wait 300", "cod2o_fps", "wait 1000", "cod2o_fps", "wait 200", "quit")
     $r = Invoke-Game "home-fpslog" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 1 +set com_maxfps 0 +set cod2o_fpslog 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1"; COD2O_MSVCRT_MEMSET = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
-    Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \((rep stos|4-byte stores), COD2O_MSVCRT_MEMSET=1\)") "msvcrt!memset redirected to our own implementation in a real game run (COD2O_MSVCRT_MEMSET=1)"
+    Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \(rep stos, COD2O_MSVCRT_MEMSET=1\)") "msvcrt!memset redirected to our own implementation in a real game run (COD2O_MSVCRT_MEMSET=1)"
+    Check ($r.Log -match "memset: \d+ s, [1-9]\d* calls, [\d.]+ MB zeroed, \d+ ms inside; top: \d+ B x[1-9]\d*") "memset statistics line in a real game run (COD2O_MSVCRT_MEMSET=1)"
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 1, r_fullscreen 0 (windowed)"
     Check ($r.Log -match "framepacing: create dvars: .* com_maxfps=0 .* r_smp_backend=1 ") "at device creation: com_maxfps 0 (uncapped), r_smp_backend 1"
     Check ($r.Log -match "(?s)d3d: Direct3DCreate9\(sdk \d+\) enter.*d3d: Direct3DCreate9 -> [0-9A-F]+.*framepacing: CreateDevice hooked on vtable.*d3d: hooks installed \(modes\+CreateDevice\).*d3d: display modes enter.*framepacing: CreateDevice enter: Windowed=1 .*framepacing: CreateDevice -> hr=0x00000000") "Direct3D9 start-up steps logged in order"
@@ -1437,9 +1441,9 @@ elseif (Want "fpslog") {
 
     # Commands come in through rcon, not "+wait N +exec cod2o_test.cfg": a waiting cfg blocks the command buffer the
     # hook's menu responses go through.
-    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1"
+    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3"
     $mapArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 100 +set cod2o_fpslog 2 +set net_port 28975 +set rcon_password cod2otest +map mp_toujane"
-    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
     Check (Wait-GameLog $s "testmenu: in game \(spawned\)" 60) "reached in-game (spawned)"
     Send-Rcon 28975 "cod2otest" "cod2o_menus"
     Send-Rcon 28975 "cod2otest" "cod2o_screenshot testmenu_spawned"
@@ -1455,7 +1459,9 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "(?s)testmenu: in game \(spawned\).*framepacing: per second: .*avg [\d.]+ fps") "fpslog lines during gameplay"
     $shot = Join-Path $r.Home "testmenu_spawned.bmp"
     Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 640 * 480) "back-buffer screenshot testmenu_spawned.bmp"
-    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|error" })
+    Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \(SSE2 16-byte stores, COD2O_MSVCRT_MEMSET=3\)") "msvcrt!memset redirected to the SSE2 16-byte store variant in a real game run (COD2O_MSVCRT_MEMSET=3)"
+    Check ($r.Log -match "memset: \d+ s, [1-9]\d* calls, [\d.]+ MB zeroed, \d+ ms inside; top: \d+ B x[1-9]\d*") "memset statistics line in a real game run (10 s timer: calls, MB zeroed, ms inside, top sizes)"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|\] memset:|error" })
 
     Write-Host "== fpslog: +map mp_toujane without COD2O_TESTMENU (hook must stay off)"
     $s = Invoke-Game "home-testmenu-off" $mapArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
@@ -1493,6 +1499,7 @@ elseif (Want "profile") {
     $r = Invoke-Game "home-profileoff" $gameArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -eq "exit:0" -and $r.Log -match "patching done") "game ran the script and quit by itself ($($r.Result))"
     Check ($r.Log -notmatch "profile( total| modules| top ctx)?:") "no profiler lines"
+    Check ($r.Log -notmatch "memset: ") "no memset lines without COD2O_MSVCRT_MEMSET"
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

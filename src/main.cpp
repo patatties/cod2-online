@@ -51,7 +51,7 @@ static void modInit() {
     logWine();
     if (g_headless) log_info("headless test mode: message boxes are answered automatically");
     mod_profiler::install();   // COD2O_PROFILE=1 only; first, so it covers the whole start-up
-    mod_msvcrt_memset::install();   // COD2O_MSVCRT_MEMSET=1|2 only: Wine's msvcrt!memset is slow/hangs at start-up on macOS
+    mod_msvcrt_memset::install();   // COD2O_MSVCRT_MEMSET=1|2|3 only: Wine's msvcrt!memset is slow/hangs at start-up on macOS
     vfs::install();     // VFS repack only (COD2ONLINE_VFS_EXE set): serve game files from the .exe/.bin parts
     mod_mode::init();   // steam | lan, before any module that looks at it
 

@@ -46,7 +46,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 30 | A direct start under Wine (TwoFly host/join, command line; not through the prelauncher) had none of the start-up protection the prelauncher gives its sessions: a start-up crash ended the start and a start without a first frame stayed black | Launcher 0.3.3: under Wine the launcher switches Wine's crash dialog off, starts the game again after a start-up crash (0xC0000005, or another exception code 0xC0000000-0xCFFFFFFF under Wine, within 20 s after the game reached WinMain; at most 5 restarts) and ends and restarts a start whose `cod2online.log` has the Wine line but no `framepacing: first frame presented` 60 s after the game started (the game and the game/`winedbg.exe` processes below it are ended; the 6th start gets 180 s). Every game start logs its exit code and duration (`game ended: exit code ...`). Never for prelauncher sessions (`COD2O_FROM_PRELAUNCHER`), dedicated servers (`+set dedicated 1\|2`), `--sp`, logs showing an error dialog (`engine error:` / `message box '`), or Windows. `docs/LAUNCHER.md` "Start-up guard under Wine"; tests `-Mode launcher` | `launcher/launcher.cpp`, `launcher/dummy_game.c` | own logs (Mac perf sessions) + WineHQ 60494 |
 | 31 | The prelauncher's start-up hang watchdog (row 27) could not read `cod2online.log` while the game ran: `fopen_s(path, "w")` opens a file with deny-all sharing on Windows (a second open gets error 32), so the session log looked empty/unknown and the watchdog never saw a hang. The launcher's watchdog needs the same. A start-up retry also overwrote the log of the failed attempt | `src/core/log.cpp` opens the log with `_fsopen(path, "w", _SH_DENYWR)`: other writers stay out (as before), readers can read while the game runs; the previous log is kept as `cod2online.prev.log` (like `console_mp.prev.log`). Self-test: `self-test: log readable while open: ok`; the launcher tests' stand-in game holds its log open like the real mod | `src/core/log.cpp`, `src/main.cpp` | Windows sharing test (error 32 with `fopen_s`, OK with `_fsopen(_SH_DENYWR)`) |
 | 32 | In-game fps on a Mac could not be measured: `+map` stops in the "Click to Continue" screen and nobody can click there | Test hook, off unless the environment variable `COD2O_TESTMENU=1` is set: the join menus answer themselves until the player has spawned, see "Test hook: auto-start into gameplay" | `src/mod/testmenu.cpp` | own |
-| 33 | Mac start (Wine 11.23 + Rosetta 2, DXVK 1.10.3): the main thread spends tens of seconds, sometimes minutes with frozen registers, in Wine's `msvcrt.dll!memset` while DXVK zeroes newly created D3D9 buffers (`d3d9.dll+0x6E1AA` `DxvkBuffer::allocBuffer`, `+0x3E0CE` `D3D9Initializer::InitBuffer`, `+0x1BEFA` `D3D9DeviceEx::LockImage`; samples at `msvcrt+0x517D0`/`+0x517DB`, the first store into a fresh page) | Opt-in `COD2O_MSVCRT_MEMSET=1` (or `2`): the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte jmp) to our own fill: `1` = `rep stosb`/`rep stosd`, `2` = plain 4-byte stores (no Wine code, no SSE `movdqu` loop, no CRT call). Nothing on disk, DXVK and the game are not touched; off by default. Self-test checks both fills; `-Mode fpslog` runs a real game with 1 and with 2. See "Wine msvcrt memset redirect" | `src/mod/msvcrt_memset.cpp`, `src/main.cpp`, `tests/run_background_test.ps1` | Own analysis of the Mac profiler dumps; DXVK 1.10.3 symbol table + source |
+| 33 | Mac start (Wine 11.23 + Rosetta 2, DXVK 1.10.3): the main thread spends tens of seconds, sometimes minutes with frozen registers, in Wine's `msvcrt.dll!memset` while DXVK zeroes newly created D3D9 buffers (`d3d9.dll+0x6E1AA` `DxvkBuffer::allocBuffer`, `+0x3E0CE` `D3D9Initializer::InitBuffer`, `+0x1BEFA` `D3D9DeviceEx::LockImage`; samples at `msvcrt+0x517D0`/`+0x517DB`, the first store into a fresh page). After the redirect the samples move to the same work in our own fill (42-71% of the start), so the volume of zeroing had to be measured | Opt-in `COD2O_MSVCRT_MEMSET=1`, `2` or `3`: the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte jmp) to our own fill: `1` = `rep stosb`/`rep stosd`, `2` = plain 4-byte stores (no Wine code, no SSE `movdqu` loop, no CRT call), `3` = SSE2 16-byte aligned stores (`movdqa`, byte prologue/tail; this file only is compiled with `/arch:SSE2`). Counters per call (calls, bytes, time inside the fill by `rdtsc` calibrated against QPC, exact size in a 1024-slot table) and a `memset:` line every 10 s from an own timer thread, while memset is called: `memset: <elapsed> s, <calls> calls, <MB> MB zeroed, <ms> ms inside; top: <size> B x<count>, ...` (e.g. `memset: 20 s, 12345 calls, 1532.4 MB zeroed, 8123 ms inside; top: 4352 B x8000, 1048576 B x40, 65536 B x12`; optional `, other x<count>` when a size did not fit the table). Nothing on disk, DXVK and the game are not touched; off by default. Self-test checks all three fills (all 256 byte values, sizes 0-64 B, odd sizes to 384 B, offsets 0-31, 4 MB + 37 B), the counters and the line format; `-Mode fpslog` runs a real game with 1, 2 and 3. See "Wine msvcrt memset redirect" | `src/mod/msvcrt_memset.cpp`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1` | Own analysis of the Mac profiler dumps; DXVK 1.10.3 symbol table + source |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -242,15 +242,45 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   `InitHostVisibleBuffer` inlined), `+0x1BEFA` `D3D9DeviceEx::LockImage()` (`std::memset(physSlice.mapPtr, 0,
   physSlice.length)`). `d3d9.dll+0xDF8D4` is `sync::RecursiveSpinlock::lock()`: the D3D9 device lock
   (`D3D9Multithread`), i.e. the main thread waiting for the thread that holds it.
-* `COD2O_MSVCRT_MEMSET=1` (or `2`): the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte
+* `COD2O_MSVCRT_MEMSET=1`, `2` or `3`: the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte
   jmp) to our own fill: `1` = `rep stosb`/`rep stosd` (`ownMemsetRep`), `2` = plain 4-byte stores
-  (`ownMemsetWords`, no SSE, no `rep`). Nothing on disk, DXVK/game untouched. Off by default: without the
-  variable nothing is resolved, patched or logged. On the Mac the log line is
+  (`ownMemsetWords`, no SSE, no `rep`), `3` = SSE2 16-byte aligned stores (`ownMemsetSse2`: byte prologue to
+  16-byte alignment, `sse2Body` loop with `movdqa`, byte tail; MSVC's x86 `_mm_store_si128` lowers to `movups`,
+  so the body is a naked inline-asm function; `msvcrt_memset.cpp` is the only file compiled with `/arch:SSE2`).
+  Nothing on disk, DXVK/game untouched. Off by default: without the variable nothing is resolved, patched,
+  counted, timed or logged. On the Mac the log line is
   `memset: redirected msvcrt.dll+0x517B0 (was 66 90 55 89 E5) to the mod's own implementation (rep stos,
   COD2O_MSVCRT_MEMSET=1)` (Windows has another `msvcrt.dll`).
-* Self-test: `self-test: own memset ok (rep stos and 4-byte stores: ...)` and `self-test: msvcrt!memset at ...`.
-  Test: `tests\run_background_test.ps1 -Mode fpslog` (first run with `COD2O_MSVCRT_MEMSET=1`, second with `2`;
-  each must log the redirect and reach the first frame).
+* Statistics of the redirected memset (only while `COD2O_MSVCRT_MEMSET` is set): every call through our fill
+  adds 1 to the call count, its length to the byte count, the `rdtsc` cycles of the fill itself to the inside
+  time (TSC frequency calibrated once against `QueryPerformanceCounter` at install) and its exact size to a
+  1024-slot size table (hash with 32 probes per slot; a size that finds no slot is counted as `other`). No
+  logging or lock per call, no CRT call in the fill path: two `__rdtsc()` reads and four x86 64-bit CAS
+  increments. A timer thread, started when the redirect is installed, writes a line every 10 s as long as at
+  least one call happened since the previous line (otherwise it stays quiet, so the elapsed second count can
+  skip a multiple of 10):
+  `memset: 20 s, 12345 calls, 1532.4 MB zeroed, 8123 ms inside; top: 4352 B x8000, 1048576 B x40, 65536 B x12`
+  Fields: seconds since the redirect was installed; cumulative calls; cumulative bytes passed, in MiB
+  (`1024*1024` bytes), one decimal; cumulative milliseconds between the two `rdtsc` reads of the fills
+  (integer; includes the second read, not the bookkeeping); `top:` the 6 most frequent exact sizes since
+  install (count descending, then size ascending) as `<size> B x<count>`; `, other x<count>` is appended only
+  when sizes overflowed the table. While calls are inside a fill the line ends with
+  `; in progress: <n> call(s) (<size> B)` (the size of the most recently started one): the timer also logs when
+  no call finished since the last line, so a stuck memset keeps printing its line every 10 s with this suffix
+  (calls unchanged, elapsed growing). A quiet stretch with no calls and nothing in progress logs nothing (the
+  next line's second count is then larger than +10). The values are cumulative, so the rate comes from two
+  consecutive lines (delta MB / delta s) and the fill speed from MB zeroed / ms inside. Example from the
+  self-test (all three fills; the ms value depends on the machine): `memset: 0 s, 3495 calls, 24.1 MB zeroed,
+  1 ms inside; top: 33 B x807, 0 B x39, 1 B x39, 2 B x39, 3 B x39, 4 B x39`.
+* Self-test: `self-test: own memset ok (rep stos, 4-byte stores and SSE2 16-byte stores: sizes 0-64 B and odd
+  sizes to 384 B, offsets 0-31, all 256 byte values, 4 MB + 37 B)`,
+  `self-test: own memset counters ok (3495 calls, 25306224 bytes, top 6 sizes, 0 other; 33 B x807, 4194341 B
+  x3)`, a `memset: 0 s, ...` line, a second one ending in `; in progress: 1 call (4352 B)` (the suffix of a
+  stuck call) and `self-test: msvcrt!memset at ... (redirect target for COD2O_MSVCRT_MEMSET=1|2|3)`.
+  Test: `tests\run_background_test.ps1 -Mode selftest`; `-Mode fpslog` runs a real game with
+  `COD2O_MSVCRT_MEMSET=1` (`rep stos`), `2` (`4-byte stores`) and `3` (SSE2, in the `+map mp_toujane` run with
+  `COD2O_TESTMENU=1` + `COD2O_PROFILE=1`): each must log the redirect, and the `=3` run must log a `memset:`
+  statistics line with calls, MB, ms and top sizes, and reach its first frame / in-game spawn.
 
 ## Statelessness (home folder)
 

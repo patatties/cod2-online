@@ -407,7 +407,7 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: Direct3DCreate9 import slot ok") "renderer DLL import slot"
     Check ($st.Log -match "wine: (not Wine|running under Wine \S+)") "Wine detection logged"
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
-    Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval decides on Windows, always IMMEDIATE under Wine"
+    Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
     Check ($st.Log -match "self-test: log readable while open: ok") "cod2online.log is readable by another process while the mod holds it open (start-up watchdogs)"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
@@ -1153,6 +1153,15 @@ if (Want "prelauncher") {
         Settings-Run "tab4-refused.bmp" @{ COD2O_TEST_SETTINGS_APPLY = "r_swapInterval=1;com_maxfps=abc" }
         Check ([IO.File]::ReadAllText($cfg, $latin) -ceq $want -and [IO.File]::ReadAllText("$cfg.bak", $latin) -ceq $orig) "one wrong value (com_maxfps=abc): nothing is saved"
         Check ((Settings-Log) -match "settings: com_maxfps: must be a whole number from 0 to 1000" -and [regex]::Matches((Settings-Log), "settings: saved").Count -eq 1) "the refused value is in prelauncher.log with the reason"
+        # vsync (r_swapInterval) off -> on: the row found by typing "vsync", before and after the save
+        Settings-Run "tab4-vsync-off.bmp" @{ COD2O_TEST_SETTINGS_FILTER = "vsync" }
+        Settings-Run "tab4-vsync-on.bmp" @{ COD2O_TEST_SETTINGS_FILTER = "vsync"; COD2O_TEST_SETTINGS_APPLY = "r_swapInterval=1" }
+        $won = $want.Replace('r_swapInterval "0"', 'r_swapInterval "1"')
+        Check ($won -cne $want -and [IO.File]::ReadAllText($cfg, $latin) -ceq $won) "vsync turned on: r_swapInterval 1 saved, every other byte the same"
+        Check ([IO.File]::ReadAllText("$cfg.bak", $latin) -ceq $want -and -not (Test-Path "$cfg.tmp")) "config_mp.cfg.bak still has vsync off"
+        Check ((Settings-Log) -match ("settings: saved 1 changed setting\(s\) to " + [regex]::Escape($cfg))) "the vsync save is in prelauncher.log"
+        Settings-Run "tab4-vsync-refused.bmp" @{ COD2O_TEST_SETTINGS_FILTER = "vsync"; COD2O_TEST_SETTINGS_APPLY = "r_swapInterval=2" }
+        Check ([IO.File]::ReadAllText($cfg, $latin) -ceq $won -and (Settings-Log) -match "settings: r_swapInterval: must be one of: 0, 1") "r_swapInterval 2 is refused with the reason, nothing saved"
         $eh = Join-Path $pr "settingsempty"; New-Item -ItemType Directory -Force $eh | Out-Null
         Settings-Run "tab4-noconfig.bmp" @{ COD2O_TEST_SETTINGS_APPLY = "com_maxfps=120" } $eh
         Check (-not (Test-Path "$eh\main") -and (Settings-Log $eh) -match "settings: com_maxfps: not in this config") "no config yet: no crash, nothing written"
@@ -1353,10 +1362,13 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: per second: [\d.]+ s, \d+ frames: avg [\d.]+ fps \([\d.]+ ms\), 1% low [\d.]+ fps") "per-second frame-time line (avg fps, 1% low, min/max, display Hz)"
     Check ($r.Log -match "framepacing: per second: .*, present avg [\d.]+ ms \(max [\d.]+ ms\) \[session") "frame-time line has the time spent inside Present"
     Check ($r.Log -match "framepacing: per second: .*display \d+ Hz, vsync ") "frame-time line names the display refresh and the vsync verdict"
+    Check ($r.Log -match "framepacing: vsync on \(r_swapInterval=1, PresentationInterval=0x00000001 \(ONE\), r_gpuSync=\d\)\s") "device creation: one line says vsync on, with the interval and r_gpuSync"
+    Check ($r.Log -match "framepacing: per second: .*, vsync on \(r_swapInterval 1, interval ONE, r_gpuSync \d\), (NOT )?limiting \(fps " -and $r.Log -notmatch "vsync off") "frame-time line says vsync on and whether it limits"
     Check ($r.Log -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps summary command"
     $cc = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
     $ct = if ($cc) { Get-Content $cc[0].FullName -Raw } else { "" }
     Check ($ct -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps prints to the console (console_mp.log)"
+    Check ($ct -match "cod2o_fps: .*, vsync on \(r_swapInterval 1, interval ONE, ") "cod2o_fps in the console says vsync on"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|cod2o_fps|error|d3d:|wine:" })
 
     Write-Host "== fpslog: windowed (borderless) with r_swapInterval 0"
@@ -1366,6 +1378,8 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\) \(r_swapInterval=0\)") "windowed device, vsync off: D3DPRESENT_INTERVAL_IMMEDIATE"
     Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x80000000 \(IMMEDIATE\)") "driver reports IMMEDIATE back"
     Check ($r.Log -notmatch "framepacing: device create: PresentationInterval 0x") "no interval override when r_swapInterval is 0"
+    Check ($r.Log -match "framepacing: vsync off \(r_swapInterval=0, PresentationInterval=0x80000000 \(IMMEDIATE\), r_gpuSync=\d\)\s") "device creation: one line says vsync off, with the interval and r_gpuSync"
+    Check ($r.Log -match "framepacing: cod2o_fps: .*, vsync off \(r_swapInterval 0, interval IMMEDIATE, r_gpuSync \d\), NOT limiting" -and $r.Log -notmatch "vsync on") "frame-time line says vsync off"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|error" })
 
     Write-Host "== fpslog: windowed with r_swapInterval 1 and a low com_maxfps cap (saved config / 85 default)"

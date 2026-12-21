@@ -7,11 +7,13 @@
 //   SERVERS   favorites, internet (master server), LAN, Steam lobbies (friends first) and recent servers; search, filters,
 //             sort, join, right-click menu, direct address
 //   HOST      start a listen or dedicated server (optionally advertised as a Steam lobby)
+//   SETTINGS  every setting the game saves in config_mp.cfg of a profile: search, change, save (gamesettings.h)
 //   FEEDBACK  a message to the Discord channel, optionally with the debug logs of a session; shows first what is sent
 // State: Documents\My Games\CoD2-Online\ (prelauncher.ini, favorites.txt, recent-servers.txt, logs\). Self-update: feed.h.
 #include "common.h"
 #include "feed.h"
 #include "sessions.h"
+#include "gamesettings.h"
 #include "servers.h"
 #include "selftest.h"
 #include <shlwapi.h>
@@ -25,7 +27,7 @@
 
 // ------------------------------------------------------------------ ids
 enum {
-    IDC_TAB0 = 100, IDC_TAB1, IDC_TAB2, IDC_TAB3, IDC_STATUS,
+    IDC_TAB0 = 100, IDC_TAB1, IDC_TAB2, IDC_TAB3, IDC_TAB4, IDC_STATUS,   // TAB3 = FEEDBACK, TAB4 = SETTINGS (drawn between HOST and FEEDBACK)
     IDC_VER = 200, IDC_VERREFRESH, IDC_NOTES, IDC_MODE, IDC_DEBUG, IDC_EXTRA, IDC_INFO, IDC_BROWSE, IDC_PLAY, IDC_UPD,
     IDC_NOTESBTN, IDC_OPTIONS,
     IDC_SKIP, IDC_OPENLOGS, IDC_ZIPLOGS, IDC_GOFEEDBACK, IDC_KEYLBL, IDC_KEY0, IDC_KEY1, IDC_KEY2, IDC_KEY3, IDC_KEY4, IDC_KEYINFO,
@@ -33,6 +35,7 @@ enum {
     IDC_SRC = 300, IDC_REFRESH, IDC_FILTER, IDC_HIDEEMPTY, IDC_HIDEFULL, IDC_HIDEPW, IDC_HIDEMOD, IDC_F_GT, IDC_F_MAP, IDC_F_PING, IDC_LIST, IDC_PASS, IDC_JOIN, IDC_FAV, IDC_IP, IDC_IPJOIN, IDC_IPFAV,
     IDC_H_NAME = 400, IDC_H_MAP, IDC_H_GT, IDC_H_MAX, IDC_H_PW, IDC_H_PORT, IDC_H_DEDI, IDC_H_SELFJOIN, IDC_H_STEAM, IDC_H_FRIENDS, IDC_H_START,
     IDC_SESS = 500, IDC_COMMENT, IDC_NAME, IDC_ASKCRASH, IDC_SEND, IDC_OPENDIR, IDC_INCLOGS, IDC_FBZIP,
+    IDC_S_PROFILE = 600, IDC_S_PATH, IDC_S_RELOAD, IDC_S_SEARCH, IDC_S_SHOW, IDC_S_LIST, IDC_S_NAME, IDC_S_HINT, IDC_S_EDIT, IDC_S_COMBO, IDC_S_CHECK, IDC_S_APPLY, IDC_S_COUNT, IDC_S_SAVE,
     IDM_JOIN = 900, IDM_FAV, IDM_COPY,
 };
 enum { WM_APP_RELEASES = WM_APP + 1, WM_APP_SELFUPDATED, WM_APP_SESSION_DONE, WM_APP_SERVER, WM_APP_SERVERS_DONE, WM_APP_SENT, WM_APP_ZIPPED };
@@ -46,7 +49,8 @@ static HWND g_hwnd, g_status;
 static HFONT g_font, g_fontBig, g_fontTitle, g_fontSmall, g_fontBtn, g_fontSub;
 static int g_dpi = 96;
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
-static std::vector<HWND> g_page[4];
+static const int kTabs = 5;
+static std::vector<HWND> g_page[kTabs];
 static int g_tabSel = 0;
 static HWND H(int id) { return GetDlgItem(g_hwnd, id); }
 static std::vector<ws> g_myArgs;
@@ -110,6 +114,7 @@ static ws FitPath(HWND label, const ws& prefix, const ws& path) {
     SelectObject(dc, old); ReleaseDC(label, dc);
     return b;
 }
+static void SettingsButtons();
 static void UpdateInfo() {
     std::string inst; for (auto& v : InstalledMods()) inst += (inst.empty() ? "" : ", ") + v;
     ws t = g_exe.exists
@@ -120,7 +125,7 @@ static void UpdateInfo() {
     EnableWindow(H(IDC_PLAY), g_exe.exists && !g_clientRunning);
     EnableWindow(H(IDC_JOIN), g_exe.exists && !g_clientRunning); EnableWindow(H(IDC_IPJOIN), g_exe.exists && !g_clientRunning);
     EnableWindow(H(IDC_H_START), g_exe.exists);
-    UpdateStatusLine();
+    UpdateStatusLine(); SettingsButtons();
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void ShowNotes() {
@@ -502,9 +507,140 @@ static void SetGameExe(const ws& p) {
     FillVersions(); UpdateInfo();
 }
 
+// ------------------------------------------------------------------ game settings (SETTINGS tab, gamesettings.h)
+static gamesettings::Config g_cfg; static std::vector<ProfileConfig> g_profiles;
+static std::vector<int> g_setView; static std::string g_setSel;   // rows -> g_cfg.entries; the setting in the editor
+static std::vector<std::string> g_setChoices;                     // the values behind the combo box in the editor
+static bool g_setBusy = false;
+static const wchar_t* const kNoConfig = L"Start the game once (PLAY) so it writes its settings.";
+
+static ws SettingHint(const std::string& name) { const gamesettings::Known* k = gamesettings::FindKnown(name); return k ? W(k->hint) : ws(); }
+static bool SettingsLocked() { return g_clientRunning || g_serverRunning; }
+static void SettingsButtons() {   // "N changed" and what can be pressed now
+    if (!H(IDC_S_SAVE)) return;
+    int n = g_cfg.Changed(); bool lock = SettingsLocked();
+    ws t = g_cfg.Loaded() ? W(Fmt("%d changed", n)) : ws(); if (n && lock) t += L". Close the game first.";
+    SetWindowTextW(H(IDC_S_COUNT), t.c_str()); InvalidateRect(H(IDC_S_COUNT), nullptr, TRUE);
+    EnableWindow(H(IDC_S_SAVE), n > 0 && !lock); EnableWindow(H(IDC_S_RELOAD), !g_profiles.empty());
+}
+// The editor under the list: a text box, a check box or a list of choices, whatever fits the selected setting.
+static void SettingsEditor() {
+    using gamesettings::Type;
+    gamesettings::Entry* e = g_cfg.Find(g_setSel); Type t = e ? gamesettings::TypeOf(e->name, e->value) : Type::ReadOnly;
+    bool combo = e && (t == Type::Choice || t == Type::Mode || t == Type::Refresh), check = e && t == Type::Bool, edit = e && !combo && !check, vis = g_tabSel == 4;
+    g_setBusy = true;
+    ws name = e ? W(e->name) : g_cfg.Loaded() && g_setView.empty() ? ws(L"No setting matches. Try 'All settings'.") : ws();
+    SetWindowTextW(H(IDC_S_NAME), name.c_str());
+    ws hint = e ? SettingHint(e->name) : ws(); const gamesettings::Known* k = e ? gamesettings::FindKnown(e->name) : nullptr;
+    if (k && (t == Type::Int || t == Type::Float)) hint += W(Fmt(" (%g to %g)", k->lo, k->hi));
+    SetWindowTextW(H(IDC_S_HINT), hint.c_str());
+    if (edit) { SetWindowTextW(H(IDC_S_EDIT), gamesettings::ToWide(e->value).c_str()); SendMessageW(H(IDC_S_EDIT), EM_SETREADONLY, t == Type::ReadOnly, 0); }
+    if (check) SetChecked(IDC_S_CHECK, e->value == "1");
+    if (combo) {
+        HWND c = H(IDC_S_COMBO); ComboBox_ResetContent(c); g_setChoices.clear(); int sel = -1;
+        auto add = [&](const std::string& v, const std::string& what) {
+            if (_stricmp(v.c_str(), e->value.c_str()) == 0) sel = (int)g_setChoices.size();
+            g_setChoices.push_back(v); ComboBox_AddString(c, W(what.empty() ? v : v + "  (" + what + ")").c_str());
+        };
+        if (t == Type::Choice) for (auto& x : gamesettings::Choices(*k)) add(x.first, x.second);
+        else { std::vector<std::string> modes, rates; gamesettings::DisplayModes(modes, rates); for (auto& x : t == Type::Mode ? modes : rates) add(x, ""); }
+        if (sel < 0) { g_setChoices.insert(g_setChoices.begin(), e->value); ComboBox_InsertString(c, 0, gamesettings::ToWide(e->value).c_str()); sel = 0; }
+        ComboBox_SetCurSel(c, sel);
+    }
+    ShowWindow(H(IDC_S_EDIT), vis && edit ? SW_SHOW : SW_HIDE); ShowWindow(H(IDC_S_CHECK), vis && check ? SW_SHOW : SW_HIDE); ShowWindow(H(IDC_S_COMBO), vis && combo ? SW_SHOW : SW_HIDE);
+    EnableWindow(H(IDC_S_APPLY), e && t != Type::ReadOnly);
+    g_setBusy = false;
+}
+static void SettingsList() {
+    HWND lv = H(IDC_S_LIST); ws f = Lower(GetText(IDC_S_SEARCH)); int show = ComboBox_GetCurSel(H(IDC_S_SHOW));   // 0 common, 1 all, 2.. groups
+    g_setView.clear();
+    auto pass = [&](const std::string& n) { return f.empty() || Lower(W(n)).find(f) != ws::npos || Lower(SettingHint(n)).find(f) != ws::npos; };
+    auto group = [&](const std::string& n) { return show < 2 || gamesettings::GroupOf(n) == show - 2; };
+    if (show != 1) for (auto& k : gamesettings::kKnown)   // the known ones first, in the order of the table
+        if (gamesettings::Entry* e = g_cfg.Find(k.name)) if (group(e->name) && pass(e->name)) g_setView.push_back((int)(e - &g_cfg.entries[0]));
+    if (show >= 1) for (size_t i = 0; i < g_cfg.entries.size(); i++) {
+        const std::string& n = g_cfg.entries[i].name;
+        if ((show == 1 || !gamesettings::FindKnown(n)) && group(n) && pass(n)) g_setView.push_back((int)i);
+    }
+    g_setBusy = true; SendMessageW(lv, WM_SETREDRAW, FALSE, 0); ListView_DeleteAllItems(lv); int sel = -1;
+    for (size_t i = 0; i < g_setView.size(); i++) {
+        const gamesettings::Entry& e = g_cfg.entries[g_setView[i]]; ws n = W(e.name), v = gamesettings::ToWide(e.value), h = SettingHint(e.name);
+        LVITEMW it = {}; it.mask = LVIF_TEXT | LVIF_PARAM; it.iItem = (int)i; it.lParam = g_setView[i]; it.pszText = (LPWSTR)n.c_str(); int row = ListView_InsertItem(lv, &it);
+        ListView_SetItemText(lv, row, 1, (LPWSTR)v.c_str()); ListView_SetItemText(lv, row, 2, (LPWSTR)h.c_str());
+        if (e.name == g_setSel) sel = row;
+    }
+    if (sel < 0 && !g_setView.empty()) sel = 0;
+    g_setSel = sel < 0 ? std::string() : g_cfg.entries[g_setView[sel]].name;
+    if (sel >= 0) { ListView_SetItemState(lv, sel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED); ListView_EnsureVisible(lv, sel, FALSE); }
+    SendMessageW(lv, WM_SETREDRAW, TRUE, 0); InvalidateRect(lv, nullptr, TRUE);
+    g_setBusy = false; SettingsEditor(); SettingsButtons();
+}
+static void SettingsLoad(const ws& want) {   // want = the config to open; empty = the newest profile
+    g_profiles = ProfileConfigs(); HWND c = H(IDC_S_PROFILE); ComboBox_ResetContent(c); int sel = g_profiles.empty() ? -1 : 0;
+    for (size_t i = 0; i < g_profiles.size(); i++) { ComboBox_AddString(c, g_profiles[i].name.c_str()); if (g_profiles[i].path == want) sel = (int)i; }
+    ComboBox_SetCurSel(c, sel); EnableWindow(c, sel >= 0);
+    std::string why; g_cfg.Clear();
+    if (sel >= 0 && !g_cfg.Load(g_profiles[sel].path, why)) { Log("settings: %s: %s", A(g_profiles[sel].path).c_str(), why.c_str()); Status("Settings: " + why + "."); }
+    SetWindowTextW(H(IDC_S_PATH), sel >= 0 ? g_profiles[sel].path.c_str() : kNoConfig);
+    SettingsList();
+}
+// Opening the tab, or the game just ended: show what is on disk now, unsaved changes stay on top of it.
+static void SettingsRefresh() {
+    if (!g_cfg.Loaded() || !FileExists(g_cfg.path)) { SettingsLoad(ws()); return; }
+    if (!g_cfg.Changed()) { auto p = ProfileConfigs(); if (p.size() != g_profiles.size()) { SettingsLoad(g_cfg.path); return; } }
+    std::string why, lost = g_cfg.Refresh(why);
+    if (!why.empty()) Status("Settings: " + why + "."); else if (!lost.empty()) Status("Settings: no longer in this config: " + lost + ".");
+    SettingsList();
+}
+static bool DropSettingChanges() {   // true = go on (nothing changed, or the player gives the changes up)
+    int n = g_cfg.Changed();
+    return !n || MessageBoxW(g_hwnd, W(Fmt("%d changed setting(s) are not saved yet. Drop them?", n)).c_str(), L"CoD2 Online - settings", MB_YESNO | MB_ICONQUESTION) == IDYES;
+}
+static bool ApplySetting(const std::string& name, const std::string& value) {
+    std::string why; if (g_cfg.SetValue(name, value, why)) return true;
+    Log("settings: %s: %s", name.c_str(), why.c_str()); Status(name + " " + why + "."); return false;
+}
+static void SettingsApply() {
+    gamesettings::Entry* e = g_cfg.Find(g_setSel); if (!e) { Status(L"Select a setting in the list first."); return; }
+    using gamesettings::Type; Type t = gamesettings::TypeOf(e->name, e->value); std::string v; if (t == Type::ReadOnly) return;
+    if (t == Type::Bool) v = Checked(IDC_S_CHECK) ? "1" : "0";
+    else if (t == Type::Choice || t == Type::Mode || t == Type::Refresh) { int i = ComboBox_GetCurSel(H(IDC_S_COMBO)); if (i < 0 || i >= (int)g_setChoices.size()) return; v = g_setChoices[i]; }
+    else {
+        ws typed = GetText(IDC_S_EDIT);
+        if (typed == gamesettings::ToWide(e->value)) v = e->value;   // untouched: keep the bytes of the file
+        else if (!gamesettings::FromWide(typed, v)) { Status(W(e->name) + L": the game cannot show one of these characters."); return; }
+    }
+    if (!ApplySetting(e->name, v)) return;
+    int row = ListView_GetNextItem(H(IDC_S_LIST), -1, LVNI_SELECTED);
+    if (row >= 0) { ListView_SetItemText(H(IDC_S_LIST), row, 1, (LPWSTR)gamesettings::ToWide(e->value).c_str()); ListView_RedrawItems(H(IDC_S_LIST), row, row); }
+    Status(W(e->name + (e->Changed() ? " changed. Press SAVE to keep it." : " is as it was."))); SettingsEditor(); SettingsButtons();
+}
+static void FocusSettingEditor() {
+    for (int id : {IDC_S_EDIT, IDC_S_COMBO, IDC_S_CHECK}) if (IsWindowVisible(H(id))) { SetFocus(H(id)); if (id == IDC_S_EDIT) SendMessageW(H(id), EM_SETSEL, 0, -1); return; }
+}
+static bool SettingsSave() {
+    if (SettingsLocked() || gamesettings::GameProcessRunning()) { Status(L"Close the game first."); return false; }   // it rewrites the file when it exits
+    int n = 0; std::string why; bool ok = g_cfg.Save(n, why);
+    if (ok) { Log("settings: saved %d changed setting(s) to %s", n, A(g_cfg.path).c_str()); Status(L"Settings saved. They apply the next time the game starts."); }
+    else { Log("settings: not saved: %s", why.c_str()); Status("Not saved: " + why + "."); }
+    SettingsList(); return ok;
+}
+// Tests: COD2O_TEST_SETTINGS_APPLY="name=value;name=value" = the same checks and save as the buttons. One refused value: nothing is saved.
+static void SettingsTestApply(const ws& list) {
+    std::string s; if (!gamesettings::FromWide(list, s)) return;
+    if (!g_cfg.Loaded()) SettingsLoad(ws());
+    bool ok = true;
+    for (size_t p = 0; p < s.size();) {
+        size_t e = s.find(';', p); if (e == std::string::npos) e = s.size();
+        std::string one = s.substr(p, e - p); size_t q = one.find('='); p = e + 1;
+        if (q != std::string::npos && !ApplySetting(one.substr(0, q), one.substr(q + 1))) ok = false;
+    }
+    if (ok) SettingsSave(); else SettingsList();
+}
+
 // ------------------------------------------------------------------ building the window
 static std::vector<HWND> g_overlay[2]; static int g_overlaySel = -1;   // -1 = none, 0 = What's new, 1 = Options
-static int g_curPage = 0;   // group the next Ctl() belongs to: 0..3 page, -1 always visible, -2/-3 overlay 0/1
+static int g_curPage = 0;   // group the next Ctl() belongs to: 0..4 page, -1 always visible, -2/-3 overlay 0/1
 // Resizable window: every control keeps its rect at the base size (scaled) and an anchor per axis:
 // 0 = stays left/top, 1 = stretches with the window, 2 = moves with the right/bottom edge.
 struct Anchor { HWND h; RECT r; int ax, ay; };
@@ -534,9 +670,10 @@ static void LayoutUi() {
     // the name / result columns take the extra width
     static int lastDx = 0;
     if (dx != lastDx) {
-        HWND lv = H(IDC_LIST), sl = H(IDC_SESS);
+        HWND lv = H(IDC_LIST), sl = H(IDC_SESS), st = H(IDC_S_LIST);
         if (lv) ListView_SetColumnWidth(lv, 1, ListView_GetColumnWidth(lv, 1) + dx - lastDx);
         if (sl) ListView_SetColumnWidth(sl, 3, ListView_GetColumnWidth(sl, 3) + dx - lastDx);
+        if (st) ListView_SetColumnWidth(st, 2, ListView_GetColumnWidth(st, 2) + dx - lastDx);
         lastDx = dx;
     }
     InvalidateRect(g_hwnd, nullptr, TRUE);
@@ -567,10 +704,11 @@ static void Columns(HWND lv, const std::vector<std::pair<const wchar_t*, int>>& 
 static void BuildUi() {
     // header tabs (right side of the title band)
     g_curPage = -1;
-    const wchar_t* names[] = {L"PLAY", L"SERVERS", L"HOST", L"FEEDBACK"}; int tw[] = {92, 112, 92, 120}, x = kBaseW - 12;
-    for (int i = 3; i >= 0; i--) {
-        x -= tw[i]; theme::g_tabButtons.insert(IDC_TAB0 + i);
-        HWND b = Ctl(L"BUTTON", names[i], BS_OWNERDRAW, x, 18, tw[i], 46, IDC_TAB0 + i); Anch(b, 2, 0);
+    struct { const wchar_t* name; int page, w; } tabs[kTabs] = {{L"PLAY", 0, 72}, {L"SERVERS", 1, 94}, {L"HOST", 2, 72}, {L"SETTINGS", 4, 98}, {L"FEEDBACK", 3, 100}};
+    int x = kBaseW - 12;
+    for (int i = kTabs - 1; i >= 0; i--) {
+        int id = IDC_TAB0 + tabs[i].page; x -= tabs[i].w; theme::g_tabButtons.insert(id);
+        HWND b = Ctl(L"BUTTON", tabs[i].name, BS_OWNERDRAW, x, 18, tabs[i].w, 46, id); Anch(b, 2, 0);
         SendMessageW(b, WM_SETFONT, (WPARAM)g_fontBtn, TRUE);
     }
     g_status = Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 14, 526, 440, 20, IDC_STATUS); Anch(g_status, 1, 2);
@@ -677,6 +815,29 @@ static void BuildUi() {
     Anch(Btn(L"ZIP LOGS", 184, 466, 116, 40, IDC_FBZIP), 0, 2);
     Anch(Btn(L"SEND", 540, 452, 150, 54, IDC_SEND, true), 2, 2);
 
+    // --- SETTINGS: pick a row, change its value under the list, APPLY, then SAVE
+    g_curPage = 4;
+    Label(L"Profile:", 26, 80, 56);
+    Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 84, 76, 150, 200, IDC_S_PROFILE);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX, 246, 80, 330, 20, IDC_S_PATH), 1, 0);
+    Anch(Btn(L"RELOAD", 586, 75, 104, 26, IDC_S_RELOAD), 2, 0);
+    Label(L"Search:", 26, 114, 56);
+    Anch(Ctl(L"EDIT", EnvVar(L"COD2O_TEST_SETTINGS_FILTER").c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 84, 110, 372, 24, IDC_S_SEARCH), 1, 0);
+    Anch(Label(L"Show:", 472, 114, 44), 2, 0);
+    HWND show = Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, 520, 110, 170, 300, IDC_S_SHOW), 2, 0);
+    ComboBox_AddString(show, L"Common"); ComboBox_AddString(show, L"All settings"); for (auto n : gamesettings::kGroupNames) ComboBox_AddString(show, n);
+    ComboBox_SetCurSel(show, 0);
+    HWND gs = Anch(Ctl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_TABSTOP, 26, 144, 664, 246, IDC_S_LIST), 1, 1);
+    Columns(gs, {{L"Setting", 176}, {L"Value", 128}, {L"What it does", 340}});
+    SendMessageW(Anch(Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, 26, 400, 250, 22, IDC_S_NAME), 0, 2), WM_SETFONT, (WPARAM)g_fontSub, TRUE);
+    Anch(Ctl(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, 280, 402, 410, 20, IDC_S_HINT), 1, 2);
+    SendMessageW(Anch(Ctl(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 26, 428, 250, 24, IDC_S_EDIT), 0, 2), EM_LIMITTEXT, 1000, 0);
+    Anch(Ctl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 26, 428, 250, 300, IDC_S_COMBO), 0, 2);
+    Anch(Check(L"On", 26, 429, 250, IDC_S_CHECK, false), 0, 2);
+    Anch(Btn(L"APPLY", 286, 427, 100, 26, IDC_S_APPLY), 0, 2);
+    Anch(Label(L"", 26, 482, 400, 20, IDC_S_COUNT), 0, 2);
+    Anch(Btn(L"SAVE", 540, 452, 150, 54, IDC_S_SAVE, true), 2, 2);
+
     // --- overlays on the PLAY tab (shown over the page, so the default view stays calm): What's new and Options
     g_curPage = -2;
     OverlaySheet();
@@ -724,10 +885,11 @@ static void SelectTab(int t) {
     g_tabSel = t; theme::g_activeTab = IDC_TAB0 + t;
     if (g_overlaySel >= 0) for (HWND h : g_overlay[g_overlaySel]) ShowWindow(h, SW_HIDE);
     g_overlaySel = -1;
-    for (int p = 0; p < 4; p++) for (HWND h : g_page[p]) ShowWindow(h, p == t ? SW_SHOW : SW_HIDE);
-    for (int i = 0; i < 4; i++) InvalidateRect(H(IDC_TAB0 + i), nullptr, FALSE);
+    for (int p = 0; p < kTabs; p++) for (HWND h : g_page[p]) ShowWindow(h, p == t ? SW_SHOW : SW_HIDE);
+    for (int i = 0; i < kTabs; i++) InvalidateRect(H(IDC_TAB0 + i), nullptr, FALSE);
     InvalidateRect(g_hwnd, nullptr, FALSE);
     if (t == 3) RefreshSessions();
+    if (t == 4) SettingsRefresh();
     if (t == 1 && g_servers.empty() && !g_refreshing) RefreshServers();
 }
 static void SaveSettings() {
@@ -772,7 +934,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return (LRESULT)g_panel;
         }
         SetBkMode(dc, TRANSPARENT); SetBkColor(dc, kBg);
-        SetTextColor(dc, (id == IDC_STATUS || id == IDC_INFO || id == IDC_KEYINFO) ? kDim : kText);
+        SetTextColor(dc, (id == IDC_STATUS || id == IDC_INFO || id == IDC_KEYINFO || id == IDC_S_PATH || id == IDC_S_HINT) ? kDim : id == IDC_S_COUNT && g_cfg.Changed() ? kFriend : kText);
         return (LRESULT)g_bg; }
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         HDC dc = (HDC)w; SetTextColor(dc, kText); SetBkColor(dc, kPanel); return (LRESULT)g_panel; }
@@ -809,13 +971,29 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return CDRF_DODEFAULT;
         }
+        else if (n->idFrom == IDC_S_LIST && n->code == LVN_ITEMCHANGED) {
+            NMLISTVIEW* c = (NMLISTVIEW*)l;
+            if (!g_setBusy && (c->uNewState & LVIS_SELECTED) && !(c->uOldState & LVIS_SELECTED) && c->lParam >= 0 && c->lParam < (LPARAM)g_cfg.entries.size()) { g_setSel = g_cfg.entries[c->lParam].name; SettingsEditor(); }
+        }
+        else if (n->idFrom == IDC_S_LIST && n->code == NM_DBLCLK) FocusSettingEditor();
+        else if (n->idFrom == IDC_S_LIST && n->code == NM_CUSTOMDRAW) {   // changed values in gold until they are saved
+            NMLVCUSTOMDRAW* cd = (NMLVCUSTOMDRAW*)l; DWORD st = cd->nmcd.dwDrawStage;
+            if (st == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (st == CDDS_ITEMPREPAINT) return CDRF_NOTIFYSUBITEMDRAW;
+            if (st == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
+                int i = (int)cd->nmcd.lItemlParam; bool in = i >= 0 && i < (int)g_cfg.entries.size();
+                cd->clrText = in && cd->iSubItem == 1 && g_cfg.entries[i].Changed() ? kFriend : cd->iSubItem == 2 ? kDim : kText;
+                return CDRF_NEWFONT;
+            }
+            return CDRF_DODEFAULT;
+        }
         else if (n->idFrom == IDC_SESS && n->code == NM_DBLCLK) { int i = SelectedSession(); if (i >= 0) ShellExecuteW(h, L"open", g_sessions[i].dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
         return 0; }
     case WM_COMMAND: {
         int id = LOWORD(w), code = HIWORD(w);
         if (IsCheck(id) && (code == BN_CLICKED || code == BN_DOUBLECLICKED)) { g_checks[id] = !g_checks[id]; InvalidateRect((HWND)l, nullptr, FALSE); }
         switch (id) {
-        case IDC_TAB0: case IDC_TAB1: case IDC_TAB2: case IDC_TAB3: SelectTab(id - IDC_TAB0); break;
+        case IDC_TAB0: case IDC_TAB1: case IDC_TAB2: case IDC_TAB3: case IDC_TAB4: SelectTab(id - IDC_TAB0); break;
         case IDC_PLAY: SaveSettings(); Play(); break;
         case IDC_VER: if (code == CBN_SELCHANGE) { ShowNotes(); IniSet(L"mod_version", W(PinnedChoice())); InvalidateRect(h, nullptr, FALSE); } break;
         case IDC_VERREFRESH: g_relsLoaded = false; g_feedFailed = false; ShowNotes(); std::thread(FeedThread).detach(); break;
@@ -849,6 +1027,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             break; }
         case IDC_H_START: SaveSettings(); StartHost(); break;
         case IDC_SEND: SaveSettings(); SendFeedbackNow(); break;
+        case IDC_S_PROFILE:
+            if (code == CBN_SELCHANGE) {
+                int i = ComboBox_GetCurSel(H(id)); if (i < 0 || i >= (int)g_profiles.size() || g_profiles[i].path == g_cfg.path) break;
+                ws want = DropSettingChanges() ? g_profiles[i].path : g_cfg.path; if (want != g_cfg.path) SettingsLoad(want);
+                else for (size_t k = 0; k < g_profiles.size(); k++) if (g_profiles[k].path == want) ComboBox_SetCurSel(H(id), (int)k);
+            }
+            break;
+        case IDC_S_RELOAD: if (DropSettingChanges()) { Status(L"Loaded again from disk."); SettingsLoad(g_cfg.path); } break;
+        case IDC_S_SEARCH: if (code == EN_CHANGE && H(IDC_S_LIST)) SettingsList(); break;
+        case IDC_S_SHOW: if (code == CBN_SELCHANGE) SettingsList(); break;
+        case IDC_S_APPLY: SettingsApply(); break;
+        case IDC_S_SAVE: SettingsSave(); break;
+        case IDOK: {   // Enter: in the list = edit the row, in the editor = APPLY
+            int f = GetDlgCtrlID(GetFocus()); if (g_tabSel != 4) break;
+            if (f == IDC_S_LIST) FocusSettingEditor(); else if (f == IDC_S_EDIT || f == IDC_S_COMBO) SettingsApply();
+            break; }
         }
         return 0; }
     case WM_TIMER:
@@ -867,7 +1061,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_APP_SELFUPDATED: {
         std::string* v = (std::string*)l; g_pendingSelfUpdate = *v; delete v;
-        if (!g_clientRunning && !g_serverRunning && !g_sending && !g_autoplay && g_shotFile.empty()) {
+        if (!g_clientRunning && !g_serverRunning && !g_sending && !g_autoplay && g_shotFile.empty() && !g_cfg.Changed()) {
             ws exe; std::string ver;
             if (NewestInstalledPrelauncher(exe, ver) && Lower(exe) != Lower(g_selfPath)) { Status(W("Prelauncher " + ver + " downloaded, restarting...")); SaveSettings(); if (HandOver(exe, g_myArgs)) { g_quitting = true; DestroyWindow(h); } }
         } else Status(W("Prelauncher " + g_pendingSelfUpdate + " is ready for the next start."));
@@ -877,6 +1071,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SessionDone* d = (SessionDone*)l;
         if (d->client) g_clientRunning = std::max(0, g_clientRunning - 1); else g_serverRunning = std::max(0, g_serverRunning - 1);
         RefreshSessions(); UpdateInfo();
+        if (g_tabSel == 4 && !SettingsLocked()) SettingsRefresh();   // the game wrote its settings when it exited
         bool startFail = d->hung || IsStartCrash(d->client, d->code, d->ranMs);
         std::string what = d->hung ? Fmt("session %s did not reach the main menu in %llu s", A(d->dir).c_str(), StartupLimitMs() / 1000)
                                    : Fmt("session %s ended in a crash after %llu s", A(d->dir).c_str(), d->ranMs / 1000);
@@ -937,6 +1132,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (MessageBoxW(h, L"The game or a server is still running. Close the prelauncher? (The game keeps running, but this session's logs will not be collected.)",
                             L"CoD2 Online", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         }
+        if (!DropSettingChanges()) return 0;
         SaveSettings(); DestroyWindow(h); return 0;
     case WM_DESTROY: g_cancelQuery = true; SteamOff(); PostQuitMessage(0); return 0;
     }
@@ -995,7 +1191,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (exe.empty() || !FileExists(exe)) exe = g_originDir + L"\\CoD2Online.exe";
     if (!FileExists(exe) && FileExists(g_selfDir + L"\\CoD2Online.exe")) exe = g_selfDir + L"\\CoD2Online.exe";
     SetGameExe(exe);
-    int tab = _wtoi(EnvVar(L"COD2O_TAB").c_str()); SelectTab(tab >= 0 && tab <= 3 ? tab : 0);
+    int tab = _wtoi(EnvVar(L"COD2O_TAB").c_str()); SelectTab(tab >= 0 && tab < kTabs ? tab : 0);
     if (tab == 0 && !g_shotFile.empty()) {   // tests: a screenshot of an overlay (COD2O_OVERLAY=notes|options)
         ws ov = Lower(EnvVar(L"COD2O_OVERLAY"));
         if (ov == L"notes") { ShowNotes(); ShowOverlay(0); } else if (ov == L"options") ShowOverlay(1);
@@ -1006,6 +1202,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
         if (IniGet(L"win_max", L"0") == L"1" && show != SW_SHOWMINIMIZED && show != SW_MINIMIZE) show = SW_SHOWMAXIMIZED;
     }
     LayoutUi();
+    ws testApply = EnvVar(L"COD2O_TEST_SETTINGS_APPLY"); if (!testApply.empty()) SettingsTestApply(testApply);
     // "Skip this window": start the game straight away with the saved settings (window stays hidden; Shift shows it).
     bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     g_autoplay = Checked(IDC_SKIP) && !shift && g_exe.exists && g_shotFile.empty();

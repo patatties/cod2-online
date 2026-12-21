@@ -13,8 +13,8 @@ again with `COD2O_FROM_PRELAUNCHER=1`, which starts the game. `CoD2Online.exe --
 
 ## Look and tabs
 Styled the way you would expect from a Call of Duty 4 era launcher (Peter, 2026-12-11, after his CoD4 prelauncher): dark
-olive/khaki, a header band with "CALL OF DUTY 2 ONLINE" (Bahnschrift) and the tabs PLAY / SERVERS / HOST / FEEDBACK on the
-right, owner-drawn buttons and check boxes (`launcher\prelauncher\theme.h`), dark list/combo/edit controls (uxtheme dark
+olive/khaki, a header band with "CALL OF DUTY 2 ONLINE" (Bahnschrift) and the tabs PLAY / SERVERS / HOST / SETTINGS / FEEDBACK
+on the right, owner-drawn buttons and check boxes (`launcher\prelauncher\theme.h`), dark list/combo/edit controls (uxtheme dark
 themes), dark title bar, DPI scaling. The versions (prelauncher, launcher, mod) are shown small at the bottom right.
 The whole interface is in English, like the game (Peter, 2026-12-11). The window can be resized and maximized (lists grow
 with it, to see more servers); size and maximized state are kept in the ini (`win_w`, `win_h`, `win_max`).
@@ -24,6 +24,7 @@ with it, to see more servers); size and maximized state are kept in the ini (`wi
 | PLAY | Calm by default (Peter, 2026-12-17): one line with the version and update state ("Version 0.2.4 - up to date", "Update 0.2.5 - press PLAY to install", "Version X (pinned)", "Checking for updates...", "Offline - version X") with a small **WHAT'S NEW** link next to it that opens the release notes in an overlay (CLOSE or Esc). Play mode (auto / `--steam` / `--lan`). CD key (5 boxes, see "CD key"). The big **PLAY** button and a small **OPTIONS** link at the bottom left. Everything else sits in the **Options** overlay (same sheet, CLOSE or Esc): **Mod version** ("Newest version" or pin a release, `--mod-version X`, launcher >= 0.2.0) with **CHECK NOW**, **Create debug logs**, **Skip this window** (start the game straight away next time; hold **Shift** while starting to see the window again), Extra options, OTHER EXE..., the short info line (`CoD2Online.exe` path, launcher/mod version), and OPEN LOGS, ZIP LOGS (the logs folder as `cod2-logs-<date>.zip` on the Desktop, made with Windows' own `tar.exe`), FEEDBACK. Every client start forces exclusive fullscreen: `+set r_fullscreen 1`, passed after the extra options (`r_fullscreen` is an archive dvar, so a config may have saved 0). There is no windowed / borderless option any more: a monitor-covering borderless window is presented through DWM's direct-flip path that does not wait for the vertical blank, so `Sync Every Frame` still tears there (`docs\FIXES.md` row 24). |
 | SERVERS | Source: Favorites, Internet (master server `cod2master.activision.com:20710`, `master_servers` in the ini), LAN (broadcast 28960-28963), Steam (lobbies, Spacewar 480; friends' lobbies on top in gold), Recent (last 30 joined, `recent-servers.txt`). Filters like the in-game browser: name/map search, game type, map, max ping, hide empty / full / password protected / modded; sort by any column (also Source). Server names: colour codes removed, UTF-8 / Cyrillic 1251 / 1252 decoded. Right click: Join, Save/Remove favorite, Copy address (`connect ip:port`). Password field + JOIN, address field + CONNECT / ADD FAVORITE (accepts `connect ip:port`). Favorites that do not answer stay listed, greyed. |
 | HOST | Listen server (the game with `+map`) or dedicated server (`+set dedicated 2`, 1 in LAN mode) with name, map, gametype, max players, password, port, Steam lobby advert (`steam_host`, `steam_friendsonly`). Dedicated: optionally join it yourself 6 s later. |
+| SETTINGS | Every setting the game saves in `config_mp.cfg` of a profile, instead of editing that file by hand (Peter, 2026-12-21). Pick a row, change the value under the list (text box, check box or list of choices), **APPLY** (the value turns gold), then **SAVE**. Search by name or description; "Show" picks Common (default), All settings or one group. See "Game settings (SETTINGS tab)". |
 | FEEDBACK | A message (max 1800 characters) + name, "Include logs of" a session (one row per session with its result: ok / crashed 0xC0000005 / code 1 = closed or killed / 3 = not started). SEND first shows exactly what goes to Discord (the message, every file with its size, the privacy note) and sends only after OK. Without logs only the message is sent. OPEN LOG FOLDER, ZIP LOGS, "ask after a crash". |
 
 Steam lobbies in the prelauncher follow the owner's rule (CLAUDE.md): only when Steam runs, is logged in and knows CoD2 (AppID 2630),
@@ -43,6 +44,27 @@ Peter, 2026-12-11 (like his CoD4 prelauncher): the PLAY tab has five boxes for t
 - Never logged (the log only says where it was written), never in a status line, never sent: Redact() blanks the key itself, plain
   or dashed, in every upload, on top of the lines with "cd key"/"codkey"/"key_" (the engine's `console_mp.log` can contain it).
 - A wrong key is refused by servers like any wrong key; "KEY_IS_GOOD" refusals come from modified servers (see `src\mod\connlog.cpp`).
+
+## Game settings (SETTINGS tab)
+Code: `gamesettings.h` (file, types, checks) and the settings part of `prelauncher.cpp`.
+- **File:** `Documents\My Games\CoD2-Online\main\players\<profile>\config_mp.cfg`. The last used profile opens first, the Profile
+  list has the others. No config yet: the tab says to start the game once. RELOAD reads the file again (asks first when there
+  are unsaved changes, like closing the window does).
+- **Only changed values are written.** Key binds, comments, order, line ends, `set` or `seta` and every other setting stay byte for byte
+  the same. Settings that are not in the file are not added. If the game rewrote the file after it was loaded, the changes go on top of
+  the new contents.
+- **Backup:** each save first copies the file to `config_mp.cfg.bak` (so that is the config before the last save), writes a temp file and
+  replaces the config in one step.
+- **Never while the game runs:** the game rewrites this file when it exits. SAVE is off during a session of this prelauncher and
+  refuses ("Close the game first.") when it sees another `CoD2MP_s.exe` / `CoD2MP_s_retail.exe`. Changes apply at the next start.
+- **Checks:** about 60 known settings have a description and the type and limits the 1.3 engine registers them with (`kKnown`), so
+  `com_maxfps abc` or `r_mode big` is refused with the reason. The other on/off settings get a check box; everything else is plain
+  text. A value can never break its line: no line breaks, no backslash at the end, no `;` together with a quote; a typed `"` is written
+  as `\"`, which the engine reads back.
+- **`r_fullscreen` is read-only here:** every client start passes `+set r_fullscreen 1`, whatever the config says.
+- `r_smp_backend`, `r_gpuSync`, `r_multiGpu` and `cl_timeout` are known too, but the game does not save them by itself, so they only show
+  up in a config that has them.
+- `prelauncher.log`: `settings: saved 2 changed setting(s) to <path>`, or `settings: com_maxfps: must be a whole number from 0 to 1000`.
 
 ## Debug logs
 Every start through the prelauncher is a session: `Documents\My Games\CoD2-Online\logs\<yyyy-mm-dd_hh-mm-ss>\`
@@ -118,12 +140,14 @@ settings, server source, filters, `skip_window`, `master_servers`, `discord_webh
 `--no-update` (no self-update, no hand-over), `--game-exe <path>`, `--origin <dir>` (set by the hand-over),
 `--selftest --out <file> [--game-exe <exe>]` (tests, no window).
 Test-only env: `COD2O_LOCAL_ROOT`, `COD2O_PRELAUNCHER_FEED`, `COD2O_TEST_WEBHOOK` (http://127.0.0.1 only), `COD2O_TEST_UDP`,
-`COD2O_SCREENSHOT=<file.bmp>` + `COD2O_TAB=0..3` + `COD2O_SCREENSHOT_MS` (show without activating, save the window with PrintWindow, exit; no hand-over or self-update restart), `COD2O_OVERLAY=notes|options` (with a screenshot on tab 0: open that PLAY overlay first).
+`COD2O_SCREENSHOT=<file.bmp>` + `COD2O_TAB=0..4` (3 = FEEDBACK, 4 = SETTINGS) + `COD2O_SCREENSHOT_MS` (show without activating, save the window with PrintWindow, exit; no hand-over or self-update restart), `COD2O_OVERLAY=notes|options` (with a screenshot on tab 0: open that PLAY overlay first),
+`COD2O_TEST_SETTINGS_APPLY="r_swapInterval=0;com_maxfps=120"` (check and save these settings right after the config is loaded; one refused value = nothing saved),
+`COD2O_TEST_SETTINGS_FILTER=swap` (fills the SETTINGS search box).
 `COD2ONLINE_TESTMODE=1` also shows the window without activating it.
 
 ## Build and tests
 `launcher\build.bat` builds `build\launcher\CoD2Online-Prelauncher.exe` and a 9.0.0 test copy in `build\launcher\pltest\` (self-update
 test only, never shipped). `tests\run_background_test.ps1 -Mode prelauncher` (no window: `--selftest`, fake feed, fake Discord,
 fake CoD2 server/master in `tests\prelauncher_fakes.ps1`, stand-in game exe; then the hand-over on a hidden desktop, and a
-screenshot of every tab on the hidden desktop, kept in `<TestRoot>\prelauncher-shots\tab0..3.bmp`, plus the two PLAY overlays in `tab0-notes.bmp` and `tab0-options.bmp`). The selftest also checks the forced `+set r_fullscreen 1` argument and the removal of the old borderless ini keys.
+screenshot of every tab on the hidden desktop, kept in `<TestRoot>\prelauncher-shots\tab0..3.bmp`, plus the two PLAY overlays in `tab0-notes.bmp` and `tab0-options.bmp` and the SETTINGS tab with a small config in `tab4*.bmp`, which also checks a save and a refused value on disk). The selftest also checks the forced `+set r_fullscreen 1` argument and the removal of the old borderless ini keys.
 The launcher's `--mod-version` is covered by `-Mode update` (step 9).

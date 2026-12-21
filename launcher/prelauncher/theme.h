@@ -82,8 +82,36 @@ static bool DrawItem(const DRAWITEMSTRUCT* d, HFONT fontBtn, HFONT fontBig, HFON
     return true;
 }
 
+// Column headers: light text on the band colour. The dark header theme keeps drawing black text, so we draw the items ourselves.
+// A header sends NM_CUSTOMDRAW to its parent, the list view, hence the subclass on the list. Clicks and resizing stay stock.
+static LRESULT CALLBACK ListHeaderProc(HWND lv, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+    if (m == WM_NCDESTROY) RemoveWindowSubclass(lv, ListHeaderProc, id);
+    HWND hd = m == WM_NOTIFY ? ListView_GetHeader(lv) : nullptr;
+    if (hd && ((NMHDR*)l)->hwndFrom == hd && ((NMHDR*)l)->code == NM_CUSTOMDRAW) {
+        NMCUSTOMDRAW* cd = (NMCUSTOMDRAW*)l; HDC dc = cd->hdc;
+        if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
+        if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+            wchar_t t[128] = {}; HDITEMW it = {}; it.mask = HDI_TEXT; it.pszText = t; it.cchTextMax = 128; Header_GetItem(hd, (int)cd->dwItemSpec, &it);
+            RECT r = cd->rc; Fill(dc, r, cd->uItemState & CDIS_SELECTED ? kPanelHi : kBand);
+            RECT line = {r.right - 1, r.top, r.right, r.bottom}; Fill(dc, line, kBorder);
+            int pad = MulDiv(6, GetDeviceCaps(dc, LOGPIXELSX), 96); r.left += pad; r.right -= pad / 2;
+            SetBkMode(dc, TRANSPARENT); SetTextColor(dc, kText);
+            DrawTextW(dc, t, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            return CDRF_SKIPDEFAULT;
+        }
+        if (cd->dwDrawStage == CDDS_POSTPAINT) {   // right of the last column
+            RECT rc, last = {}; GetClientRect(hd, &rc); int n = Header_GetItemCount(hd);
+            if (n > 0) Header_GetItemRect(hd, n - 1, &last);
+            rc.left = last.right; if (rc.left < rc.right) Fill(dc, rc, kBand);
+        }
+        return CDRF_DODEFAULT;
+    }
+    return DefSubclassProc(lv, m, w, l);
+}
+
 // Dark list view (+ its header and scroll bars) and combo boxes.
 static void DarkList(HWND lv) {
+    SetWindowSubclass(lv, ListHeaderProc, 1, 0);
     ListView_SetBkColor(lv, kPanel); ListView_SetTextBkColor(lv, kPanel); ListView_SetTextColor(lv, kText);
     SetWindowTheme(lv, L"DarkMode_Explorer", nullptr);
     if (HWND hd = ListView_GetHeader(lv)) SetWindowTheme(hd, L"DarkMode_ItemsView", nullptr);

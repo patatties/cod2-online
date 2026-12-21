@@ -1245,6 +1245,7 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: swap chain vtable \S+ hooked \(Present ok\)") "swap chain Present hooked"
     Check ($r.Log -match "framepacing: first frame presented via IDirect3DSwapChain9::Present") "frames arrive through IDirect3DSwapChain9::Present"
     Check ($r.Log -match "framepacing: per second: [\d.]+ s, \d+ frames: avg [\d.]+ fps \([\d.]+ ms\), 1% low [\d.]+ fps") "per-second frame-time line (avg fps, 1% low, min/max, display Hz)"
+    Check ($r.Log -match "framepacing: per second: .*, present avg [\d.]+ ms \(max [\d.]+ ms\) \[session") "frame-time line has the time spent inside Present"
     Check ($r.Log -match "framepacing: per second: .*display \d+ Hz, vsync ") "frame-time line names the display refresh and the vsync verdict"
     Check ($r.Log -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps summary command"
     $cc = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue

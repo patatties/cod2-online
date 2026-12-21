@@ -2,7 +2,7 @@
   "id": "call-of-duty-2",
   "title": "Call of Duty 2",
   "type": "mod",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "requires_vanilla": {
     "files": ["CoD2MP_s.exe", "main/iw_00.iwd"],
     "sha256": { "CoD2MP_s.exe": "41124C4620C1E96B8B908611A4135E3CCEF4F675F56338D7F85BEA6684AFDF0E" },

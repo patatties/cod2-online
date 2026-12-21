@@ -29,6 +29,7 @@
 #include "../game/cod2.h"
 #include "../game/hooks.h"
 #include "../game/menu.h"
+#include "../proxy/vfs.h"
 
 namespace mod_connlog {
 
@@ -158,6 +159,7 @@ static void frame() {
             log_info("connect: %s -> %s after %lu ms (server %s)", g_state >= 0 ? stateName(g_state) : "start",
                      stateName(st), in, addr);
         }
+        if (st >= 7 && g_state < 7) vfs::LogStats("map loaded");   // once per map load (primed, or straight to active)
         g_state = st;
         g_stateSince = now;
         g_lastStatus = now;

@@ -6,6 +6,7 @@
 #include "vfs.h"
 #include "../core/log.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -87,6 +88,46 @@ std::unordered_map<void*, VView> g_views;
 std::unordered_map<HANDLE, VFind> g_finds;
 std::unordered_set<std::wstring> g_logged;
 long g_opens = 0, g_misses = 0;
+
+// Timing statistics: wall time spent inside our own hook handling, cumulative since the start and summed over all
+// threads. Calls for real files only count our lookup; the timer stops before the original API is called.
+enum StatKind { kStatRead, kStatOpen, kStatOther, kStatKinds };
+std::atomic<uint64_t> g_statTicks[kStatKinds];
+std::atomic<uint64_t> g_readCalls, g_readBytes;   // ReadFile on virtual files only
+thread_local int t_hookDepth = 0;
+
+// Two QueryPerformanceCounter calls per outermost hook call. Nested calls (a log line inside a hook can make the
+// engine write its console log, which comes back through CreateFileA) are part of the outer call's time.
+class HookTimer {
+public:
+    explicit HookTimer(StatKind kind) : kind_(kind) { if (t_hookDepth++ == 0) QueryPerformanceCounter(&start_); }
+    ~HookTimer() { Stop(); }
+    HookTimer(const HookTimer&) = delete;
+    HookTimer& operator=(const HookTimer&) = delete;
+    void SetKind(StatKind kind) { kind_ = kind; }
+    void Stop() {
+        if (stopped_) return;
+        stopped_ = true;
+        if (--t_hookDepth != 0) return;
+        LARGE_INTEGER end; QueryPerformanceCounter(&end);
+        g_statTicks[kind_].fetch_add((uint64_t)(end.QuadPart - start_.QuadPart), std::memory_order_relaxed);
+    }
+private:
+    StatKind kind_;
+    bool stopped_ = false;
+    LARGE_INTEGER start_{};
+};
+
+void LogStatsLine(long opens, const char* why) {
+    LARGE_INTEGER freq; QueryPerformanceFrequency(&freq);
+    uint64_t t[kStatKinds], total = 0;
+    for (int i = 0; i < kStatKinds; ++i) total += t[i] = g_statTicks[i].load(std::memory_order_relaxed);
+    auto ms = [&](uint64_t ticks) { return (unsigned long long)(ticks * 1000 / (uint64_t)freq.QuadPart); };
+    log_info("vfs: %ld virtual opens (hooks %llu ms total: read %llu ms / %llu calls / %llu MB, open %llu ms, other %llu ms)%s%s%s",
+             opens, ms(total), ms(t[kStatRead]), (unsigned long long)g_readCalls.load(std::memory_order_relaxed),
+             (unsigned long long)(g_readBytes.load(std::memory_order_relaxed) >> 20), ms(t[kStatOpen]), ms(t[kStatOther]),
+             why ? " [" : "", why ? why : "", why ? "]" : "");
+}
 
 std::wstring Lower(std::wstring s) { for (auto& c : s) c = towlower(c); return s; }
 bool StartsWithI(const std::wstring& s, const std::wstring& p) {
@@ -267,7 +308,7 @@ bool VfsTryOpen(const wchar_t* path, DWORD access, DWORD disposition, DWORD, HAN
     if (h == INVALID_HANDLE_VALUE) return false;
     g_files[h] = VFile{e, 0};
     NoteOpen(rel, e->size);
-    if (++g_opens % 500 == 0) log_info("vfs: %ld virtual opens", g_opens);
+    if (++g_opens % 500 == 0) LogStatsLine(g_opens, nullptr);
     *out = h;
     return true;
 }
@@ -495,38 +536,49 @@ bool IsWrite(DWORD access, DWORD disp) {
            disp == CREATE_ALWAYS || disp == CREATE_NEW || disp == TRUNCATE_EXISTING;
 }
 HANDLE WINAPI hCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
-    if (name && IsWrite(access, disp)) { VfsPrepareWrite(name); return oCreateFileW(name, access, share, sa, disp, flags, tmpl); }
+    HookTimer timer(kStatOpen);
+    if (name && IsWrite(access, disp)) { VfsPrepareWrite(name); timer.Stop(); return oCreateFileW(name, access, share, sa, disp, flags, tmpl); }
     if (name) { HANDLE vh = nullptr; if (VfsTryOpen(name, access, disp, flags, &vh)) return vh; }
+    timer.Stop();
     return oCreateFileW(name, access, share, sa, disp, flags, tmpl);
 }
 HANDLE WINAPI hCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
+    HookTimer timer(kStatOpen);
     if (name) {
         std::wstring w = WidenA(name);
-        if (IsWrite(access, disp)) { VfsPrepareWrite(w.c_str()); return oCreateFileA(name, access, share, sa, disp, flags, tmpl); }
+        if (IsWrite(access, disp)) { VfsPrepareWrite(w.c_str()); timer.Stop(); return oCreateFileA(name, access, share, sa, disp, flags, tmpl); }
         HANDLE vh = nullptr;
         if (VfsTryOpen(w.c_str(), access, disp, flags, &vh)) return vh;
     }
+    timer.Stop();
     return oCreateFileA(name, access, share, sa, disp, flags, tmpl);
 }
 DWORD WINAPI hGetFileAttributesW(LPCWSTR name) {
+    HookTimer timer(kStatOther);
     DWORD a = 0; uint64_t sz = 0;
     if (name && VfsGetAttributes(name, &a, &sz)) return a;
+    timer.Stop();
     return oGetFileAttributesW(name);
 }
 DWORD WINAPI hGetFileAttributesA(LPCSTR name) {
+    HookTimer timer(kStatOther);
     if (name) { std::wstring w = WidenA(name); DWORD a = 0; uint64_t sz = 0; if (VfsGetAttributes(w.c_str(), &a, &sz)) return a; }
+    timer.Stop();
     return oGetFileAttributesA(name);
 }
 BOOL WINAPI hGetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOID info) {
+    HookTimer timer(kStatOther);
     DWORD a = 0; uint64_t sz = 0;
     if (name && lvl == GetFileExInfoStandard && VfsGetAttributes(name, &a, &sz)) {
         auto* d = (WIN32_FILE_ATTRIBUTE_DATA*)info; memset(d, 0, sizeof *d);
         d->dwFileAttributes = a; d->nFileSizeHigh = (DWORD)(sz >> 32); d->nFileSizeLow = (DWORD)sz;
         return TRUE;
     }
+    timer.Stop();
     return oGetFileAttributesExW(name, lvl, info);
 }
 BOOL WINAPI hGetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOID info) {
+    HookTimer timer(kStatOther);
     if (name) { std::wstring w = WidenA(name); DWORD a = 0; uint64_t sz = 0;
         if (lvl == GetFileExInfoStandard && VfsGetAttributes(w.c_str(), &a, &sz)) {
             auto* d = (WIN32_FILE_ATTRIBUTE_DATA*)info; memset(d, 0, sizeof *d);
@@ -534,61 +586,92 @@ BOOL WINAPI hGetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOI
             return TRUE;
         }
     }
+    timer.Stop();
     return oGetFileAttributesExA(name, lvl, info);
 }
 BOOL WINAPI hReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) {
         if (ov) log_info("vfs: ReadFile with OVERLAPPED on a virtual file (served synchronously)");
+        timer.SetKind(kStatRead);
         DWORD g = 0; BOOL ok = VfsRead(h, buf, n, &g) ? TRUE : FALSE;
+        g_readCalls.fetch_add(1, std::memory_order_relaxed);
+        g_readBytes.fetch_add(g, std::memory_order_relaxed);
         if (got) *got = g;
         return ok;
     }
+    timer.Stop();
     return oReadFile(h, buf, n, got, ov);
 }
 DWORD WINAPI hSetFilePointer(HANDLE h, LONG dist, PLONG high, DWORD method) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) {
         int64_t d = (int64_t)dist; if (high) d |= ((int64_t)*high << 32);
         int64_t np = 0; if (!VfsSeek(h, d, method, &np)) return INVALID_SET_FILE_POINTER;
         if (high) *high = (LONG)((uint64_t)np >> 32);
         return (DWORD)((uint64_t)np & 0xFFFFFFFFu);
     }
+    timer.Stop();
     return oSetFilePointer(h, dist, high, method);
 }
 BOOL WINAPI hSetFilePointerEx(HANDLE h, LARGE_INTEGER dist, PLARGE_INTEGER newPos, DWORD method) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) { int64_t np = 0; if (!VfsSeek(h, dist.QuadPart, method, &np)) return FALSE; if (newPos) newPos->QuadPart = np; return TRUE; }
+    timer.Stop();
     return oSetFilePointerEx(h, dist, newPos, method);
 }
 DWORD WINAPI hGetFileSize(HANDLE h, LPDWORD high) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) { uint64_t sz = 0; if (!VfsSize(h, &sz)) return INVALID_FILE_SIZE; if (high) *high = (DWORD)(sz >> 32); return (DWORD)(sz & 0xFFFFFFFFu); }
+    timer.Stop();
     return oGetFileSize(h, high);
 }
 BOOL WINAPI hGetFileSizeEx(HANDLE h, PLARGE_INTEGER sz) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) { uint64_t s = 0; if (!VfsSize(h, &s)) return FALSE; sz->QuadPart = (LONGLONG)s; return TRUE; }
+    timer.Stop();
     return oGetFileSizeEx(h, sz);
 }
 BOOL WINAPI hGetFileInfoBH(HANDLE h, LPBY_HANDLE_FILE_INFORMATION info) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) return VfsInfo(h, info) ? TRUE : FALSE;
+    timer.Stop();
     return oGetFileInfoBH(h, info);
 }
 HANDLE WINAPI hCreateFileMappingW(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCWSTR name) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) { HANDLE m = nullptr; if (VfsCreateMapping(h, &m)) return m; SetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    timer.Stop();
     return oCreateFileMappingW(h, sa, prot, hi, lo, name);
 }
 HANDLE WINAPI hCreateFileMappingA(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCSTR name) {
+    HookTimer timer(kStatOther);
     if (VfsIsHandle(h)) { HANDLE m = nullptr; if (VfsCreateMapping(h, &m)) return m; SetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    timer.Stop();
     return oCreateFileMappingA(h, sa, prot, hi, lo, name);
 }
 LPVOID WINAPI hMapViewOfFile(HANDLE hMap, DWORD access, DWORD hi, DWORD lo, SIZE_T bytes) {
+    HookTimer timer(kStatOther);
     if (VfsIsMapHandle(hMap)) { uint64_t off = ((uint64_t)hi << 32) | lo; void* p = nullptr; if (VfsMapView(hMap, off, bytes, &p)) return p; SetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    timer.Stop();
     return oMapViewOfFile(hMap, access, hi, lo, bytes);
 }
 LPVOID WINAPI hMapViewOfFileEx(HANDLE hMap, DWORD access, DWORD hi, DWORD lo, SIZE_T bytes, LPVOID base) {
+    HookTimer timer(kStatOther);
     if (VfsIsMapHandle(hMap)) { uint64_t off = ((uint64_t)hi << 32) | lo; void* p = nullptr; if (VfsMapView(hMap, off, bytes, &p)) return p; SetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    timer.Stop();
     return oMapViewOfFileEx(hMap, access, hi, lo, bytes, base);
 }
-BOOL WINAPI hUnmapViewOfFile(LPCVOID p) { if (VfsUnmapView(const_cast<void*>(p))) return TRUE; return oUnmapViewOfFile(p); }
+BOOL WINAPI hUnmapViewOfFile(LPCVOID p) {
+    HookTimer timer(kStatOther);
+    if (VfsUnmapView(const_cast<void*>(p))) return TRUE;
+    timer.Stop();
+    return oUnmapViewOfFile(p);
+}
 BOOL WINAPI hFindNextFileW(HANDLE h, LPWIN32_FIND_DATAW fd) {
+    HookTimer timer(kStatOther);
     if (VfsIsFindHandle(h)) return VfsFindNext(h, fd) ? TRUE : FALSE;
+    timer.Stop();
     return oFindNextFileW(h, fd);
 }
 void ConvFind(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA& a) {
@@ -599,27 +682,47 @@ void ConvFind(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA& a) {
     WideCharToMultiByte(CP_ACP, 0, w.cAlternateFileName, -1, a.cAlternateFileName, 14, nullptr, nullptr);
 }
 BOOL WINAPI hFindNextFileA(HANDLE h, LPWIN32_FIND_DATAA fd) {
+    HookTimer timer(kStatOther);
     if (VfsIsFindHandle(h)) { WIN32_FIND_DATAW wd{}; if (!VfsFindNext(h, &wd)) return FALSE; ConvFind(wd, *fd); return TRUE; }
+    timer.Stop();
     return oFindNextFileA(h, fd);
 }
 HANDLE WINAPI hFindFirstFileW(LPCWSTR name, LPWIN32_FIND_DATAW fd) {
+    HookTimer timer(kStatOther);
     HANDLE vh = nullptr;
     if (name && VfsFindFirst(name, fd, &vh)) return vh;
+    timer.Stop();
     return oFindFirstFileW(name, fd);
 }
 HANDLE WINAPI hFindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd) {
+    HookTimer timer(kStatOther);
     if (name) { std::wstring w = WidenA(name); WIN32_FIND_DATAW wd{}; HANDLE vh = nullptr;
         if (VfsFindFirst(w.c_str(), &wd, &vh)) { ConvFind(wd, *fd); return vh; } }
+    timer.Stop();
     return oFindFirstFileA(name, fd);
 }
-BOOL WINAPI hFindClose(HANDLE h) { if (VfsFindClose(h)) return TRUE; return oFindClose(h); }
-BOOL WINAPI hCloseHandle(HANDLE h) { if ((VfsIsHandle(h) || VfsIsMapHandle(h) || VfsIsFindHandle(h)) && VfsClose(h)) return TRUE; return oCloseHandle(h); }
+BOOL WINAPI hFindClose(HANDLE h) {
+    HookTimer timer(kStatOther);
+    if (VfsFindClose(h)) return TRUE;
+    timer.Stop();
+    return oFindClose(h);
+}
+BOOL WINAPI hCloseHandle(HANDLE h) {
+    HookTimer timer(kStatOther);
+    if ((VfsIsHandle(h) || VfsIsMapHandle(h) || VfsIsFindHandle(h)) && VfsClose(h)) return TRUE;
+    timer.Stop();
+    return oCloseHandle(h);
+}
 BOOL WINAPI hCreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa) {
+    HookTimer timer(kStatOther);
     if (name) { DWORD a = 0; uint64_t sz = 0; if (VfsGetAttributes(name, &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE; }
+    timer.Stop();
     return oCreateDirectoryW(name, sa);
 }
 BOOL WINAPI hCreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa) {
+    HookTimer timer(kStatOther);
     if (name) { std::wstring w = WidenA(name); DWORD a = 0; uint64_t sz = 0; if (VfsGetAttributes(w.c_str(), &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE; }
+    timer.Stop();
     return oCreateDirectoryA(name, sa);
 }
 
@@ -789,6 +892,13 @@ bool InitArchive(const std::wstring& repackExe, const std::wstring& root) {
 } // namespace
 
 bool active() { return g_active; }
+
+void LogStats(const char* why) {
+    if (!g_active) return;
+    long opens;
+    { std::lock_guard<std::recursive_mutex> lk(g_mx); opens = g_opens; }
+    LogStatsLine(opens, why);
+}
 
 void install() {
     if (g_active) return;

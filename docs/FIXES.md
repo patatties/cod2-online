@@ -113,7 +113,8 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 * `framepacing.cpp`: CreateDevice/Reset wrapper (forces ONE when `r_swapInterval != 0`, logs everything) + Present
   hooks. Log lines in `cod2online.log` (`framepacing: ...`): dvars, display/window, requested + effective present
   parameters, first Present, then `cod2o_fpslog` 1 = summary every 10 s (default), 2 = every second: avg fps, 1% low,
-  min/max frame time, display Hz and whether vsync is limiting. `cod2o_fps [reset]` prints the same on demand.
+  min/max frame time, `present avg/max` (time inside the real Present call), display Hz and
+  whether vsync is limiting. `cod2o_fps [reset]` prints the same on demand.
 * `com_maxfps` default is 85 (`Dvar_RegisterInt` at exe `0x4340CC`, range 0..1000, 0 = uncapped, no latch needed).
   With vsync on that default (or a saved value like 90) sits below a 100 Hz panel, so the limiter and vsync fight
   (each frame waits 1 or 2 vblanks = judder). `framepacing.cpp` therefore raises `com_maxfps` once, live through

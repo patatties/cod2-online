@@ -16,6 +16,8 @@
 //  - hooks Present (device and swap chain, whichever the engine calls) to measure real frame times: average fps,
 //    1% low, min/max frame time, and logs them to cod2online.log: cod2o_fpslog 0 = off, 1 = summary every 10 s
 //    (default), 2 = a line every second. Command cod2o_fps prints the same summary on demand.
+//    "present avg/max" in that summary is the wall time inside the real (outermost) Present call: driver submit plus
+//    any wait for the display; avg frame time minus present avg is what the engine and renderer spend per frame.
 //
 // Wine (macOS): vsync is always off, whatever r_swapInterval says. D3DPRESENT_INTERVAL_ONE becomes a Vulkan FIFO
 // swap chain there (DXVK on MoltenVK), and on a MacBook Air M4 the picture then only updated when the window lost or
@@ -55,6 +57,9 @@ static int g_winFrames = 0;
 static float g_winMin = 1e9f, g_winMax = 0;
 static LARGE_INTEGER g_winStart = {};
 static bool g_winStarted = false;
+static double g_winPresentMs = 0;       // time inside the real Present calls of this window
+static int g_winPresents = 0;
+static double g_winPresentMax = 0;
 
 static LARGE_INTEGER g_freq = {};
 static LARGE_INTEGER g_last = {};
@@ -82,7 +87,7 @@ static double ticksToMs(LONGLONG dt) {
 
 struct Summary {
     int frames;
-    double seconds, avgMs, avgFps, lowFps, lowMs, minMs, maxMs;
+    double seconds, avgMs, avgFps, lowFps, lowMs, minMs, maxMs, presentAvgMs, presentMaxMs;
 };
 
 static int cmpFloat(const void* a, const void* b) {
@@ -101,6 +106,10 @@ static Summary summarizeLocked() {
         s.minMs = g_winMin;
         s.maxMs = g_winMax;
     }
+    if (g_winPresents > 0) {
+        s.presentAvgMs = g_winPresentMs / g_winPresents;
+        s.presentMaxMs = g_winPresentMax;
+    }
     // 1% low: average of the slowest 1% frames of the ring (all frames of the session, up to RING)
     if (g_ringCount >= 100) {
         float sorted[RING];
@@ -117,6 +126,12 @@ static Summary summarizeLocked() {
     return s;
 }
 
+// Caller holds the lock.
+static void resetWindowLocked() {
+    g_winMs = 0; g_winFrames = 0; g_winMin = 1e9f; g_winMax = 0; g_winStarted = false;
+    g_winPresentMs = 0; g_winPresents = 0; g_winPresentMax = 0;
+}
+
 static void logSummary(const char* why) {
     Summary s;
     int hz, reqWin, effWin, total;
@@ -125,18 +140,18 @@ static void logSummary(const char* why) {
     s = summarizeLocked();
     hz = g_displayHz; reqI = g_reqInterval; effI = g_effInterval; reqWin = g_reqWindowed; effWin = g_effWindowed;
     total = g_totalFrames;
-    // new window
-    g_winMs = 0; g_winFrames = 0; g_winMin = 1e9f; g_winMax = 0; g_winStarted = false;
+    resetWindowLocked();
     unlock();
     if (s.frames <= 0) return;
     const char* vsync = "unknown";
     if (runningUnderWine()) vsync = "off (Wine)";
     else if (hz > 0 && s.avgFps > 0) vsync = s.avgFps > hz * 1.05 ? "NOT limiting (fps above the display refresh)" : "limiting (fps at or below the display refresh)";
-    log_info("framepacing: %s: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms (%.1f fps), max %.2f ms "
+    log_info("framepacing: %s: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms (%.1f fps), max %.2f ms, "
+             "present avg %.2f ms (max %.2f ms) "
              "[session %d frames; r_swapInterval asked, PresentationInterval requested 0x%08X -> driver reports 0x%08X, Windowed requested %d -> %d; "
              "display %d Hz, vsync %s]",
              why, s.seconds, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.minMs, s.minMs > 0 ? 1000.0 / s.minMs : 0.0,
-             s.maxMs, total, reqI, effI, reqWin, effWin, hz, vsync);
+             s.maxMs, s.presentAvgMs, s.presentMaxMs, total, reqI, effI, reqWin, effWin, hz, vsync);
 }
 
 static void recordFrame(double ms) {
@@ -151,6 +166,16 @@ static void recordFrame(double ms) {
         if ((float)ms < g_winMin) g_winMin = (float)ms;
         if ((float)ms > g_winMax) g_winMax = (float)ms;
     }
+    unlock();
+}
+
+// Time spent inside one real Present call (outermost hook only, see g_presentDepth).
+static void recordPresent(LONGLONG ticks) {
+    double ms = ticksToMs(ticks);
+    lock();
+    g_winPresentMs += ms;
+    g_winPresents++;
+    if (ms > g_winPresentMax) g_winPresentMax = ms;
     unlock();
 }
 
@@ -482,7 +507,13 @@ static HRESULT STDMETHODCALLTYPE hookDevicePresent(IDirect3DDevice9* dev, const 
     if (!h) return D3DERR_INVALIDCALL;
     bool outer = (g_presentDepth++ == 0);
     if (outer) frameTick("IDirect3DDevice9::Present");
+    LARGE_INTEGER t0, t1;
+    if (outer) QueryPerformanceCounter(&t0);
     HRESULT hr = h->present(dev, a, b, w, r);
+    if (outer) {
+        QueryPerformanceCounter(&t1);
+        recordPresent(t1.QuadPart - t0.QuadPart);
+    }
     g_presentDepth--;
     return hr;
 }
@@ -493,7 +524,13 @@ static HRESULT STDMETHODCALLTYPE hookSwapPresent(IDirect3DSwapChain9* sc, const 
     if (!h) return D3DERR_INVALIDCALL;
     bool outer = (g_presentDepth++ == 0);
     if (outer) frameTick("IDirect3DSwapChain9::Present");
+    LARGE_INTEGER t0, t1;
+    if (outer) QueryPerformanceCounter(&t0);
     HRESULT hr = h->present(sc, a, b, w, r, f);
+    if (outer) {
+        QueryPerformanceCounter(&t1);
+        recordPresent(t1.QuadPart - t0.QuadPart);
+    }
     g_presentDepth--;
     return hr;
 }
@@ -533,7 +570,7 @@ static void cmdFps() {
     if (Cmd_Argc() > 1 && _stricmp(Cmd_Argv(1), "reset") == 0) {
         lock();
         g_ringPos = g_ringCount = g_totalFrames = 0;
-        g_winMs = 0; g_winFrames = 0; g_winMin = 1e9f; g_winMax = 0; g_winStarted = false;
+        resetWindowLocked();
         unlock();
         log_info("cod2o_fps: statistics reset");
         Com_Printf("cod2o_fps: statistics reset\n");
@@ -551,9 +588,11 @@ static void cmdFps() {
         Com_Printf("cod2o_fps: no frames presented yet\n");
         return;
     }
-    Com_Printf("cod2o_fps: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms, max %.2f ms; "
+    Com_Printf("cod2o_fps: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms, max %.2f ms, "
+               "present avg %.2f ms (max %.2f ms); "
                "display %d Hz, PresentationInterval requested 0x%08X -> driver 0x%08X, Windowed %d -> %d\n",
-               s.seconds, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.minMs, s.maxMs, hz, reqI, effI, reqWin, effWin);
+               s.seconds, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.minMs, s.maxMs,
+               s.presentAvgMs, s.presentMaxMs, hz, reqI, effI, reqWin, effWin);
     logSummary("cod2o_fps");
 }
 

@@ -75,6 +75,7 @@ static BOOL g_reqWindowed = -1;
 static UINT g_effInterval = 0;          // what the driver reports back (GetPresentParameters)
 static BOOL g_effWindowed = -1;
 static bool g_firstPresentLogged = false;
+static DWORD g_modStart = 0;            // GetTickCount when the mod loaded, for the start-up time in the first-frame line
 
 static dvar_t* g_fpslog = NULL;         // cod2o_fpslog: 0 off, 1 summary every 10 s, 2 every second
 
@@ -189,7 +190,7 @@ static void frameTick(const char* via) {
     QueryPerformanceCounter(&now);
     if (!g_firstPresentLogged) {
         g_firstPresentLogged = true;
-        log_info("framepacing: first frame presented via %s", via);
+        log_info("framepacing: first frame presented via %s (%.1f s after the mod loaded)", via, (GetTickCount() - g_modStart) / 1000.0);
     }
     double ms = 0;
     if (g_haveLast) {
@@ -653,6 +654,7 @@ void selfTest() {
 }
 
 void install() {
+    g_modStart = GetTickCount();
     hooks::onClInit([] { Cmd_AddCommand("cod2o_fps", cmdFps); });
     // After Com_Init the config has been executed: a saved com_maxfps (or the 85 default) is known here.
     hooks::onComInitDone([] { adjustMaxFps(); });

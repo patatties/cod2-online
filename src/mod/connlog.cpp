@@ -8,7 +8,9 @@
 //   the gamestate (connecting/challenging) we disconnect and show the stock error popup with the reason.
 //   Downloads and map loading come after the gamestate and are never cut off.
 // * Watchdog thread: if the main thread finishes no frame for 10 s (map load, a hang) the log says so, with the
-//   code address it is executing (module+offset); "back after N s" when frames resume. COD2ONLINE_DEBUG=1 samples
+//   code address it is executing (module+offset); "back after N s" when frames resume. The thread starts at load, so a
+//   slow or stuck start-up (before the first frame) is logged too: then at 30/60/120/300 s, without sampling in the
+//   first seconds (the Wine/Rosetta start-up crash window). COD2ONLINE_DEBUG=1 samples
 //   every 5 s instead of at 10/30/60/120 s and logs a status line every 5 s while connecting.
 // * Rolling console log: "+set logfile 2" (console_mp.log in <home>\main, flushed per line) is prepended to the
 //   command line; the previous session's file is kept as console_mp.prev.log. A user/launcher "+set logfile" wins.
@@ -45,6 +47,7 @@ static bool g_timedOut = false;
 static DWORD g_reportMenusAt = 0;   // after a timeout: log which menus the drop left open (error popup)
 static char g_lastError[256];
 static volatile LONG g_lastFrame = 0;   // GetTickCount of the last frame (watchdog)
+static volatile LONG g_frames = 0;      // Com_Frame calls since the mod loaded (<= 1: start-up, no finished frame yet)
 static volatile LONG g_clientState = 0;
 
 static const char* stateName(int s) {
@@ -127,6 +130,7 @@ static void giveUp(int seconds) {
 static void frame() {
     DWORD now = GetTickCount();
     InterlockedExchange(&g_lastFrame, (LONG)now);
+    InterlockedIncrement(&g_frames);
     if (cod2::isDedicated()) return;
     int st = *(volatile int*)cod2::VAR_CLIENT_STATE;
     InterlockedExchange(&g_clientState, st);
@@ -194,13 +198,18 @@ static void frame() {
 // ------------------------------------------------------------------ watchdog
 static DWORD WINAPI watchdog(void*) {
     DWORD tid = 0;
-    while (!(tid = *(volatile DWORD*)cod2::VAR_MAIN_THREAD_ID)) Sleep(500);
+    while (!(tid = *(volatile DWORD*)cod2::VAR_MAIN_THREAD_ID)) {
+        if (cod2::isDedicated()) return 0;
+        Sleep(500);
+    }
     HANDLE main = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
     static const int marks[] = {10, 30, 60, 120, 300};
+    static const int marksStart[] = {30, 60, 120, 300};   // start-up: no sampling in the first seconds (Wine/Rosetta crash window)
     int next = 0;
     bool stalled = false;
     for (;;) {
         Sleep(1000);
+        if (cod2::isDedicated()) return 0;   // dedicated servers present no frames (no framepacing first-frame line): nothing to watch
         DWORD last = (DWORD)g_lastFrame;
         if (!last) continue;
         DWORD secs = (GetTickCount() - last) / 1000;
@@ -210,7 +219,10 @@ static DWORD WINAPI watchdog(void*) {
             next = 0;
             continue;
         }
-        bool due = g_debug ? (secs >= 10 && (!stalled || secs % 5 == 0)) : (next < 5 && (int)secs >= marks[next]);
+        bool starting = g_frames <= 1;   // frame() runs at the start of Com_Frame: the first frame itself is still start-up
+        const int* m = starting ? marksStart : marks;
+        int nmarks = starting ? 4 : 5;
+        bool due = g_debug ? (secs >= (DWORD)(starting ? 30 : 10) && (!stalled || secs % 5 == 0)) : (next < nmarks && (int)secs >= m[next]);
         if (!due) continue;
         if (!g_debug) next++;
         stalled = true;
@@ -242,8 +254,12 @@ static DWORD WINAPI watchdog(void*) {
             strncat_s(callers, sizeof(callers), one, _TRUNCATE);
             found++;
         }
-        log_info("watchdog: main thread has not finished a frame for %lu s (client state %s), executing at %s; "
-                 "stack:%s", secs, stateName((int)g_clientState), where, found ? callers : " -");
+        if (starting)
+            log_info("watchdog: main thread has not finished a frame for %lu s (starting up, no finished frame yet), executing at %s; stack:%s",
+                     secs, where, found ? callers : " -");
+        else
+            log_info("watchdog: main thread has not finished a frame for %lu s (client state %s), executing at %s; "
+                     "stack:%s", secs, stateName((int)g_clientState), where, found ? callers : " -");
     }
 }
 
@@ -271,10 +287,11 @@ void install() {
             cod2::Cmd_AddCommand("cod2o_teststall", [] { Sleep(1000 * (DWORD)atoi(cod2::Cmd_Argc() > 1 ? cod2::Cmd_Argv(1) : "12")); });
     });
     hooks::onFrame(frame);
-    hooks::onComInitDone([] {
-        if (g_debug) log_info("debug logging on (COD2ONLINE_DEBUG=1)");
-        if (!cod2::isDedicated()) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
-    });
+    hooks::onComInitDone([] { if (g_debug) log_info("debug logging on (COD2ONLINE_DEBUG=1)"); });
+    // The watchdog also covers the start-up phase (before the first frame): start it now, with the current tick as the last
+    // "frame". The thread itself waits for the engine's main thread id and leaves a dedicated server alone.
+    InterlockedExchange(&g_lastFrame, (LONG)GetTickCount());
+    CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
 }
 
 }  // namespace mod_connlog

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <share.h>
 
 #include "../game/cod2.h"
 
@@ -26,7 +27,17 @@ void log_open(const char* path) {
     ensureLock();
     EnterCriticalSection(&g_lock);
     if (!g_file) {
-        fopen_s(&g_file, path, "w");  // share-readable by default
+        // Keep the previous session's log (a start-up retry overwrites this one): cod2online.log -> cod2online.prev.log.
+        size_t n = strlen(path);
+        if (n > 4 && _stricmp(path + n - 4, ".log") == 0) {
+            char prev[MAX_PATH + 32];
+            _snprintf_s(prev, sizeof(prev), _TRUNCATE, "%.*s.prev.log", (int)(n - 4), path);
+            MoveFileExA(path, prev, MOVEFILE_REPLACE_EXISTING);
+        }
+        // Shared for reading: the prelauncher's start-up watchdog and the launcher's read cod2online.log while the game runs.
+        // fopen_s opens with deny-all sharing on Windows (a second open gets error 32); _fsopen(_SH_DENYWR) keeps other
+        // writers out but lets readers in.
+        g_file = _fsopen(path, "w", _SH_DENYWR);
         if (g_file && g_earlyLen) {
             fwrite(g_early, 1, g_earlyLen, g_file);
             fflush(g_file);

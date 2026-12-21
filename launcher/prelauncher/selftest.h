@@ -186,14 +186,19 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
     }
     // start-up crash rule with the real 20 s window (the restarts themselves: run_background_test.ps1 -Mode prelauncher)
     SetEnvironmentVariableW(L"COD2O_TEST_CRASH_WINDOW_MS", nullptr);
+    const bool onWine = UnderWine();
     check("start-up crash rule", IsStartCrash(true, 0xC0000005, 4000) && IsStartCrash(true, 0xC0000005, 19999) && !IsStartCrash(true, 0xC0000005, 20000) &&
           !IsStartCrash(true, 0xC0000005, 600000) && !IsStartCrash(false, 0xC0000005, 4000) && !IsStartCrash(true, 0, 4000) &&
-          !IsStartCrash(true, 1, 4000) && !IsStartCrash(true, 3, 4000) && !IsStartCrash(true, 0xC0000409, 4000));
+          !IsStartCrash(true, 1, 4000) && !IsStartCrash(true, 3, 4000) && !IsStartCrash(true, 0xFFFFFFFF, 4000) &&
+          IsStartCrash(true, 0xC0000409, 4000) == onWine);
     const std::string wine = "[info] wine: running under Wine 11.23\n", frame = "[info] framepacing: first frame presented via IDirect3DSwapChain9::Present\n";
     check("start-up log rule", ClassifyStartLog(wine) == StartLog::Waiting && ClassifyStartLog(wine + frame) == StartLog::Presented &&
           ClassifyStartLog("[info] wine: not Wine\n") == StartLog::Unknown && ClassifyStartLog("[info] CoD2Online v0.2.4 loaded\n") == StartLog::Unknown &&
           ClassifyStartLog(wine + "[error] framepacing: CreateDevice not hooked (5)\n") == StartLog::Unknown &&
-          ClassifyStartLog(wine + "[error] d3d: exception 0xC0000005 in x\n") == StartLog::Unknown);
+          ClassifyStartLog(wine + "[error] d3d: exception 0xC0000005 in x\n") == StartLog::Unknown &&
+          ClassifyStartLog(wine + "[ERROR] engine error: Server 127.0.0.1:28999 does not answer\n") == StartLog::Unknown &&
+          ClassifyStartLog(wine + "[ERROR] message box 'Error': fatal\n") == StartLog::Unknown &&
+          ClassifyStartLog(wine + "[info] Com_Init command line: +SET DEDICATED 1 +map mp_toujane\n") == StartLog::Unknown);
     out += fails ? "RESULT FAIL\r\n" : "RESULT PASS\r\n";
     WriteWhole(outFile, out.data(), out.size());
     return fails ? 1 : 0;

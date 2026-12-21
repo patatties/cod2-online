@@ -11,6 +11,7 @@
 #include <compressapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -772,6 +773,107 @@ static void Die(bool ui, const std::string& msg) {
     if (ui) MessageBoxW(nullptr, W(msg).c_str(), (ws(L"CoD2 Online ") + LAUNCHER_VERSION_W).c_str(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
 }
 
+// ------------------------------------------------------------------ start-up guard (Wine only)
+// On a Mac (Wine on Apple Silicon, Rosetta 2) about a third of the starts crash with 0xC0000005 during Direct3D9 start-up
+// (WineHQ bug 60494, a duplicate of 60034: a 32->64-bit transition in wow64cpu runs in 32-bit mode under Rosetta) and some
+// starts show no first frame for a long time (slow DXVK/MoltenVK pipeline compilation, or a stuck thread from the same bug).
+// A direct start (TwoFly host/join, the command line) gets the same protection the prelauncher gives its sessions: the Wine
+// crash dialog off, a start-up crash starts the game again, and a start without a first frame after 60 s is ended and started
+// again; at most 5 restarts. Never for a prelauncher session (COD2O_FROM_PRELAUNCHER: the prelauncher has its own retry and
+// watchdog), a dedicated server (no frame ever) or Windows (no Wine). Tests: COD2O_TEST_WINE, COD2O_TEST_WINE_REG,
+// COD2O_TEST_CRASH_WINDOW_MS, COD2O_TEST_STARTUP_MS, COD2O_TEST_GAMELOG.
+static const int kMaxStartRetries = 5;   // 6 starts; the start-up crash is random
+static uint64_t StartCrashWindowMs() { ws t = EnvVar(L"COD2O_TEST_CRASH_WINDOW_MS"); return t.empty() ? 20000 : (uint64_t)_wtoi(t.c_str()); }
+static uint64_t StartupLimitMs() { ws t = EnvVar(L"COD2O_TEST_STARTUP_MS"); return t.empty() ? 60000 : (uint64_t)_wtoi(t.c_str()); }
+static ws WineKey() { ws t = EnvVar(L"COD2O_TEST_WINE_REG"); return t.empty() ? ws(L"Software\\Wine") : t; }
+static bool UnderWine() {
+    if (EnvVar(L"COD2O_TEST_WINE") == L"1") return true;
+    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, WineKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    RegCloseKey(k); return true;
+}
+static bool IsStartCrash(bool reachedWinMain, DWORD code, uint64_t ms) {
+    if (!reachedWinMain || ms >= StartCrashWindowMs()) return false;
+    if (code == 0xC0000005ul) return true;
+    // under Wine a crashed start can end with another exception code too (e.g. 0xC0000029). Exception codes only: 0/3 are
+    // normal ends, 1 is a kill and 0xFFFFFFFF is exit(-1) after an error dialog (a player closed it)
+    return UnderWine() && (code & 0xF0000000ul) == 0xC0000000ul;
+}
+static void DisableWineCrashDialog() {
+    if (!UnderWine()) return;
+    ws key = WineKey() + L"\\WineDbg"; DWORD v = 1;
+    if (RegDword(HKEY_CURRENT_USER, key, L"ShowCrashDialog", v) && v == 0) return;
+    v = 0; LSTATUS e = RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"ShowCrashDialog", REG_DWORD, &v, sizeof v);
+    if (e == ERROR_SUCCESS) Log("wine: crash dialog disabled (ShowCrashDialog=0)");
+    else Log("wine: could not disable the crash dialog (error %ld)", e);
+}
+// +set dedicated 1|2 anywhere in the game command line: a dedicated server never presents a frame and is not guarded.
+static bool IsDedicatedCmd(const ws& cmdline) {
+    int n = 0; LPWSTR* v = CommandLineToArgvW((L"x " + cmdline).c_str(), &n);
+    bool dedi = false;
+    for (int i = 1; v && i + 2 < n && !dedi; i++)
+        if (!_wcsicmp(v[i], L"+set") && !_wcsicmp(v[i + 1], L"dedicated") && (!wcscmp(v[i + 2], L"1") || !wcscmp(v[i + 2], L"2"))) dedi = true;
+    if (v) LocalFree(v);
+    return dedi;
+}
+enum class StartLog { None, Unknown, Waiting, Presented };   // no log of this run yet | cannot tell | Wine, no frame yet | first frame shown
+// Same texts and rule as the prelauncher's ClassifyStartLog (src\main.cpp logWine, src\mod\framepacing.cpp, d3dguard.cpp).
+static StartLog ClassifyStartLog(const std::string& t) {
+    auto has = [&](const char* s) { return t.find(s) != std::string::npos; };
+    if (has("framepacing: first frame presented")) return StartLog::Presented;
+    // "engine error:" / "message box '" = the game showed an error dialog (Com_Error or a Windows message box, e.g. a fatal
+    // start-up error); a player may be reading it: hands off
+    if (!has("wine: running under Wine") || has(" not hooked") || has("Present=failed") || has("d3d: exception") ||
+        has("engine error:") || has("message box '")) return StartLog::Unknown;
+    // another process (a dedicated server) can hold the same cod2online.log; its log never shows a frame
+    std::string l = t;
+    for (auto& c : l) if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    if (l.find("+set dedicated 1") != std::string::npos || l.find("+set dedicated 2") != std::string::npos) return StartLog::Unknown;
+    return StartLog::Waiting;
+}
+static bool FileTime64(const ws& p, uint64_t& ft) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    ft = ((uint64_t)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime; return true;
+}
+static uint64_t NowFileTime64() { FILETIME f; GetSystemTimeAsFileTime(&f); return ((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime; }
+static StartLog ReadStartLog(uint64_t since) {
+    ws p = EnvVar(L"COD2O_TEST_GAMELOG"); if (p.empty()) p = HomeDir() + L"\\cod2online.log";
+    uint64_t ft = 0;
+    if (!FileTime64(p, ft) || ft < since) return StartLog::None;   // still the log of an earlier run
+    HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return StartLog::None;
+    std::string t; char b[8192]; DWORD g = 0; const size_t cap = 4u << 20;
+    while (t.size() < cap && ReadFile(f, b, sizeof b, &g, nullptr) && g) t.append(b, g);
+    CloseHandle(f);
+    return ClassifyStartLog(t);
+}
+// Ends the game process and the game/winedbg processes below it (the winedbg.exe Wine starts on a crash). Only
+// descendants of the game we started with one of those names are touched: other games, servers and winedbg of other
+// sessions keep running. Returns the exe names, for the log.
+static ws ExeBase(const ws& p) { size_t sl = p.find_last_of(L"\\/"); return sl == ws::npos ? p : p.substr(sl + 1); }
+static std::string KillGameTree(const ws& exe, DWORD gamePid, HANDLE gameProc) {
+    struct P { DWORD pid, ppid; ws name; };
+    std::vector<P> all; std::vector<DWORD> tree{gamePid}; std::vector<HANDLE> hs; std::string names = A(ExeBase(exe));
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe = {}; pe.dwSize = sizeof pe;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) all.push_back({pe.th32ProcessID, pe.th32ParentProcessID, pe.szExeFile});
+        CloseHandle(snap);
+    }
+    for (size_t i = 0; i < tree.size(); i++) for (auto& e : all) {
+        if (e.ppid != tree[i] || e.pid == gamePid || std::find(tree.begin(), tree.end(), e.pid) != tree.end()) continue;
+        tree.push_back(e.pid);
+        ws n = Lower(e.name);
+        if (n != L"cod2mp_s_retail.exe" && n != L"cod2mp_s.exe" && n != L"winedbg.exe") continue;
+        if (HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, e.pid)) { hs.push_back(h); names += ", " + A(e.name); }
+    }
+    TerminateProcess(gameProc, 1);   // first, so it does not react to its children ending
+    for (HANDLE h : hs) TerminateProcess(h, 1);
+    for (HANDLE h : hs) { WaitForSingleObject(h, 3000); CloseHandle(h); }
+    WaitForSingleObject(gameProc, 3000);
+    return names;
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     g_out = GetStdHandle(STD_ERROR_HANDLE);
     if (!g_out || g_out == INVALID_HANDLE_VALUE) {
@@ -945,39 +1047,95 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         }
     }
     // Starts the game and waits. started = the patch DLL reached WinMain (for the Steam exe: its DRM check passed).
-    auto run = [&](bool lanMode, bool& started) -> int {
+    // spawnFailed = the game process could not be created at all (any other return value is the game's real exit code,
+    // 0xFFFFFFFF included: that one must not be confused with a failure). Under Wine a direct start goes through the
+    // start-up guard above; nothing changes on Windows.
+    auto run = [&](bool lanMode, bool& started, bool& spawnFailed) -> int {
+        spawnFailed = false;
         ws exe = sp ? gameDir + L"\\CoD2SP_s.exe" : lanMode ? retailExe : steamExe;
         ws cmd = Quote(exe);
         if (hasPayload && !p.ix.args.empty()) cmd += L" " + W(p.ix.args);
         if (!extra.empty() && hasPayload) cmd += L" " + extra;
         if (!pass.empty()) cmd += L" " + pass;
         Log("start (%s mode): %s", lanMode ? "lan" : "steam", A(cmd).c_str());
-        wchar_t evName[96]; swprintf_s(evName, L"Local\\CoD2OnlineStarted-%lu-%lu", GetCurrentProcessId(), GetTickCount());
-        HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, evName);
-        STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
-        std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
-        std::vector<wchar_t> env = ChildEnvironment(lanMode, ev ? ws(evName) : ws(), vfsExe, vfsRoot);
-        started = false;
-        if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), gameDir.c_str(), &si, &pi)) {
-            Die(wantUi, "Could not start " + A(exe) + " (error " + std::to_string(GetLastError()) + ")"); if (ev) CloseHandle(ev); return -1;
+        bool guard = UnderWine() && !sp && EnvVar(L"COD2O_FROM_PRELAUNCHER").empty() && !IsDedicatedCmd(cmd);
+        if (guard) {
+            DisableWineCrashDialog();
+            Log("start-up guard: on (Wine): crash retry within %llu s and first-frame watchdog %llu s, up to %d restarts",
+                (unsigned long long)(StartCrashWindowMs() / 1000), (unsigned long long)(StartupLimitMs() / 1000), kMaxStartRetries);
         }
-        CloseHandle(pi.hThread); WaitForSingleObject(pi.hProcess, INFINITE);
-        DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
-        started = ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
-        if (ev) CloseHandle(ev);
-        return (int)code;
+        int retries = 0;
+        for (;;) {
+            wchar_t evName[96]; swprintf_s(evName, L"Local\\CoD2OnlineStarted-%lu-%lu-%d", GetCurrentProcessId(), GetTickCount(), retries);
+            HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, evName);
+            STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
+            std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
+            std::vector<wchar_t> env = ChildEnvironment(lanMode, ev ? ws(evName) : ws(), vfsExe, vfsRoot);
+            uint64_t since = NowFileTime64(), t0 = GetTickCount64();
+            started = false;
+            if (!CreateProcessW(exe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT, env.data(), gameDir.c_str(), &si, &pi)) {
+                Die(wantUi, "Could not start " + A(exe) + " (error " + std::to_string(GetLastError()) + ")"); if (ev) CloseHandle(ev); spawnFailed = true; return 0;
+            }
+            CloseHandle(pi.hThread);
+            DWORD code = 0; bool killed = false, shown = false;
+            if (!guard) {
+                WaitForSingleObject(pi.hProcess, INFINITE);
+                GetExitCodeProcess(pi.hProcess, &code);
+            } else {
+                // The last (6th) start gets three times the limit before it is given up: a slow Mac must not be killed six
+                // times in a row when there is no further restart to gain.
+                const uint64_t limit = StartupLimitMs() * (retries >= kMaxStartRetries ? 3 : 1); uint64_t logTick = 0;
+                for (;;) {
+                    if (WaitForSingleObject(pi.hProcess, (DWORD)std::min<uint64_t>(500, limit / 4 + 1)) != WAIT_TIMEOUT) { GetExitCodeProcess(pi.hProcess, &code); break; }
+                    if (shown) continue;
+                    StartLog s = ReadStartLog(since);
+                    if (s == StartLog::Presented) { shown = true; continue; }   // from here on this start is never touched
+                    if (s == StartLog::None) continue;
+                    uint64_t now = GetTickCount64();
+                    if (!logTick) logTick = now;
+                    if (now - t0 < limit || now - logTick < limit / 2) continue;
+                    // past the limit the log can only say "not a hang" (Unknown: dialog, old mod, dedicated, ...): stop reading
+                    if (s != StartLog::Waiting) { shown = true; continue; }
+                    std::string gone = KillGameTree(exe, pi.dwProcessId, pi.hProcess);
+                    killed = true;
+                    Log("start-up guard: no first frame %llu s after the start; stopped %s", (unsigned long long)(limit / 1000), gone.c_str());
+                    break;
+                }
+            }
+            uint64_t ranMs = GetTickCount64() - t0;
+            started = ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+            if (ev) CloseHandle(ev);
+            CloseHandle(pi.hProcess);
+            if (killed) {
+                if (retries < kMaxStartRetries) { retries++; Log("start-up guard: starting the game again (%d/%d)", retries, kMaxStartRetries); continue; }
+                Log("start-up guard: %d starts failed, not restarting", retries + 1);
+                return 1;
+            }
+            Log("game ended: exit code %lu (0x%08lX) after %.1f s%s", (unsigned long)code, (unsigned long)code, ranMs / 1000.0,
+                started ? "" : " (before WinMain)");
+            if (guard && IsStartCrash(started, code, ranMs)) {
+                if (retries < kMaxStartRetries) {
+                    retries++;
+                    Log("start-up guard: the game crashed at start-up (0x%08lX after %.1f s); starting it again (%d/%d)", (unsigned long)code,
+                        ranMs / 1000.0, retries, kMaxStartRetries);
+                    continue;
+                }
+                Log("start-up guard: %d starts crashed, not retrying", retries + 1);
+            }
+            return (int)code;
+        }
     };
-    bool started = false;
-    int code = run(lan, started);
-    if (code == -1) return 1;
+    bool started = false, spawnFailed = false;
+    int code = run(lan, started, spawnFailed);
+    if (spawnFailed) return 1;
     if (!lan && !sp && !started) {
         // The Steam exe ended before WinMain: its SteamStub DRM refused to start (Steam not running / not logged in /
         // CoD2 not in this Steam account's library) after showing its own message. Offer LAN mode if possible.
         Log("the game ended before WinMain (exit %d): Steam start-up check failed", code);
         if (!retailExe.empty() && askLan("The Steam start-up check of Call of Duty 2 failed (Steam not running or not logged in, "
                                          "or Call of Duty 2 is not in this Steam account's library).")) {
-            code = run(true, started);
-            if (code == -1) return 1;
+            code = run(true, started, spawnFailed);
+            if (spawnFailed) return 1;
         } else if (retailExe.empty() && wantUi) {
             Die(true, std::string("The Steam start-up check of Call of Duty 2 failed.\n\n") + kNeedOwnership +
                       "Start Steam, log in and try again.");

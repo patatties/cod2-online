@@ -409,6 +409,7 @@ if (Want "selftest") {
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval decides on Windows, always IMMEDIATE under Wine"
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
+    Check ($st.Log -match "self-test: log readable while open: ok") "cod2online.log is readable by another process while the mod holds it open (start-up watchdogs)"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
     Check ($st.Log -match "mode: steam \(exe: Steam, COD2ONLINE_MODE=<unset>\)") "Steam exe without COD2ONLINE_MODE: steam mode"
     Show-Log $st.Log
@@ -654,6 +655,108 @@ if (Want "launcher") {
         Check ($m.Log -match "NOT the official 1\.3 file" -and $m.Log -match "mode: none") "a changed retail exe is never used"
         Remove-Item "$fake\CoD2MP_s_retail.exe", $rdir -Recurse -Force
     } else { Skip "retail exe detection ($RetailExe missing or not the official 1.3 file)" }
+
+    # (e) start-up guard under Wine (docs\LAUNCHER.md "Start-up guard under Wine"): a direct start (not started by the
+    # prelauncher) retries a start-up crash and ends and restarts a start that shows no first frame; Windows and dedicated
+    # servers are never touched. Simulated with COD2O_TEST_WINE=1 and a fake Wine registry key; the stand-in game
+    # (dummy_game.c) writes the mod log (DUMMY_LOGS) and exits with DUMMY_EXITS after DUMMY_RUN_MS.
+    Write-Host "== launcher: start-up guard under Wine (crash retry, first-frame watchdog)"
+    $gdir = Join-Path $lt "guard"; New-Item -ItemType Directory -Force $gdir | Out-Null
+    $wreg = "Software\CoD2OnlineSelftest\Wine"
+    $gsave = $TimeoutSec; $TimeoutSec = 30
+    function Guard-Case($name, $exits, $runMs, $logs, $extra, $gargs = "", [switch]$Child, [switch]$Stale) {
+        $c = Join-Path $gdir $name
+        if (Test-Path $c) { Remove-Item $c -Recurse -Force }
+        $fake2 = Join-Path $c "fake steam"; New-FakeSteam $fake2
+        Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") "$fake2\winedbg.exe"
+        $cache = Join-Path $c "cache"; $home2 = Join-Path $c "home"; New-Item -ItemType Directory -Force $home2 | Out-Null
+        $glog = Join-Path $home2 "cod2online.log"; $llog = Join-Path $c "launcher.log"
+        if ($Stale) {   # the log of an earlier, good run: it must not count for this start
+            [IO.File]::WriteAllText($glog, "[info] wine: running under Wine 11.23`n[info] framepacing: first frame presented via x`n")
+            (Get-Item $glog).LastWriteTime = (Get-Date).AddMinutes(-5)
+        }
+        $envv = @{ COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = $wreg; COD2O_TEST_GAMELOG = $glog; COD2ONLINE_HOME = $home2
+                   COD2O_LAUNCHER_LOG = $llog; DUMMY_EXITS = $exits; DUMMY_RUN_MS = "$runMs" }
+        if ($logs) { $envv["DUMMY_LOGS"] = $logs }
+        if ($Child) { $envv["DUMMY_CHILD"] = "1" }
+        foreach ($k in $extra.Keys) { $envv[$k] = $extra[$k] }
+        $r = Invoke-Hidden $pack "--no-ui --steam --no-update --cache-dir `"$cache`" --game-dir `"$fake2`" $gargs" $c $envv
+        $root = (Get-ChildItem $cache -Directory | Select-Object -First 1).FullName
+        return @{ Result = $r; Log = $(if (Test-Path $llog) { Get-Content $llog -Raw } else { "" })
+                  Runs = @(Get-Content "$root\runs.txt" -ErrorAction SilentlyContinue)
+                  Ended = @(Get-Content "$root\ended.txt" -ErrorAction SilentlyContinue) }
+    }
+    Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+    $av = "3221225477"
+    $t = Guard-Case "retry" "C0000005,C0000005,0" 300 "" @{} "+set test 1"
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 3 -and $t.Log -match "game ended: exit code 3221225477 \(0xC0000005\)" -and $t.Log -match "starting it again \(1/5\)" -and $t.Log -match "starting it again \(2/5\)" -and $t.Log -notmatch "not retrying") "two start-up crashes, third start works: 3 starts, exit 0 ($($t.Runs.Count) runs)"
+    Check (@($t.Runs | Select-Object -Unique).Count -eq 1 -and $t.Runs[0] -match "\+set test 1") "every restart uses the same arguments"
+    Check ($t.Log -match "wine: crash dialog disabled \(ShowCrashDialog=0\)" -and (Get-ItemProperty "HKCU:\$wreg\WineDbg").ShowCrashDialog -eq 0 -and $t.Log -match "start-up guard: on \(Wine\)") "Wine's crash dialog is switched off and the guard is logged"
+    $t = Guard-Case "reg2" "0" 300 "" @{}
+    Check ($t.Result -eq "exit:0" -and $t.Log -notmatch "crash dialog" -and $t.Log -match "start-up guard: on \(Wine\)") "crash dialog already off: nothing logged about it, guard still on"
+    $t = Guard-Case "exhausted" "C0000005" 300 "" @{}
+    Check ($t.Result -eq "exit:$av" -and $t.Runs.Count -eq 6 -and ([regex]::Matches($t.Log, "starting it again")).Count -eq 5 -and $t.Log -match "6 starts crashed, not retrying") "always crashing: 6 starts, the exit code is passed through, then stops ($($t.Runs.Count) runs)"
+    $t = Guard-Case "late" "C0000005" 1500 "" @{ COD2O_TEST_CRASH_WINDOW_MS = "500" }
+    Check ($t.Result -eq "exit:$av" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "starting it again") "a crash after the start-up window is not retried"
+    $t = Guard-Case "kill" "1,0" 300 "" @{}
+    Check ($t.Result -eq "exit:1" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "starting it again") "a killed start (exit 1) is not retried"
+    $t = Guard-Case "exitdialog" "FFFFFFFF,0" 300 "" @{}
+    Check ($t.Result -eq "exit:4294967295" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "starting it again") "exit(-1) after an error dialog (0xFFFFFFFF) is not treated as a crash"
+    $t = Guard-Case "winecode" "C0000029,0" 300 "" @{}
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Log -match "crashed at start-up \(0xC0000029" -and $t.Log -match "starting it again \(1/5\)") "under Wine another exception code (0xC0000029) in the window is retried too"
+    $t = Guard-Case "drm" "C0000005" 300 "" @{ DUMMY_DRM_FAIL = "1" }
+    Check ($t.Result -eq "exit:$av" -and $t.Runs.Count -eq 1 -and $t.Log -match "exit code 3221225477 \(0xC0000005\) after [\d.]+ s \(before WinMain\)" -and $t.Log -notmatch "starting it again") "a game that ends before WinMain (Steam DRM) is never retried"
+    $t = Guard-Case "prelauncher" "C0000005,C0000005,0" 300 "" @{ COD2O_FROM_PRELAUNCHER = "1" }
+    Check ($t.Result -eq "exit:$av" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "start-up guard: on") "a prelauncher session (COD2O_FROM_PRELAUNCHER=1) is left to the prelauncher: no guard, no retry"
+    $t = Guard-Case "prelauncher-hang" "0" 3000 "h" @{ COD2O_FROM_PRELAUNCHER = "1"; COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a prelauncher session without a frame is not watched by the launcher"
+    $t = Guard-Case "dedicated" "0" 3000 "h" @{ COD2O_TEST_STARTUP_MS = "1200" } "+set dedicated 1"
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "start-up guard: on|no first frame") "a dedicated server (+set dedicated 1) is never guarded: it shows no frame"
+    $t = Guard-Case "dedicated2" "0" 3000 "h" @{ COD2O_TEST_STARTUP_MS = "1200" } "+SET DEDICATED 2"
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "start-up guard: on") "dedicated is detected case-insensitively (+SET DEDICATED 2)"
+    $t = Guard-Case "presented" "0" 3000 "p" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a game that shows its first frame is never touched"
+    $t = Guard-Case "oldmod" "0" 3000 "o" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a log without the Wine line (old mod) is left alone"
+    $t = Guard-Case "nothooked" "0" 3000 "n" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a log saying Present was not hooked is left alone"
+    $t = Guard-Case "dedilog" "0" 3000 "D" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a log with a dedicated server command line (another process) is left alone"
+    $t = Guard-Case "engineerror" "0" 3000 "e" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a start showing an engine error dialog (engine error: in the log) is left alone"
+    $t = Guard-Case "msgbox" "0" 3000 "m" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a start showing a Windows message box (message box '...' in the log) is left alone"
+    $t = Guard-Case "nolog" "0" 3000 "-" @{ COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "no log of this run yet: left alone"
+    $t = Guard-Case "stale" "0" 3000 "-" @{ COD2O_TEST_STARTUP_MS = "1200" } "" -Stale
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "a good log of an earlier run is not used for this start"
+    # a hanging start: the log stays without a frame and the game starts winedbg.exe (DUMMY_CHILD); another, unrelated
+    # CoD2MP_s_retail.exe (like a server hosted from the same PC) must survive the clean-up
+    $other = Join-Path $gdir "other"; New-Item -ItemType Directory -Force $other | Out-Null
+    Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") "$other\CoD2MP_s_retail.exe"
+    $psi = New-Object System.Diagnostics.ProcessStartInfo "$other\CoD2MP_s_retail.exe"
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $other
+    $psi.EnvironmentVariables["DUMMY_EXITS"] = "0"; $psi.EnvironmentVariables["DUMMY_RUN_MS"] = "60000"
+    $op = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $t = Guard-Case "hang" "0" 6000 "h,p" @{ COD2O_TEST_STARTUP_MS = "2000" } "" -Child
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Ended.Count -eq 1 -and $t.Ended[0] -eq "game") "a hanging start is ended and started again; the second start shows its frame and runs on ($($t.Runs.Count) runs, $($t.Ended.Count) finished)"
+        Check ($t.Log -match "start-up guard: no first frame 2 s after the start; stopped CoD2MP_s\.exe, winedbg\.exe" -and $t.Log -match "starting the game again \(1/5\)") "the hang, the processes that were ended (game and winedbg) and the restart are logged"
+        Check (-not $op.HasExited) "another CoD2MP_s_retail.exe that is not part of the session keeps running"
+    } finally { if (-not $op.HasExited) { $op.Kill() } }
+    $t = Guard-Case "hangalways" "0" 6000 "h" @{ COD2O_TEST_STARTUP_MS = "1200" } "" -Child
+    Check ($t.Result -eq "exit:1" -and $t.Runs.Count -eq 6 -and $t.Ended.Count -eq 0 -and $t.Log -match "starting the game again \(5/5\)" -and $t.Log -match "6 starts failed, not restarting") "always hanging: 6 starts, then stops with exit 1 ($($t.Runs.Count) runs)"
+    # the last (6th) start gets three times the limit: a slow last start is not killed at the normal limit
+    $t = Guard-Case "lasthang" "0" 3000 "h" @{ COD2O_TEST_STARTUP_MS = "1200" } "" -Child
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 6 -and $t.Ended.Count -eq 1 -and ([regex]::Matches($t.Log, "no first frame")).Count -eq 5) "the last (6th) start gets 3x the limit: 5 restarts, the 6th runs on to its own exit ($($t.Runs.Count) runs, $($t.Ended.Count) finished)"
+    # not under Wine (Windows): nothing of it
+    Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+    $t = Guard-Case "notwine-crash" "C0000005" 300 "" @{ COD2O_TEST_WINE = "0" }
+    Check ($t.Result -eq "exit:$av" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "start-up guard|crash dialog|starting it again" -and -not (Test-Path "HKCU:\$wreg")) "not under Wine (Windows): no guard, no retry, no registry change"
+    $t = Guard-Case "notwine-hang" "0" 3000 "h" @{ COD2O_TEST_WINE = "0"; COD2O_TEST_STARTUP_MS = "1200" }
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "not under Wine (Windows): a start without a frame is not watched"
+    Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+    $TimeoutSec = $gsave
 }
 
 # ---------------------------------------------------------------- mod auto-update (offline, fake release feed on 127.0.0.1)

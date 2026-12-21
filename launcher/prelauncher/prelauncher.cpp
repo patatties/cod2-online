@@ -255,6 +255,7 @@ static bool StartSession(const Launch& L) {
     st.pin = PinnedChoice(); st.expectedMod = ExpectedMod(); st.gameExe = g_gameExe; st.exe = g_exe;
     SessionProc sp; DWORD err = 0;
     if (!BeginSession(st, sp, err)) { Status(Fmt("Could not start CoD2Online.exe (error %lu).", err)); RefreshSessions(); return false; }
+    sp.retries = L.retries;   // the last (6th) start gets a longer hang watchdog (WatchLimitMs)
     if (L.client) g_clientRunning++; else g_serverRunning++;
     std::thread([sp, L] {
         uint64_t ms = 0; bool hung = false; DWORD code = FinishSession(sp, &ms, L.client ? &hung : nullptr);
@@ -1073,7 +1074,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         RefreshSessions(); UpdateInfo();
         if (g_tabSel == 4 && !SettingsLocked()) SettingsRefresh();   // the game wrote its settings when it exited
         bool startFail = d->hung || IsStartCrash(d->client, d->code, d->ranMs);
-        std::string what = d->hung ? Fmt("session %s did not reach the main menu in %llu s", A(d->dir).c_str(), StartupLimitMs() / 1000)
+        std::string what = d->hung ? Fmt("session %s did not reach the main menu in %llu s", A(d->dir).c_str(), WatchLimitMs(d->launch.retries) / 1000)
                                    : Fmt("session %s ended in a crash after %llu s", A(d->dir).c_str(), d->ranMs / 1000);
         if (startFail && d->launch.retries < kMaxStartRetries) {   // same start again, as a new session; the window stays as it is
             Launch again = d->launch; again.retries++;

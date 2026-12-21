@@ -33,8 +33,12 @@
 //   memset: <elapsed> s, <calls> calls, <MB> MB zeroed, <ms> ms inside; top: <size> B x<count>, ...
 //   memset: 20 s, 12345 calls, 1532.4 MB zeroed, 8123 ms inside; top: 4352 B x8000, 1048576 B x40, 65536 B x12
 //   (when sizes did not fit the table, the top list ends with ", other x<count>")
-//   (while calls are inside a fill, the line ends with "; in progress: <n> call(s) (<size> B)", the size of the
-//    most recently started one: a stuck memset keeps printing its line every 10 s with this suffix)
+//   (while calls are inside a fill, the line ends with "; in progress: <n> call(s) (<size> B at <ptr>, <ms> ms)":
+//    the size, destination pointer and elapsed milliseconds of the most recently started one, so a stuck memset
+//    keeps printing its line every 10 s with this suffix and a growing time)
+//   memset: slow call, <size> B at <ptr>, still running after <ms> ms
+//   (one line, the first time the most recently started call has been inside a fill for 2 s; the timer thread polls
+//    every 250 ms while a call is in flight, so this appears right after the 2 s instead of at the next 10 s line)
 //
 //   <elapsed>  seconds since the redirect was installed (integer, rounded down; 10, 20, ... while calls keep
 //              coming, or later when nothing was called in the skipped 10 s window)
@@ -45,6 +49,9 @@
 //              includes the second __rdtsc() read, not the bookkeeping after it.
 //   top        up to 6 exact sizes with the highest call count since install (count descending, size ascending):
 //              "<size> B x<count>"; "other" only when non-zero = calls whose size found no free table slot.
+//   <ptr>      destination pointer of the most recently started call, 8 uppercase hex digits with 0x prefix
+//   <ms>       for the in-progress suffix and the slow-call line: TSC time since that call entered its fill, in
+//              milliseconds (same calibration as <ms> above)
 //
 // The counters are cumulative, so the rate follows from two consecutive lines (delta MB / delta s, and
 // MB zeroed / ms inside for the fill speed itself). The line appears only while COD2O_MSVCRT_MEMSET is set; a run
@@ -87,6 +94,10 @@ static volatile __int64 g_other = 0;     // calls whose size found no free slot
 static unsigned __int64 g_tscPerMs = 0;  // TSC cycles per millisecond, calibrated once
 static volatile LONG g_inflight = 0;       // calls currently inside a fill (0 .. threads)
 static volatile LONG g_inflightBytes = 0;  // size of the most recently started one (for a stuck call)
+static volatile LONG g_inflightDst = 0;    // destination pointer of the most recently started one
+static volatile __int64 g_inflightStart = 0;       // __rdtsc() when the most recently started one entered the fill
+static volatile __int64 g_slowReportedStart = 0;   // start TSC of the call already reported as slow
+static const unsigned long long kSlowCallMs = 2000;  // report a call once it has been inside a fill this long
 
 // 64-bit atomics on x86: MSVC's x86 <intrin.h> only has _InterlockedCompareExchange64, so the counters use a
 // cmpxchg8b loop (no soft/hardware lock around it, no library call).
@@ -172,14 +183,23 @@ static __int64 sizeCount(size_t size) {
     return -1;
 }
 
+// In-progress marker of a starting call: size, destination pointer and start TSC, then the in-flight count. The
+// timer thread reads the triplet when g_inflight > 0, so the fields are written first. With overlapping calls the
+// last start wins; the marker is there to find a stuck call, it is not an exact per-call record. No lock, no CRT.
+static inline void beginCall(void* dst, size_t bytes, unsigned __int64 t0) {
+    InterlockedExchange(&g_inflightBytes, bytes > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<LONG>(bytes));
+    InterlockedExchange(&g_inflightDst, static_cast<LONG>(reinterpret_cast<uintptr_t>(dst)));
+    storeCounter(&g_inflightStart, static_cast<__int64>(t0));
+    InterlockedIncrement(&g_inflight);
+}
+
 // Variant 1 (COD2O_MSVCRT_MEMSET=1): rep stosb / rep stosd. __stosb/__stosd are compiler intrinsics, never a
 // memset call, so the compiler cannot turn this function into a recursive memset either. No logging and no CRT
 // calls in here: log_info() or the static CRT may use memset themselves.
 static void* __cdecl ownMemsetRep(void* dst, int value, size_t count) {
     const size_t bytes = count;
-    InterlockedIncrement(&g_inflight);
-    InterlockedExchange(&g_inflightBytes, bytes > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<LONG>(bytes));
     const unsigned __int64 t0 = __rdtsc();
+    beginCall(dst, bytes, t0);
     unsigned char* p = static_cast<unsigned char*>(dst);
     unsigned char b = static_cast<unsigned char>(value);
 
@@ -214,9 +234,8 @@ static void* __cdecl ownMemsetRep(void* dst, int value, size_t count) {
 // compiler turns a loop back into a call to memset (MSVC /O2 did that with the tail loop).
 static void* __cdecl ownMemsetWords(void* dst, int value, size_t count) {
     const size_t bytes = count;
-    InterlockedIncrement(&g_inflight);
-    InterlockedExchange(&g_inflightBytes, bytes > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<LONG>(bytes));
     const unsigned __int64 t0 = __rdtsc();
+    beginCall(dst, bytes, t0);
     volatile unsigned char* p = static_cast<volatile unsigned char*>(dst);
     unsigned char b = static_cast<unsigned char>(value);
 
@@ -265,9 +284,8 @@ static void __declspec(naked) __cdecl sse2Body(unsigned char* p, size_t blocks, 
 // memset call (which would jump straight back here).
 static void* __cdecl ownMemsetSse2(void* dst, int value, size_t count) {
     const size_t bytes = count;
-    InterlockedIncrement(&g_inflight);
-    InterlockedExchange(&g_inflightBytes, bytes > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<LONG>(bytes));
     const unsigned __int64 t0 = __rdtsc();
+    beginCall(dst, bytes, t0);
     unsigned char* p = static_cast<unsigned char*>(dst);
     const unsigned char b = static_cast<unsigned char>(value);
 
@@ -320,6 +338,31 @@ static void appendText(char* buf, size_t cap, size_t* len, const char* text) {
     buf[*len] = 0;
 }
 
+// Milliseconds the most recently started in-progress call has been inside its fill (0 when none / unknown).
+static unsigned long long inflightElapsedMs() {
+    const unsigned long long start = static_cast<unsigned long long>(readCounter(&g_inflightStart));
+    if (!start) return 0;
+    const unsigned long long now = __rdtsc();
+    const unsigned long long perMs = g_tscPerMs ? g_tscPerMs : 1;
+    return now >= start ? (now - start) / perMs : 0;
+}
+
+// One 'memset: slow call' line the first time the most recently started call has been inside a fill for
+// kSlowCallMs. Called by the timer thread; the self-test calls it once by hand with an artificial 5 s old call.
+static void checkSlowCall() {
+    if (InterlockedCompareExchange(&g_inflight, 0, 0) <= 0) return;
+    const unsigned long long start = static_cast<unsigned long long>(readCounter(&g_inflightStart));
+    if (!start || start == static_cast<unsigned long long>(readCounter(&g_slowReportedStart))) return;
+    const unsigned long long perMs = g_tscPerMs ? g_tscPerMs : 1;
+    const unsigned long long now = __rdtsc();
+    if (now < start || now - start < kSlowCallMs * perMs) return;
+    storeCounter(&g_slowReportedStart, static_cast<__int64>(start));
+    const LONG bytes = InterlockedCompareExchange(&g_inflightBytes, 0, 0);
+    const LONG dst = InterlockedCompareExchange(&g_inflightDst, 0, 0);
+    log_info("memset: slow call, %ld B at 0x%08lX, still running after %llu ms", bytes, static_cast<unsigned long>(dst),
+             (now - start) / perMs);
+}
+
 static void logStatsLine(unsigned long long elapsedSec) {
     const __int64 calls = readCounter(&g_calls);
     const __int64 bytes = readCounter(&g_bytes);
@@ -368,31 +411,41 @@ static void logStatsLine(unsigned long long elapsedSec) {
     if (!len) appendText(list, sizeof(list), &len, "-");
 
     const LONG inFlight = InterlockedCompareExchange(&g_inflight, 0, 0);
-    char progress[96];
+    char progress[128];
     progress[0] = 0;
     if (inFlight > 0) {
         const LONG inFlightBytes = InterlockedCompareExchange(&g_inflightBytes, 0, 0);
-        _snprintf_s(progress, sizeof(progress), _TRUNCATE, "; in progress: %ld call%s (%ld B)", inFlight,
-                    inFlight == 1 ? "" : "s", inFlightBytes);
+        const LONG inFlightDst = InterlockedCompareExchange(&g_inflightDst, 0, 0);
+        _snprintf_s(progress, sizeof(progress), _TRUNCATE, "; in progress: %ld call%s (%ld B at 0x%08lX, %llu ms)",
+                    inFlight, inFlight == 1 ? "" : "s", inFlightBytes, static_cast<unsigned long>(inFlightDst),
+                    inflightElapsedMs());
     }
 
     log_info("memset: %llu s, %lld calls, %.1f MB zeroed, %lld ms inside; top: %s%s", elapsedSec, calls, mb, ms,
              list, progress);
 }
 
-// One line every 10 s while memset was called since the previous line, or while a call is still inside a fill (a
-// stuck memset). Started only with the redirect installed; exits with the process. `param` is the GetTickCount64()
-// value taken at install.
+// Timer thread: wakes 4 times a second so a call that is still inside a fill after 2 s is reported right away
+// (checkSlowCall), and writes one 'memset:' statistics line every 10 s while memset was called since the previous
+// line, or while a call is still inside a fill (a stuck memset). Started only with the redirect installed; exits
+// with the process. `param` is the GetTickCount64() value taken at install.
 static DWORD WINAPI statsThread(void* param) {
     const ULONGLONG start = static_cast<ULONGLONG>(reinterpret_cast<ULONG_PTR>(param));
     __int64 lastCalls = 0;
+    ULONGLONG nextStatsMs = 10000;
     for (;;) {
-        Sleep(10000);
+        Sleep(250);
+        checkSlowCall();
+        const ULONGLONG elapsed = GetTickCount64() - start;
+        if (elapsed < nextStatsMs) continue;
+        while (nextStatsMs + 10000 <= elapsed) nextStatsMs += 10000;   // thread was held up: no burst of old lines
+        const ULONGLONG statsMs = nextStatsMs;
+        nextStatsMs += 10000;
         const __int64 calls = readCounter(&g_calls);
         const LONG inFlight = InterlockedCompareExchange(&g_inflight, 0, 0);
         if (calls == lastCalls && inFlight == 0) continue;
         lastCalls = calls;
-        logStatsLine(static_cast<unsigned long long>((GetTickCount64() - start) / 1000));
+        logStatsLine(static_cast<unsigned long long>(statsMs / 1000));
     }
 }
 
@@ -520,6 +573,9 @@ void selfTest() {
     storeCounter(&g_other, 0);
     InterlockedExchange(&g_inflight, 0);
     InterlockedExchange(&g_inflightBytes, 0);
+    InterlockedExchange(&g_inflightDst, 0);
+    storeCounter(&g_inflightStart, 0);
+    storeCounter(&g_slowReportedStart, 0);
     for (size_t i = 0; i < kSizeSlots; i++) {
         g_sizes[i].key = 0;
         g_sizes[i].count = 0;
@@ -555,12 +611,19 @@ void selfTest() {
                   "4194341 B x3, got %lld / %lld / %lld / %lld / %lld)", wantCalls, wantBytes, gotCalls, gotBytes,
                   gotOther, size33, size4m);
     logStatsLine(0);   // the periodic 'memset:' line from the self-test fills (elapsed 0 s)
-    // The same line with a call inside a fill: the suffix a stuck memset prints every 10 s.
+    // A call inside a fill: the slow-call line (after 2 s) and the line with the in-progress suffix (size,
+    // destination, elapsed) that a stuck memset prints every 10 s. Artificial 5 s old call at 0x0EA52D00.
     InterlockedExchange(&g_inflight, 1);
     InterlockedExchange(&g_inflightBytes, 4352);
+    InterlockedExchange(&g_inflightDst, static_cast<LONG>(0x0EA52D00));
+    storeCounter(&g_inflightStart, static_cast<__int64>(__rdtsc() - 5000ull * g_tscPerMs));
+    checkSlowCall();
     logStatsLine(0);
     InterlockedExchange(&g_inflight, 0);
     InterlockedExchange(&g_inflightBytes, 0);
+    InterlockedExchange(&g_inflightDst, 0);
+    storeCounter(&g_inflightStart, 0);
+    storeCounter(&g_slowReportedStart, 0);
 
     HMODULE msvcrt = GetModuleHandleA("msvcrt.dll");
     void* target = msvcrt ? reinterpret_cast<void*>(GetProcAddress(msvcrt, "memset")) : nullptr;

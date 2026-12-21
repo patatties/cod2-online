@@ -265,18 +265,24 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   (integer; includes the second read, not the bookkeeping); `top:` the 6 most frequent exact sizes since
   install (count descending, then size ascending) as `<size> B x<count>`; `, other x<count>` is appended only
   when sizes overflowed the table. While calls are inside a fill the line ends with
-  `; in progress: <n> call(s) (<size> B)` (the size of the most recently started one): the timer also logs when
-  no call finished since the last line, so a stuck memset keeps printing its line every 10 s with this suffix
-  (calls unchanged, elapsed growing). A quiet stretch with no calls and nothing in progress logs nothing (the
-  next line's second count is then larger than +10). The values are cumulative, so the rate comes from two
+  `; in progress: <n> call(s) (<size> B at <ptr>, <ms> ms)`: the size, destination pointer (`0x%08lX`) and
+  elapsed milliseconds of the most recently started one. The timer also logs when no call finished since the
+  last line, so a stuck memset keeps printing its line every 10 s with this suffix (calls unchanged, elapsed and
+  in-progress ms growing). The timer thread wakes every 250 ms while running (to watch the in-progress call); the
+  statistics line itself still comes every 10 s. The first time the most recently started call has been inside a
+  fill for 2 s the timer logs one line `memset: slow call, <size> B at <ptr>, still running after <ms> ms` (once
+  per call, so it shows up right away instead of at the next 10 s line). A quiet stretch with no calls and nothing
+  in progress logs nothing (the next line's second count is then larger than +10). The values are cumulative, so the rate comes from two
   consecutive lines (delta MB / delta s) and the fill speed from MB zeroed / ms inside. Example from the
   self-test (all three fills; the ms value depends on the machine): `memset: 0 s, 3495 calls, 24.1 MB zeroed,
   1 ms inside; top: 33 B x807, 0 B x39, 1 B x39, 2 B x39, 3 B x39, 4 B x39`.
 * Self-test: `self-test: own memset ok (rep stos, 4-byte stores and SSE2 16-byte stores: sizes 0-64 B and odd
   sizes to 384 B, offsets 0-31, all 256 byte values, 4 MB + 37 B)`,
   `self-test: own memset counters ok (3495 calls, 25306224 bytes, top 6 sizes, 0 other; 33 B x807, 4194341 B
-  x3)`, a `memset: 0 s, ...` line, a second one ending in `; in progress: 1 call (4352 B)` (the suffix of a
-  stuck call) and `self-test: msvcrt!memset at ... (redirect target for COD2O_MSVCRT_MEMSET=1|2|3)`.
+  x3)`, a `memset: 0 s, ...` line, a second one ending in `; in progress: 1 call (4352 B at 0x0EA52D00, <ms> ms)`
+  (the suffix of a stuck call, from an artificial 5 s old call), `memset: slow call, 4352 B at 0x0EA52D00, still
+  running after <ms> ms` (the slow-call line) and `self-test: msvcrt!memset at ... (redirect target for
+  COD2O_MSVCRT_MEMSET=1|2|3)`.
   Test: `tests\run_background_test.ps1 -Mode selftest`; `-Mode fpslog` runs a real game with
   `COD2O_MSVCRT_MEMSET=1` (`rep stos`), `2` (`4-byte stores`) and `3` (SSE2, in the `+map mp_toujane` run with
   `COD2O_TESTMENU=1` + `COD2O_PROFILE=1`): each must log the redirect, and the `=3` run must log a `memset:`

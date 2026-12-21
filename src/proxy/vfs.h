@@ -7,4 +7,5 @@
 namespace vfs {
 void install();          // called from modInit: reads COD2ONLINE_VFS_EXE/ROOT, opens the archive, patches the IAT
 bool active();
+void LogStats(const char* why);   // logs the cumulative "vfs: N virtual opens (hooks ...)" line; no-op without the VFS
 } // namespace vfs

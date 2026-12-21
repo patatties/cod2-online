@@ -927,13 +927,13 @@ if (Want "prelauncher") {
         $av = "3221225477"; $retryRx = "ended in a crash after \d+ s; retrying"
         $t = Retry-Case "ok" "C0000005,C0000005,0" 300 "" @{}
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 3 -and $t.Exits -eq "$av,$av,0") "two start-up crashes, third start works: 3 sessions (exit codes $($t.Exits))"
-        Check ($t.Log -match "$retryRx \(1/2\)" -and $t.Log -match "$retryRx \(2/2\)" -and $t.Log -notmatch "not retrying") "both restarts are in prelauncher.log"
+        Check ($t.Log -match "$retryRx \(1/5\)" -and $t.Log -match "$retryRx \(2/5\)" -and $t.Log -notmatch "not retrying") "both restarts are in prelauncher.log"
         Check (@($t.Runs | Select-Object -Unique).Count -eq 1 -and $t.Runs[0] -match "\+set r_fullscreen 1") "every restart uses the same arguments"
-        Check ($t.Sys[0] -match "starting it again \(1/2\)" -and $t.Sys[1] -match "starting it again \(2/2\)" -and $t.Sys[2] -notmatch "starting it again") "system.txt of each crashed session mentions the restart"
+        Check ($t.Sys[0] -match "starting it again \(1/5\)" -and $t.Sys[1] -match "starting it again \(2/5\)" -and $t.Sys[2] -notmatch "starting it again") "system.txt of each crashed session mentions the restart"
         $t = Retry-Case "late" "C0000005" 1500 "" @{ COD2O_TEST_CRASH_WINDOW_MS = "500" }
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq $av -and $t.Log -notmatch "retrying") "a crash after the start-up window is not retried"
         $t = Retry-Case "exhausted" "C0000005" 300 "" @{}
-        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 3 -and $t.Exits -eq "$av,$av,$av" -and $t.Log -match "3 starts crashed, not retrying") "stops after 2 restarts and reports it"
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 6 -and $t.Exits -eq "$av,$av,$av,$av,$av,$av" -and $t.Log -match "6 starts crashed, not retrying") "stops after 5 restarts and reports it"
         $t = Retry-Case "dedicated" "C0000005" 300 "host_dedicated=1`r`nhost_selfjoin=0`r`n" @{ COD2O_TEST_START = "host" }
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Runs[0] -match "\+set dedicated" -and $t.Log -notmatch "retrying") "a dedicated server is not retried"
         $t = Retry-Case "host" "C0000005,0" 300 "host_dedicated=0`r`n" @{ COD2O_TEST_START = "host" }

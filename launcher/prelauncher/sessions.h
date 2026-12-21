@@ -262,7 +262,7 @@ struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0, tick = 0
 // Start-up crash: a client that dies with an access violation within seconds. Under Wine on Apple Silicon that happens on about half
 // of the starts (Wine bug 60494, docs\FIXES.md row 26) and a new start usually works, so the prelauncher starts the game again. A crash
 // later in the game is a real one and is never retried.
-static const int kMaxStartRetries = 2;
+static const int kMaxStartRetries = 5;   // 6 starts; the Mac/Wine start-up crash (WineHQ 60494) is random, ~half fail
 static uint64_t StartCrashWindowMs() { ws t = EnvVar(L"COD2O_TEST_CRASH_WINDOW_MS"); return t.empty() ? 20000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
 static bool IsStartCrash(bool client, DWORD code, uint64_t ms) { return client && code == 0xC0000005ul && ms < StartCrashWindowMs(); }
 

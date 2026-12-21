@@ -257,7 +257,14 @@ struct SessionStart {
     std::string kind, mode, pin, expectedMod; std::vector<ws> args; bool debug = true;
     ws gameExe; GameExeInfo exe;
 };
-struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0; };
+struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0, tick = 0; };
+
+// Start-up crash: a client that dies with an access violation within seconds. Under Wine on Apple Silicon that happens on about half
+// of the starts (Wine bug 60494, docs\FIXES.md row 26) and a new start usually works, so the prelauncher starts the game again. A crash
+// later in the game is a real one and is never retried.
+static const int kMaxStartRetries = 2;
+static uint64_t StartCrashWindowMs() { ws t = EnvVar(L"COD2O_TEST_CRASH_WINDOW_MS"); return t.empty() ? 20000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
+static bool IsStartCrash(bool client, DWORD code, uint64_t ms) { return client && code == 0xC0000005ul && ms < StartCrashWindowMs(); }
 
 static std::string NowText() { SYSTEMTIME t; GetLocalTime(&t); return Fmt("%04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond); }
 static ws NewSessionDir() {
@@ -299,7 +306,7 @@ static bool BeginSession(const SessionStart& st, SessionProc& out, DWORD& err) {
     std::vector<wchar_t> env = SessionEnv(dir, st.debug);
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {};
     std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);
-    out.dir = dir; out.since = NowFileTime();
+    out.dir = dir; out.since = NowFileTime(); out.tick = GetTickCount64();
     // CREATE_NO_WINDOW: CoD2Online.exe is a GUI exe (no effect); a console stand-in (tests) must never get a console window, which
     // Windows Terminal would open on the user's desktop even from a hidden test desktop.
     if (!CreateProcessW(st.gameExe.c_str(), cl.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env.data(), DirOf(st.gameExe).c_str(), &si, &pi)) {
@@ -308,9 +315,11 @@ static bool BeginSession(const SessionStart& st, SessionProc& out, DWORD& err) {
     }
     CloseHandle(pi.hThread); out.proc = pi.hProcess; return true;
 }
-// Waits for CoD2Online.exe (which waits for the game), collects the logs and records the result. Returns the exit code.
-static DWORD FinishSession(const SessionProc& sp) {
+// Waits for CoD2Online.exe (which waits for the game), collects the logs and records the result. Returns the exit code;
+// ranMs = how long the process ran.
+static DWORD FinishSession(const SessionProc& sp, uint64_t* ranMs = nullptr) {
     WaitForSingleObject(sp.proc, INFINITE); DWORD code = 0; GetExitCodeProcess(sp.proc, &code); CloseHandle(sp.proc);
+    if (ranMs) *ranMs = GetTickCount64() - sp.tick;
     CollectSessionLogs(sp.dir, sp.since);
     std::string end = NowText(); ws ini = sp.dir + L"\\session.ini";
     AppendText(sp.dir + L"\\system.txt", Fmt("\r\nEnd: %s, exitcode %lu (0x%08lX)\r\n", end.c_str(), code, code));

@@ -56,6 +56,15 @@ Newest 30 sessions are kept. The prelauncher's own log: `logs\prelauncher.log` (
 
 After a session that did not end with 0 (or 3, not started) the prelauncher asks whether to send feedback; yes opens the FEEDBACK tab with that session selected (nothing is sent without the preview and OK).
 
+### Restart after a start-up crash
+A client start (PLAY, JOIN, connect, Steam lobby, host with client) that ends with 0xC0000005 within 20 s is started again with the
+same arguments, at most 2 times, each as its own session. Reason: Wine on Apple Silicon crashes on about half of the starts
+(`docs\FIXES.md` row 26). Dedicated servers, other exit codes and crashes later in the game are never retried. `prelauncher.log`:
+`session <dir> ended in a crash after 4 s; retrying (1/2)`, and after the last one `...; 3 starts crashed, not retrying`; the status line
+and the crashed session's `system.txt` say it too. The feedback question only comes after the last attempt. The 20 s run from the start of
+CoD2Online.exe, so a first start that also downloads an update can fall outside it.
+Tests: `COD2O_TEST_CRASH_WINDOW_MS` (another limit), `COD2O_TEST_START=host` (skip-window start presses HOST).
+
 ## Discord
 Upload = one webhook message: summary (who, session, result, versions, the description) + the files as attachments
 (`multipart/form-data`, `payload_json` + `files[n]`, `?wait=true`). Discord allows 10 MB per message: above 8 MB in total the

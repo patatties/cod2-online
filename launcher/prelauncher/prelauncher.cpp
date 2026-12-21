@@ -51,6 +51,7 @@ static int g_tabSel = 0;
 static HWND H(int id) { return GetDlgItem(g_hwnd, id); }
 static std::vector<ws> g_myArgs;
 static bool g_noUpdate = false, g_quitting = false, g_autoplay = false;
+static bool g_testHost = false;   // tests: COD2O_TEST_START=host, the skip-window start presses HOST instead of PLAY
 static ws g_shotFile;   // tests: COD2O_SCREENSHOT
 
 static ws g_gameExe; static GameExeInfo g_exe;
@@ -180,8 +181,8 @@ static void FeedThread() {
 }
 
 // ------------------------------------------------------------------ sessions (starting CoD2Online.exe)
-struct Launch { std::string kind; std::vector<ws> args; bool client = true; };
-struct SessionDone { ws dir; DWORD code; bool client; bool started; std::string kind; };
+struct Launch { std::string kind; std::vector<ws> args; bool client = true; int retries = 0; };   // retries: automatic restarts so far (start-up crash)
+struct SessionDone { ws dir; DWORD code; bool client; bool started; std::string kind; Launch launch; uint64_t ranMs; };
 
 static std::vector<ws> SplitArgs(const ws& s) {
     std::vector<ws> r; if (s.empty()) return r; int n = 0;
@@ -251,8 +252,8 @@ static bool StartSession(const Launch& L) {
     if (!BeginSession(st, sp, err)) { Status(Fmt("Could not start CoD2Online.exe (error %lu).", err)); RefreshSessions(); return false; }
     if (L.client) g_clientRunning++; else g_serverRunning++;
     std::thread([sp, L] {
-        DWORD code = FinishSession(sp);
-        PostMessageW(g_hwnd, WM_APP_SESSION_DONE, 0, (LPARAM)new SessionDone{sp.dir, code, L.client, true, L.kind});
+        uint64_t ms = 0; DWORD code = FinishSession(sp, &ms);
+        PostMessageW(g_hwnd, WM_APP_SESSION_DONE, 0, (LPARAM)new SessionDone{sp.dir, code, L.client, true, L.kind, L, ms});
     }).detach();
     PruneSessions(30); RefreshSessions(); UpdateInfo();
     if (L.client) { Status(W("Game started (" + L.kind + "). Logs go to this session's folder.")); if (IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_MINIMIZE); }
@@ -876,11 +877,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SessionDone* d = (SessionDone*)l;
         if (d->client) g_clientRunning = std::max(0, g_clientRunning - 1); else g_serverRunning = std::max(0, g_serverRunning - 1);
         RefreshSessions(); UpdateInfo();
+        bool startCrash = IsStartCrash(d->client, d->code, d->ranMs);
+        if (startCrash && d->launch.retries < kMaxStartRetries) {   // same start again, as a new session; the window stays as it is
+            Launch again = d->launch; again.retries++;
+            std::string msg = Fmt("The game crashed at start-up; starting it again (%d/%d) ...", again.retries, kMaxStartRetries);
+            Log("session %s ended in a crash after %llu s; retrying (%d/%d)", A(d->dir).c_str(), d->ranMs / 1000, again.retries, kMaxStartRetries);
+            AppendText(d->dir + L"\\system.txt", msg + "\r\n");
+            if (StartSession(again)) { Status(msg); delete d; return 0; }
+        }
         std::string res = ExitText(d->code, true);
         bool problem = d->code != 0 && d->code != 3;
-        if (g_autoplay && d->client && !(problem && Checked(IDC_ASKCRASH))) { delete d; g_quitting = true; DestroyWindow(h); return 0; }   // skip-window start: done
+        if (startCrash && d->launch.retries >= kMaxStartRetries) Log("session %s ended in a crash after %llu s; %d starts crashed, not retrying", A(d->dir).c_str(), d->ranMs / 1000, d->launch.retries + 1);
+        if (g_autoplay && (d->client || g_testHost) && !(problem && Checked(IDC_ASKCRASH))) { delete d; g_quitting = true; DestroyWindow(h); return 0; }   // skip-window start: done
         if (d->client) { if (!IsWindowVisible(h)) ShowMain(); else { ShowWindow(h, SW_RESTORE); FlashWindow(h, TRUE); } }
-        Status(W("Session ended (" + d->kind + "): " + res + "."));
+        if (startCrash && d->launch.retries) Status(Fmt("The game crashed at start-up %d times in a row (%s): %s. Press PLAY to try again.", d->launch.retries + 1, d->kind.c_str(), res.c_str()));
+        else Status(W("Session ended (" + d->kind + "): " + res + "."));
         if (problem && Checked(IDC_ASKCRASH)) {
             ws q = W("The game stopped: " + res + ".\n\nOpen FEEDBACK to send this session's debug logs to the CoD2 Online Discord?\n"
                      "(You see exactly what is sent before it goes.)");
@@ -995,7 +1006,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     // "Skip this window": start the game straight away with the saved settings (window stays hidden; Shift shows it).
     bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     g_autoplay = Checked(IDC_SKIP) && !shift && g_exe.exists && g_shotFile.empty();
-    if (g_autoplay) { Log("skip window: starting the game directly (hold Shift to see the prelauncher)"); Play(); if (!g_clientRunning) ShowMain(); }
+    g_testHost = EnvVar(L"COD2O_TEST_START") == L"host";
+    if (g_autoplay) { Log("skip window: starting the game directly (hold Shift to see the prelauncher)"); if (g_testHost) StartHost(); else Play(); if (!g_clientRunning && !g_serverRunning) ShowMain(); }
     else if (testMode) { ShowWindow(g_hwnd, SW_SHOWNOACTIVATE); UpdateWindow(g_hwnd); }
     else { ShowWindow(g_hwnd, show == SW_HIDE ? SW_SHOWNORMAL : show); UpdateWindow(g_hwnd); }
     if (!g_exe.exists) Status(L"CoD2Online.exe not found. Put the prelauncher next to CoD2Online.exe or pick it with OTHER EXE....");

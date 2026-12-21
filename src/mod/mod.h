@@ -20,7 +20,7 @@ namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); 
 namespace mod_menucursor  { void install(); }
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
 struct IDirect3D9;
-namespace mod_framepacing { void install(); void onDirect3D(IDirect3D9* d3d); }  // vsync fix + fps/frame-time log (framepacing.cpp)
+namespace mod_framepacing { void install(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */ }  // vsync fix + fps/frame-time log (framepacing.cpp)
 namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 
 // True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are

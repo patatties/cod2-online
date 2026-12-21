@@ -24,6 +24,7 @@
 #include <math.h>
 
 #include "mod.h"
+#include "d3dguard.h"
 #include "../core/log.h"
 #include "../game/cod2.h"
 #include "../game/hooks.h"
@@ -391,6 +392,18 @@ static bool hookVtableSlot(void** vt, int slot, void* hook, void** original) {
 
 static void hookDevice(IDirect3DDevice9* dev);
 
+// Entry line of CreateDevice/Reset: the parameters as the renderer passed them, before anything of ours runs.
+static void logEnter(const char* call, const D3DPRESENT_PARAMETERS* pp, HWND focus) {
+    if (!pp) {
+        log_info("framepacing: %s enter: no present parameters", call);
+        return;
+    }
+    log_info("framepacing: %s enter: Windowed=%d PresentationInterval=0x%08X BackBuffer=%ux%u fmt=%d SwapEffect=%d "
+             "Flags=0x%lX hDeviceWindow=%p focus=%p",
+             call, (int)pp->Windowed, pp->PresentationInterval, pp->BackBufferWidth, pp->BackBufferHeight,
+             (int)pp->BackBufferFormat, (int)pp->SwapEffect, pp->Flags, pp->hDeviceWindow, focus);
+}
+
 static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND hwnd, DWORD flags,
                                                   D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
     const D3dHook* h = findD3dHook(d3d);
@@ -400,17 +413,24 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     }
     if (g_d3dDepth > 0) return h->create(d3d, adapter, type, hwnd, flags, pp, out);  // wrapper -> real object
     g_d3dDepth++;
-    logDvars("create");
-    logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
-    adjustMaxFps();
-    fixPresentParms("device create", pp);
+    logEnter("CreateDevice", pp, hwnd);
+    d3dguard::step("CreateDevice: display log", [&] {
+        logDvars("create");
+        logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
+    });
+    d3dguard::step("CreateDevice: vsync fix", [&] {
+        adjustMaxFps();
+        fixPresentParms("device create", pp);
+    });
     HRESULT hr = h->create(d3d, adapter, type, hwnd, flags, pp, out);
     g_d3dDepth--;
-    logEffective("device create", (SUCCEEDED(hr) && out) ? *out : NULL, hr);
-    if (SUCCEEDED(hr) && out && *out) {
-        logVsyncHint(hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL), g_reqWindowed, g_reqInterval);
-        hookDevice(*out);
-    }
+    log_info("framepacing: CreateDevice -> hr=0x%08X", (unsigned)hr);
+    d3dguard::step("CreateDevice: result log", [&] {
+        logEffective("device create", (SUCCEEDED(hr) && out) ? *out : NULL, hr);
+        if (SUCCEEDED(hr) && out && *out)
+            logVsyncHint(hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL), g_reqWindowed, g_reqInterval);
+    });
+    if (SUCCEEDED(hr) && out && *out) d3dguard::step("CreateDevice: device hooks", [&] { hookDevice(*out); });
     return hr;
 }
 
@@ -419,12 +439,16 @@ static HRESULT STDMETHODCALLTYPE hookReset(IDirect3DDevice9* dev, D3DPRESENT_PAR
     if (!h) return D3DERR_INVALIDCALL;
     if (g_d3dDepth > 0) return h->reset(dev, pp);
     g_d3dDepth++;
-    logDvars("reset");
-    adjustMaxFps();
-    fixPresentParms("device reset", pp);
+    logEnter("Reset", pp, NULL);
+    d3dguard::step("Reset: vsync fix", [&] {
+        logDvars("reset");
+        adjustMaxFps();
+        fixPresentParms("device reset", pp);
+    });
     HRESULT hr = h->reset(dev, pp);
     g_d3dDepth--;
-    logEffective("device reset", dev, hr);
+    log_info("framepacing: Reset -> hr=0x%08X", (unsigned)hr);
+    d3dguard::step("Reset: result log", [&] { logEffective("device reset", dev, hr); });
     return hr;
 }
 
@@ -509,22 +533,24 @@ static void cmdFps() {
     logSummary("cod2o_fps");
 }
 
-void onDirect3D(IDirect3D9* d3d) {
-    if (!d3d) return;
+bool onDirect3D(IDirect3D9* d3d) {
+    if (!d3d) return false;
     void** vt = *(void***)d3d;
-    if (findD3dHook(d3d)) return;  // vtable hooked before (e.g. second Direct3DCreate9)
+    // Vtable known from an earlier Direct3DCreate9. The slot can be the original again: vid_restart reloads d3d9.dll.
+    if (findD3dHook(d3d)) return vt[16] == (void*)hookCreateDevice;
     if (g_numD3dHooks == _countof(g_d3dHooks)) {
         log_error("framepacing: too many IDirect3D9 vtables, CreateDevice not hooked for %p", (void*)vt);
-        return;
+        return false;
     }
     D3dHook* h = &g_d3dHooks[g_numD3dHooks];
     if (hookVtableSlot(vt, 16 /* CreateDevice */, (void*)hookCreateDevice, (void**)&h->create)) {
         h->vtable = vt;
         g_numD3dHooks++;
-        log_info("framepacing: IDirect3D9 vtable %p hooked (CreateDevice ok)", (void*)vt);
-    } else {
-        log_error("framepacing: CreateDevice not hooked (%lu)", GetLastError());
+        log_info("framepacing: CreateDevice hooked on vtable %p", (void*)vt);
+        return true;
     }
+    log_error("framepacing: CreateDevice not hooked (%lu)", GetLastError());
+    return false;
 }
 
 void install() {

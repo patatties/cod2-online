@@ -905,6 +905,42 @@ if (Want "prelauncher") {
         Check ($r -eq "exit:0" -and $log -match "prelauncher 9\.0\.0 start: $started \(origin ") "original prelauncher hands over to the installed 9.0.0 copy"
         Check ($log -match "handed over to .*9\.0\.0") "hand-over logged"
 
+        # automatic restart after a start-up crash: the real window code on the hidden desktop, started with "skip this window"
+        # (prelauncher.ini), so it starts the stand-in game by itself and exits after the last session.
+        Write-Host "== prelauncher restarts the game after a start-up crash"
+        function Retry-Case($name, $exits, $runMs, $ini, $extra) {
+            $c = Join-Path $pr "retry-$name"; New-Item -ItemType Directory -Force "$c\home", "$c\game" | Out-Null
+            Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") "$c\game\CoD2Online.exe"
+            [IO.File]::WriteAllText("$c\home\prelauncher.ini", "[prelauncher]`r`nskip_window=1`r`nask_after_crash=0`r`n$ini")
+            $e = @{ COD2ONLINE_HOME = "$c\home"; COD2O_LOCAL_ROOT = "$c\local"; COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api"
+                    COD2O_TEST_ACTIVISION_REG = "Software\CoD2OnlineSelftest\Call of Duty 2"; DUMMY_EXITS = $exits; DUMMY_RUN_MS = "$runMs" }
+            foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+            $TimeoutSec = 30   # Invoke-Hidden sees this one: each case takes a few seconds, a hang must fail fast
+            $r = Invoke-Hidden $pe "--no-update --game-exe `"$c\game\CoD2Online.exe`"" $c $e
+            $log = Get-Content "$c\home\logs\prelauncher.log" -Raw
+            $log -split "`r?`n" | Where-Object { $_ -match "session .*(ended|retrying)" } | ForEach-Object { Write-Host "  | $($_ -replace [regex]::Escape($c), '...')" }
+            $dirs = @(Get-ChildItem "$c\home\logs" -Directory | Sort-Object CreationTimeUtc)
+            return @{ Result = $r; Log = $log; Runs = @(Get-Content "$c\game\runs.txt" -ErrorAction SilentlyContinue)
+                      Exits = @($dirs | ForEach-Object { [regex]::Match((Get-Content "$($_.FullName)\session.ini" -Raw), "(?m)^exit=(\d+)").Groups[1].Value }) -join ","
+                      Sys = @($dirs | ForEach-Object { Get-Content "$($_.FullName)\system.txt" -Raw }) }
+        }
+        $av = "3221225477"; $retryRx = "ended in a crash after \d+ s; retrying"
+        $t = Retry-Case "ok" "C0000005,C0000005,0" 300 "" @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 3 -and $t.Exits -eq "$av,$av,0") "two start-up crashes, third start works: 3 sessions (exit codes $($t.Exits))"
+        Check ($t.Log -match "$retryRx \(1/5\)" -and $t.Log -match "$retryRx \(2/5\)" -and $t.Log -notmatch "not retrying") "both restarts are in prelauncher.log"
+        Check (@($t.Runs | Select-Object -Unique).Count -eq 1 -and $t.Runs[0] -match "\+set r_fullscreen 1") "every restart uses the same arguments"
+        Check ($t.Sys[0] -match "starting it again \(1/5\)" -and $t.Sys[1] -match "starting it again \(2/5\)" -and $t.Sys[2] -notmatch "starting it again") "system.txt of each crashed session mentions the restart"
+        $t = Retry-Case "late" "C0000005" 1500 "" @{ COD2O_TEST_CRASH_WINDOW_MS = "500" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq $av -and $t.Log -notmatch "retrying") "a crash after the start-up window is not retried"
+        $t = Retry-Case "exhausted" "C0000005" 300 "" @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 6 -and $t.Exits -eq "$av,$av,$av,$av,$av,$av" -and $t.Log -match "6 starts crashed, not retrying") "stops after 5 restarts and reports it"
+        $t = Retry-Case "dedicated" "C0000005" 300 "host_dedicated=1`r`nhost_selfjoin=0`r`n" @{ COD2O_TEST_START = "host" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Runs[0] -match "\+set dedicated" -and $t.Log -notmatch "retrying") "a dedicated server is not retried"
+        $t = Retry-Case "host" "C0000005,0" 300 "host_dedicated=0`r`n" @{ COD2O_TEST_START = "host" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Runs[1] -match "\+map mp_toujane" -and $t.Exits -eq "$av,0") "host with client is retried with the same arguments"
+        $t = Retry-Case "normal" "0" 300 "" @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
+
         # window look: each tab drawn on the hidden desktop and saved with PrintWindow (COD2O_SCREENSHOT, COD2O_TAB).
         # The BMPs stay in $TestRoot\prelauncher-shots so a person (or Claude) can look at them afterwards.
         Write-Host "== prelauncher window screenshots (hidden desktop)"

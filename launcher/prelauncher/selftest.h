@@ -137,6 +137,11 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         }
         out += "SESSIONDIR " + A(sp.dir) + "\r\n";
     }
+    // start-up crash rule with the real 20 s window (the restarts themselves: run_background_test.ps1 -Mode prelauncher)
+    SetEnvironmentVariableW(L"COD2O_TEST_CRASH_WINDOW_MS", nullptr);
+    check("start-up crash rule", IsStartCrash(true, 0xC0000005, 4000) && IsStartCrash(true, 0xC0000005, 19999) && !IsStartCrash(true, 0xC0000005, 20000) &&
+          !IsStartCrash(true, 0xC0000005, 600000) && !IsStartCrash(false, 0xC0000005, 4000) && !IsStartCrash(true, 0, 4000) &&
+          !IsStartCrash(true, 1, 4000) && !IsStartCrash(true, 3, 4000) && !IsStartCrash(true, 0xC0000409, 4000));
     out += fails ? "RESULT FAIL\r\n" : "RESULT PASS\r\n";
     WriteWhole(outFile, out.data(), out.size());
     return fails ? 1 : 0;

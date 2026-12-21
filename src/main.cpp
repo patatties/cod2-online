@@ -117,6 +117,7 @@ static void selfTest(HMODULE self) {
 
     mod_renderer::selfTest(paths::exeDir());
     mod_widescreen::selfTest(paths::exeDir());
+    mod_framepacing::selfTest();
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();

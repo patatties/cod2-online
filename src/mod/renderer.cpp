@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "mod.h"
+#include "d3dguard.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../game/cod2.h"
@@ -205,6 +206,17 @@ static void buildModes(IDirect3D9* d3d, const ModeHook* h, UINT adapter, D3DFORM
              (unsigned)all.size(), (unsigned)kept.size(), gfx::MAX_DISPLAY_MODES);
 }
 
+// If building the list faults, the game gets d3d9's own untrimmed list from then on (the renderer keeps the first 256).
+static bool g_modesFailed = false;
+
+static void buildModesGuarded(IDirect3D9* d3d, const ModeHook* h, UINT adapter, D3DFORMAT fmt) {
+    log_info("d3d: display modes enter (adapter %u, fmt %d)", adapter, (int)fmt);
+    int depth = g_modeDepth;
+    if (d3dguard::step("display mode list", [&] { buildModes(d3d, h, adapter, fmt); })) return;
+    g_modeDepth = depth;
+    g_modesFailed = true;
+}
+
 static UINT STDMETHODCALLTYPE hookGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT fmt) {
     const ModeHook* h = findModeHook(d3d);
     if (!h) {  // cannot happen with the table above; never guess an original
@@ -212,7 +224,8 @@ static UINT STDMETHODCALLTYPE hookGetAdapterModeCount(IDirect3D9* d3d, UINT adap
         return 0;
     }
     if (g_modeDepth > 0) return h->count(d3d, adapter, fmt);  // wrapper -> real object: the real list
-    buildModes(d3d, h, adapter, fmt);
+    if (!g_modesFailed) buildModesGuarded(d3d, h, adapter, fmt);
+    if (g_modesFailed) return h->count(d3d, adapter, fmt);
     return (UINT)g_modes.size();
 }
 
@@ -224,7 +237,8 @@ static HRESULT STDMETHODCALLTYPE hookEnumAdapterModes(IDirect3D9* d3d, UINT adap
         return D3DERR_INVALIDCALL;
     }
     if (g_modeDepth > 0) return h->enumModes(d3d, adapter, fmt, i, out);
-    if (adapter != g_modesAdapter || fmt != g_modesFormat) buildModes(d3d, h, adapter, fmt);
+    if (!g_modesFailed && (adapter != g_modesAdapter || fmt != g_modesFormat)) buildModesGuarded(d3d, h, adapter, fmt);
+    if (g_modesFailed) return h->enumModes(d3d, adapter, fmt, i, out);
     if (!out || i >= g_modes.size()) return D3DERR_INVALIDCALL;
     *out = g_modes[i];
     return D3D_OK;
@@ -233,20 +247,20 @@ static HRESULT STDMETHODCALLTYPE hookEnumAdapterModes(IDirect3D9* d3d, UINT adap
 // The two slots are patched in the object's own vtable (d3d9.dll's, or an overlay's wrapper table). A private copy
 // of the table (17 IDirect3D9 methods) crashed: the object is really an IDirect3D9Ex and d3d9.dll calls its own
 // methods past slot 16 through the object's vtable (call to NULL in d3d9.dll, observed 2026-12-10, Windows 11).
-static void hookModeVtable(IDirect3D9* d3d) {
+static bool hookModeVtable(IDirect3D9* d3d) {
     void** vt = *(void***)d3d;
-    if (vt[6] == (void*)hookGetAdapterModeCount && vt[7] == (void*)hookEnumAdapterModes) return;  // patched before
+    if (vt[6] == (void*)hookGetAdapterModeCount && vt[7] == (void*)hookEnumAdapterModes) return true;  // patched before
     ModeHook* h = NULL;
     for (int i = 0; i < g_numModeHooks && !h; i++)
         if (g_modeHooks[i].vtable == vt) h = &g_modeHooks[i];  // same address again, e.g. d3d9.dll reloaded
     if (!h && g_numModeHooks == _countof(g_modeHooks)) {
         log_error("display modes: too many IDirect3D9 vtables, list not trimmed for %p", (void*)vt);
-        return;
+        return false;
     }
     DWORD old;
     if (!VirtualProtect(&vt[6], 2 * sizeof(void*), PAGE_READWRITE, &old)) {
         log_error("display modes: IDirect3D9 vtable not writable (%lu), list not trimmed", GetLastError());
-        return;
+        return false;
     }
     if (!h) h = &g_modeHooks[g_numModeHooks++];
     h->vtable = vt;
@@ -262,13 +276,23 @@ static void hookModeVtable(IDirect3D9* d3d) {
         GetModuleFileNameA(owner, name, sizeof(name));
     const char* base = strrchr(name, '\\');
     log_info("display modes: IDirect3D9 vtable %p (%s) hooked", (void*)vt, base ? base + 1 : name);
+    return true;
 }
 
 static IDirect3D9* WINAPI hookDirect3DCreate9(UINT sdk) {
+    // Step log: the last line in cod2online.log tells whether a start-up crash is inside d3d9 or in our hooks.
+    log_info("d3d: Direct3DCreate9(sdk %u) enter", sdk);
     IDirect3D9* d3d = g_direct3DCreate9(sdk);
+    log_info("d3d: Direct3DCreate9 -> %p", (void*)d3d);
     d3d = mod_testmode::wrapDirect3D(d3d);  // tests only: simulates the Steam overlay's wrapper
-    if (d3d) hookModeVtable(d3d);
-    mod_framepacing::onDirect3D(d3d);       // vsync fix + frame-time log: hooks CreateDevice on the same vtable
+    if (!d3d) return NULL;
+    // Each hook is optional: if one faults, the game goes on with the object as d3d9 returned it.
+    bool modes = false, create = false;
+    d3dguard::step("display mode hook", [&] { modes = hookModeVtable(d3d); });
+    // vsync fix + frame-time log: hooks CreateDevice on the same vtable
+    d3dguard::step("CreateDevice hook", [&] { create = mod_framepacing::onDirect3D(d3d); });
+    if (modes && create) log_info("d3d: hooks installed (modes+CreateDevice)");
+    else log_info("d3d: hooks incomplete (modes=%s CreateDevice=%s)", modes ? "yes" : "no", create ? "yes" : "no");
     return d3d;
 }
 
@@ -332,6 +356,7 @@ void selfTest(const char* gameDir) {
     }
     onGfxLoaded((HMODULE)((uintptr_t)image & ~(uintptr_t)3));
     FreeLibrary(image);
+    d3dguard::selfTest();
 }
 
 }  // namespace mod_renderer

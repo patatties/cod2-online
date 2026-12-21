@@ -403,6 +403,8 @@ if (Want "selftest") {
     Check ($st.Log -match [regex]::Escape("CoD2Online v$version loaded")) "DLL loaded marker (v$version)"
     Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "all 364 Miles exports resolve"
     Check ($st.Log -match "self-test: Direct3DCreate9 import slot ok") "renderer DLL import slot"
+    Check ($st.Log -match "wine: (not Wine|running under Wine \S+)") "Wine detection logged"
+    Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
     Check ($st.Log -match "mode: steam \(exe: Steam, COD2ONLINE_MODE=<unset>\)") "Steam exe without COD2ONLINE_MODE: steam mode"
     Show-Log $st.Log
@@ -1110,6 +1112,8 @@ elseif (Want "fpslog") {
     Check ($r.Result -like "exit:*") "game ran the script and quit by itself"
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=1 r_fullscreen=0 r_mode=") "at device creation: r_swapInterval 1, r_fullscreen 0 (windowed)"
     Check ($r.Log -match "framepacing: create dvars: .* com_maxfps=0 .* r_smp_backend=1 ") "at device creation: com_maxfps 0 (uncapped), r_smp_backend 1"
+    Check ($r.Log -match "(?s)d3d: Direct3DCreate9\(sdk \d+\) enter.*d3d: Direct3DCreate9 -> [0-9A-F]+.*framepacing: CreateDevice hooked on vtable.*d3d: hooks installed \(modes\+CreateDevice\).*d3d: display modes enter.*framepacing: CreateDevice enter: Windowed=1 .*framepacing: CreateDevice -> hr=0x00000000") "Direct3D9 start-up steps logged in order"
+    Check ($r.Log -notmatch "d3d: exception|d3d: hooks incomplete") "no exception in our Direct3D9 hooks"
     Check ($r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x00000001 \(ONE\) \(r_swapInterval=1\) SwapEffect=1 BackBuffer=640x480 fmt=21 count=1") "windowed device: D3DPRESENT_INTERVAL_ONE is requested by the renderer"
     Check ($r.Log -match "framepacing: device create effective: hr=0x00000000 Windowed=1 PresentationInterval=0x00000001 \(ONE\)") "driver reports D3DPRESENT_INTERVAL_ONE back (GetPresentParameters)"
     Check ($r.Log -match "framepacing: device vtable \S+ hooked \(Present=ok Reset=ok\)") "device Present/Reset hooked"
@@ -1121,7 +1125,7 @@ elseif (Want "fpslog") {
     $cc = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
     $ct = if ($cc) { Get-Content $cc[0].FullName -Raw } else { "" }
     Check ($ct -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps prints to the console (console_mp.log)"
-    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|cod2o_fps|error" })
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing|cod2o_fps|error|d3d:|wine:" })
 
     Write-Host "== fpslog: windowed (borderless) with r_swapInterval 0"
     $r = Invoke-Game "home-fpslog0" "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 0 +set cod2o_fpslog 1 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"

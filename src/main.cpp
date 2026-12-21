@@ -25,6 +25,14 @@ static bool g_headless = false;
 
 bool mod_isHeadless() { return g_headless; }
 
+// Wine (macOS/Linux) exports its version from ntdll; first thing to know when reading a log.
+static void logWine() {
+    typedef const char*(__cdecl* WineGetVersionFn)();
+    WineGetVersionFn version = (WineGetVersionFn)GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version");
+    if (version) log_info("wine: running under Wine %s", version());
+    else log_info("wine: not Wine");
+}
+
 static void modInit() {
     char env[8];
     g_headless = GetEnvironmentVariableA("COD2ONLINE_HEADLESS", env, sizeof(env)) > 0 && env[0] == '1';
@@ -38,6 +46,7 @@ static void modInit() {
     log_info("CoD2Online v%s loaded (%s)", COD2O_VERSION, __DATE__);
     log_info("game folder: %s", paths::exeDir());
     log_info("home folder: %s (%s)", haveHome ? paths::home() : "<unavailable>", paths::homeSource());
+    logWine();
     if (g_headless) log_info("headless test mode: message boxes are answered automatically");
     vfs::install();     // VFS repack only (COD2ONLINE_VFS_EXE set): serve game files from the .exe/.bin parts
     mod_mode::init();   // steam | lan, before any module that looks at it

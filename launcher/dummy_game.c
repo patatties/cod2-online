@@ -5,13 +5,17 @@
  * DUMMY_EXITS=<hex>,<hex>,...: exit code per run (the last one repeats) instead of 7, each run adds its command line to
  * runs.txt; DUMMY_RUN_MS: how long each run stays alive (start-up crash retry tests).
  * DUMMY_LOGS=<c>,<c>,...: what each run writes to the mod log COD2O_TEST_GAMELOG (the last one repeats): h = under Wine, no
- * frame (hang), p = under Wine + first frame, o = no Wine line (old mod), - = no log at all. A run that is not killed adds a
+ * frame (hang), p = under Wine + first frame, o = no Wine line (old mod), n = under Wine, Present not hooked, D = under Wine
+ * + a dedicated server command line, e = under Wine + an engine error dialog, m = under Wine + a message box, - = no log at all. The log is opened
+ * share-readable and stays open while the run lasts, like the real mod (src\core\log.cpp), so the guard must be able to read
+ * it while the game runs. A run that is not killed adds a
  * line to ended.txt. DUMMY_CHILD=1: CoD2Online.exe starts CoD2MP_s_retail.exe next to it and waits, like the real launcher;
  * a hanging game then also starts winedbg.exe (both copies of this program). */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <share.h>
 /* Entry number `run` of a comma separated list; the last one repeats. */
 static char* entry(char* p, int run) {
     char* q;
@@ -58,15 +62,22 @@ int main(void) {
         f = fopen("runs.txt", "a+"); if (!f) return 3;
         fseek(f, 0, SEEK_SET); while ((c = fgetc(f)) != EOF) if (c == '\n') run++;
         fseek(f, 0, SEEK_END); fprintf(f, "%s\n", GetCommandLineA()); fclose(f);
+        FILE* logf = NULL;
         if (GetEnvironmentVariableA("DUMMY_LOGS", logs, sizeof logs)) kind = *entry(logs, run);
-        if (kind && kind != '-' && GetEnvironmentVariableA("COD2O_TEST_GAMELOG", cwd, sizeof cwd) && (f = fopen(cwd, "w")) != NULL) {
-            fprintf(f, "00:00:00.000 [info] CoD2Online v0.0.0 loaded (test)\n");
-            if (kind != 'o') fprintf(f, "00:00:00.000 [info] wine: running under Wine 11.23\n");
-            if (kind == 'p') fprintf(f, "00:00:00.000 [info] framepacing: first frame presented via IDirect3DSwapChain9::Present\n");
-            fclose(f);
+        if (kind && kind != '-' && GetEnvironmentVariableA("COD2O_TEST_GAMELOG", cwd, sizeof cwd) && (logf = _fsopen(cwd, "w", _SH_DENYWR)) != NULL) {
+            fprintf(logf, "00:00:00.000 [info] CoD2Online v0.0.0 loaded (test)\n");
+            if (kind != 'o') fprintf(logf, "00:00:00.000 [info] wine: running under Wine 11.23\n");
+            if (kind == 'p') fprintf(logf, "00:00:00.000 [info] framepacing: first frame presented via IDirect3DSwapChain9::Present\n");
+            if (kind == 'n') fprintf(logf, "00:00:00.000 [ERROR] framepacing: Present not hooked (test)\n");
+            if (kind == 'D') fprintf(logf, "00:00:00.000 [info] Com_Init command line: +set dedicated 1 +map mp_toujane\n");
+            if (kind == 'e') fprintf(logf, "00:00:00.000 [ERROR] engine error: Server 127.0.0.1:28999 does not answer (test)\n");
+            if (kind == 'm') fprintf(logf, "00:00:00.000 [ERROR] message box 'Error': test\n");
+            fflush(logf);
         }
         if (child && kind == 'h') { HANDLE h = start("winedbg.exe"); if (h) CloseHandle(h); }
-        Sleep(runMs); ended("game");
+        Sleep(runMs);
+        if (logf) fclose(logf);
+        ended("game");
         return (int)strtoul(entry(path, run), NULL, 16);
     }
     return 7;

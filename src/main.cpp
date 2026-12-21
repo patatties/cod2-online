@@ -101,6 +101,18 @@ static int WINAPI winMainHook(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int
 static void selfTest(HMODULE self) {
     patch::setDryRun(true);
     modInit();
+    // The log must be readable by another process while the game runs: the prelauncher and the launcher watch
+    // cod2online.log for the first presented frame (`open ... _SH_DENYWR`, see log.cpp).
+    {
+        char lp[MAX_PATH + 32];
+        _snprintf_s(lp, sizeof(lp), _TRUNCATE, "%s\\cod2online.log", paths::home());
+        HANDLE h = CreateFileA(lp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        char b[96] = {0}; DWORD got = 0;
+        bool ok = h != INVALID_HANDLE_VALUE && ReadFile(h, b, sizeof b - 1, &got, nullptr) && strstr(b, "CoD2Online v") != nullptr;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (ok) log_info("self-test: log readable while open: ok");
+        else log_error("self-test: log readable while open: FAILED");
+    }
     patch::call("WinMain", cod2::CALL_WINMAIN, (void*)winMainHook, cod2::FN_WINMAIN);
 
     // every export of this DLL must resolve (forwarders load mss32_orig.dll)

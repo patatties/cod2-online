@@ -261,12 +261,12 @@ struct SessionStart {
     std::string kind, mode, pin, expectedMod; std::vector<ws> args; bool debug = true;
     ws gameExe; GameExeInfo exe;
 };
-struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0, tick = 0; };
+struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0, tick = 0; int retries = 0; };
 
-// Start-up crash: a client that dies with an access violation within seconds. Under Wine on Apple Silicon that happens on about half
+// Start-up crash: a client that dies with an access violation within seconds. Under Wine on Apple Silicon that happens on about a third
 // of the starts (Wine bug 60494, docs\FIXES.md row 26) and a new start usually works, so the prelauncher starts the game again. A crash
 // later in the game is a real one and is never retried.
-static const int kMaxStartRetries = 5;   // 6 starts; the Mac/Wine start-up crash (WineHQ 60494) is random, ~half fail
+static const int kMaxStartRetries = 5;   // 6 starts; the Mac/Wine start-up crash (WineHQ 60494) is random
 static uint64_t StartCrashWindowMs() { ws t = EnvVar(L"COD2O_TEST_CRASH_WINDOW_MS"); return t.empty() ? 20000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
 static ws WineKey() { ws t = EnvVar(L"COD2O_TEST_WINE_REG"); return t.empty() ? ws(L"Software\\Wine") : t; }   // env: tests, never the real key
 static bool UnderWine() {
@@ -277,8 +277,9 @@ static bool UnderWine() {
 static bool IsStartCrash(bool client, DWORD code, uint64_t ms) {
     if (!client || ms >= StartCrashWindowMs()) return false;
     if (code == 0xC0000005ul) return true;
-    // under Wine a crashed start can end with another exception code too (e.g. 0xC0000029); 0 and 3 are normal ends
-    return UnderWine() && code != 0 && code != 3;
+    // under Wine a crashed start can end with another exception code too (e.g. 0xC0000029). Exception codes only: 0/3 are
+    // normal ends, 1 is a kill and 0xFFFFFFFF is exit(-1) after an error dialog (a player closed it)
+    return UnderWine() && (code & 0xF0000000ul) == 0xC0000000ul;
 }
 
 // ------------------------------------------------------------------ Wine (Mac): crash dialog off, start-up hang watchdog
@@ -295,14 +296,24 @@ static void DisableWineCrashDialog() {
     else Log("wine: could not disable the crash dialog (error %ld)", e);
 }
 
-static uint64_t StartupLimitMs() { ws t = EnvVar(L"COD2O_TEST_STARTUP_MS"); return t.empty() ? 35000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
+// A local start under Wine that has not presented its first frame after this time is a hung start (a black window, e.g. a
+// crashed process held by winedbg). 60 s: a healthy Mac start can take 35 s to its first frame (measured; DXVK/MoltenVK
+// compile pipelines on the first frames), so 35 s cut slow healthy starts short.
+static uint64_t StartupLimitMs() { ws t = EnvVar(L"COD2O_TEST_STARTUP_MS"); return t.empty() ? 60000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
 enum class StartLog { None, Unknown, Waiting, Presented };   // no log of this run yet | cannot tell | Wine, no frame yet | first frame shown
 // The literal texts come from src\main.cpp (logWine), src\mod\framepacing.cpp and d3dguard.cpp. When the mod could not hook Present (or
 // skipped a step after an exception) a healthy game never logs its first frame either: Unknown, hands off.
 static StartLog ClassifyStartLog(const std::string& t) {
     auto has = [&](const char* s) { return t.find(s) != std::string::npos; };
     if (has("framepacing: first frame presented")) return StartLog::Presented;
-    if (!has("wine: running under Wine") || has(" not hooked") || has("Present=failed") || has("d3d: exception")) return StartLog::Unknown;
+    // "engine error:" / "message box '" = the game showed an error dialog (Com_Error or a Windows message box, e.g. a fatal
+    // start-up error); a player may be reading it: hands off
+    if (!has("wine: running under Wine") || has(" not hooked") || has("Present=failed") || has("d3d: exception") ||
+        has("engine error:") || has("message box '")) return StartLog::Unknown;
+    // another process (a dedicated server) can hold the same cod2online.log; its log never shows a frame
+    std::string l = t;
+    for (auto& c : l) if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    if (l.find("+set dedicated 1") != std::string::npos || l.find("+set dedicated 2") != std::string::npos) return StartLog::Unknown;
     return StartLog::Waiting;
 }
 static StartLog ReadStartLog(uint64_t since) {
@@ -331,11 +342,14 @@ static void KillSession(const SessionProc& sp) {
     for (HANDLE h : hs) { WaitForSingleObject(h, 3000); CloseHandle(h); }   // gone before the next start
     Log("session %s: stopped %s", A(sp.dir).c_str(), names.c_str());
 }
-// Runs on the session's own thread. Returns true when the start hung (nothing on screen StartupLimitMs after the start) and was ended.
+// The last (6th) start gets three times the limit before it is given up: a slow Mac must not be killed six times in a row
+// when there is no further restart to gain.
+static uint64_t WatchLimitMs(int retries) { return StartupLimitMs() * (retries >= kMaxStartRetries ? 3 : 1); }
+// Runs on the session's own thread. Returns true when the start hung (nothing on screen WatchLimitMs after the start) and was ended.
 // The game itself must also have been running for half that time: a start that first downloads an update gets its full chance.
 static bool WatchStart(const SessionProc& sp) {
     if (!UnderWine()) return false;
-    const uint64_t limit = StartupLimitMs(); uint64_t logTick = 0;
+    const uint64_t limit = WatchLimitMs(sp.retries); uint64_t logTick = 0;
     while (WaitForSingleObject(sp.proc, (DWORD)std::min<uint64_t>(1000, limit / 4 + 1)) == WAIT_TIMEOUT) {
         StartLog s = ReadStartLog(sp.since); uint64_t now = GetTickCount64();
         if (s == StartLog::Presented) return false;   // from here on the session is never touched

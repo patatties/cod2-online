@@ -80,8 +80,10 @@ After a session that did not end with 0 (or 3, not started) the prelauncher asks
 
 ### Restart after a start-up crash
 A client start (PLAY, JOIN, connect, Steam lobby, host with client) that ends with 0xC0000005 within 20 s is started again with the
-same arguments, at most 5 times, each as its own session. Reason: Wine on Apple Silicon crashes on about half of the starts
-(`docs\FIXES.md` row 26). Dedicated servers, other exit codes and crashes later in the game are never retried. `prelauncher.log`:
+same arguments, at most 5 times, each as its own session. Reason: Wine on Apple Silicon crashes on about a third of the starts
+(`docs\FIXES.md` row 26). Also under Wine another exception code in that window counts as a crash (`0xC0000000`-`0xCFFFFFFF`,
+e.g. `0xC0000029`); exit code 1 (a kill) and `0xFFFFFFFF` (`exit(-1)` after an error dialog) do not. Dedicated servers, other
+exit codes and crashes later in the game are never retried. `prelauncher.log`:
 `session <dir> ended in a crash after 4 s; retrying (1/5)`, and after the last one `...; 6 starts crashed, not retrying`; the status line
 and the crashed session's `system.txt` say it too. The feedback question only comes after the last attempt. The 20 s run from the start of
 CoD2Online.exe, so a first start that also downloads an update can fall outside it.
@@ -90,20 +92,26 @@ Tests: `COD2O_TEST_CRASH_WINDOW_MS` (another limit), `COD2O_TEST_START=host` (sk
 ### Wine: crash dialog off and the start-up hang watchdog
 On the Mac the crashed game usually does not end: Wine's crash dialog / `winedbg` holds it, the window stays black and the session
 never finishes, so the restart above never happens. Two things, both only when the prelauncher itself runs under Wine (registry key
-`HKCU\Software\Wine` exists); on Windows nothing changes.
+`HKCU\Software\Wine` exists); on Windows nothing changes. A direct start (TwoFly host/join, the command line) gets the same
+protection from the launcher itself (`docs\LAUNCHER.md` "Start-up guard under Wine"); the two never overlap, because the
+prelauncher sets `COD2O_FROM_PRELAUNCHER` for its own starts.
 - **Crash dialog.** At start-up the prelauncher sets `HKCU\Software\Wine\WineDbg\ShowCrashDialog` to 0, so Wine ends a crashed program.
   Logged only when it had to be changed: `wine: crash dialog disabled (ShowCrashDialog=0)`. It applies to the whole Wine prefix and the
   previous value is not put back: the dialog only ever blocks an unattended start.
 - **Watchdog.** While a client session starts, its thread reads `Documents\My Games\CoD2-Online\cod2online.log` every second (only a log
-  written during this session). If 35 s after the start that log has `wine: running under Wine` but no `framepacing: first frame
+  written during this session; the mod opens it share-readable, `_fsopen(..., _SH_DENYWR)` in `src\core\log.cpp`). If 60 s after
+  the start that log has `wine: running under Wine` but no `framepacing: first frame
   presented`, the start hangs: CoD2Online.exe and the `CoD2MP_s_retail.exe` / `CoD2MP_s.exe` / `winedbg.exe` processes below it are ended
   and the game is started again, sharing the 5 restarts with the crash rule. The game must also have had its log for at least half
-  of those 35 s, so a start that first downloads an update is not cut short.
+  of those 60 s, so a start that first downloads an update is not cut short. 60 s (was 35 s): a healthy Mac start was measured at
+  35.8 s to its first frame (DXVK/MoltenVK pipeline compilation); 35 s cut that start short. The 6th (last) start gets three times
+  the limit (180 s), so a slow Mac is not killed six times in a row.
 - **Never touched:** a session that has shown its first frame (a later hang is not a start-up hang), dedicated servers, other CoD2
-  processes that do not belong to the session, a log without the Wine line (old mod), and a log saying that the mod could not hook
+  processes that do not belong to the session, a log without the Wine line (old mod), a log with a dedicated server command line
+  (another process holds the same file), a log showing an error dialog (`engine error:` or a Windows message box), and a log saying that the mod could not hook
   Present or skipped a Direct3D step (then the first-frame line may never come in a healthy game).
 
-`prelauncher.log`: `session <dir> did not reach the main menu in 35 s; restarting (1/5)`, after the last one `...; 6 starts failed, not
+`prelauncher.log`: `session <dir> did not reach the main menu in 60 s; restarting (1/5)`, after the last one `...; 6 starts failed, not
 restarting`; the session's `system.txt`: `The game did not start (black screen); starting it again (1/5) ...`. Exit code of an ended session: 1.
 Tests: `COD2O_TEST_WINE=1`, `COD2O_TEST_WINE_REG` (another key than `Software\Wine`), `COD2O_TEST_STARTUP_MS`, `COD2O_TEST_GAMELOG`.
 

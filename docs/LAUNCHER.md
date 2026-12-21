@@ -59,7 +59,42 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
 `--mod-version X` (launcher >= 0.2.0, set by the prelauncher, docs\PRELAUNCHER.md): use exactly mod X: the payload's own files if X is its version (or older), else the installed
 `mod\X\`, else release `vX` is downloaded (`releases/tags/vX`, same checks as an update). No newer version is installed while pinned; a pinned dir is never pruned. Not available -> logged, payload's mod.
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
-`COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes").
+`COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes"),
+start-up guard test fakes `COD2O_TEST_WINE`, `COD2O_TEST_WINE_REG`, `COD2O_TEST_CRASH_WINDOW_MS`, `COD2O_TEST_STARTUP_MS`, `COD2O_TEST_GAMELOG` (see "Start-up guard under Wine").
+
+## Start-up guard under Wine (launcher 0.3.3+)
+On a Mac (Wine 11.23 on Apple Silicon through Rosetta 2) a direct start (TwoFly host/join, the command line; anything that does
+not come from the prelauncher) can crash a few seconds in (`0xC0000005`; WineHQ bug 60494 / 60034, a Rosetta fault in
+`wow64cpu`), or show no first frame for a long time or at all (DXVK compiles its pipelines on MoltenVK: 7-115 s measured; some
+starts never get there). The launcher gives such a start the same protection the prelauncher gives its own sessions
+(`docs\PRELAUNCHER.md`). It is active only when the launcher runs under Wine (`HKCU\Software\Wine` exists), no
+`COD2O_FROM_PRELAUNCHER` is set (the prelauncher's session: it has its own retry and watchdog) and the game command line is not a
+dedicated server (`+set dedicated 1` or `2`; a dedicated server never shows a frame). On Windows nothing changes.
+- **Crash dialog**: `HKCU\Software\Wine\WineDbg\ShowCrashDialog` = 0, so a crashed game ends instead of being held by `winedbg`
+  (`wine: crash dialog disabled (ShowCrashDialog=0)`, logged only when it had to be changed).
+- **Start-up crash**: the game died within 20 s with `0xC0000005` (or under Wine with another exception code,
+  `0xC0000000`-`0xCFFFFFFF`; 0/3 are normal ends, 1 is a kill, `0xFFFFFFFF` is `exit(-1)` after an error dialog) **after it
+  reached WinMain** (the game's `COD2ONLINE_STARTED_EVENT`; a Steam DRM failure ends before that and is never retried): the
+  game is started again with the same arguments, at most 5 times.
+- **First-frame watchdog**: 60 s after the game started, a `cod2online.log` of this start that has `wine: running under Wine`
+  but no `framepacing: first frame presented` (and not "not hooked", "Present=failed", "d3d: exception", "engine error:" or
+  "message box '", and not a dedicated server command line) means the start hangs: the game and the game/`winedbg.exe` processes below it are
+  ended and it is started again, sharing the 5 restarts with the crash rule. The log must also be at least half of those
+  60 s old. A start that shows its first frame is never touched again. The 6th (last) start gets three times the limit
+  (180 s) before it is given up, so a slow Mac is not killed six times in a row. The 60 s keeps the fast healthy starts
+  (9-36 s measured) and restarts the rare one that takes longer (113 s in the 2026-12-21 logs: a fresh start is usually
+  faster); it replaced 35 s, which cut a measured 35.8 s start short. The mod opens `cod2online.log` share-readable
+  (`_fsopen(..., _SH_DENYWR)`, `src\core\log.cpp`), so the watchdog can read it while the game runs.
+- **Log** (`launcher.log` / `COD2O_LAUNCHER_LOG`): `start-up guard: on (Wine): crash retry within 20 s and first-frame watchdog
+  60 s, up to 5 restarts`; every start `game ended: exit code <n> (0x<hex>) after <s> s` (+ `(before WinMain)`); `start-up guard:
+  the game crashed at start-up (0xC0000005 after 10.1 s); starting it again (1/5)`; `start-up guard: no first frame 60 s after
+  the start; stopped CoD2MP_s_retail.exe, winedbg.exe` + `start-up guard: starting the game again (1/5)`; after the last one
+  `start-up guard: 6 starts crashed, not retrying` or `6 starts failed, not restarting` (exit code 1).
+- **Never touched**: dedicated servers (`+set dedicated 1|2`), `--sp`, a log of an earlier run, a log without the
+  Wine line (old mod), a log with a dedicated server command line (another process holds the file), a log showing an error
+  dialog (`engine error:` or a Windows message box, e.g. a fatal start-up error the player is reading), and Windows.
+Tests: `-Mode launcher` (`COD2O_TEST_WINE=1` plus `COD2O_TEST_WINE_REG` fake registry key; the stand-in game simulates exits
+and logs via `DUMMY_EXITS`, `DUMMY_LOGS`, `DUMMY_RUN_MS`, `DUMMY_CHILD`).
 
 ## Play modes (who may play, and how)
 Owner's rule (2026-12-10): whoever does not have the game on Steam must not take part via Steam, but the game keeps working in

@@ -47,6 +47,8 @@
                desktop, own folder game-srv) + offscreen client: stock "Local" browser (screenshot lanbrowser.bmp)
                and direct IP connect (server games_mp.log J; line). Binds UDP: on a machine with the Windows
                firewall on, the first run of a new exe path may raise the firewall prompt.
+    profile    retail client offscreen with COD2O_PROFILE=1: the main-thread sampler (src\mod\profiler.cpp) logs its
+               start and "profile:" lines; without the variable there are none.
   Need the Steam client running (Steam DRM of CoD2MP_s.exe; this script never starts Steam):
     client     test layout, main menu: DLL markers, version text, homepath redirect, Steam
                init online, Steam tab menu loaded, Steam tab + password popup (cod2o_menu) back-buffer
@@ -88,7 +90,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -1287,6 +1289,28 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 .* com_maxfps=30 ") "vsync off: com_maxfps stays 30"
     Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync off: no com_maxfps adjustment"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
+}
+
+# Main-thread sampling profiler (FIXES #29): on with COD2O_PROFILE=1 (a 12 s blocked main thread makes the run
+# outlast the first 10 s window, and triggers the watchdog line, which shares describeAddress), silent without.
+if ((Want "profile") -and -not $script:haveRetail) { Skip "profile ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "profile") {
+    Write-Host "== profile: COD2O_PROFILE=1"
+    $gameArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 30 +exec cod2o_test.cfg"
+    $r = Invoke-Game "home-profile" $gameArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_PROFILE = "1" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    $entry = "\S+ x\d+ \([\d.]+%\)"
+    Check ($r.Result -eq "exit:0") "game ran the script and quit by itself ($($r.Result))"
+    Check ($r.Log -match "(?s)profile: sampler started, main thread tid \d+.*patching done") "sampler started before the patches"
+    Check ($r.Log -match "profile: \d+ s, [1-9]\d* samples: $entry") "window line with samples"
+    Check ($r.Log -match "profile total: \d+ s, [1-9]\d* samples: $entry") "total line with samples"
+    Check ($r.Log -match "profile modules: \d+ s: \S+ [\d.]+%.*; total: \S+ [\d.]+%") "per-module line"
+    Check ($r.Log -match "watchdog: main thread has not finished a frame for \d+ s .*executing at \S+\+0x[0-9A-F]+ \(0x[0-9A-F]{8}\); stack:") "watchdog line still names module, offset and address"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] (profile|watchdog)|error" })
+
+    Write-Host "== profile: COD2O_PROFILE not set"
+    $r = Invoke-Game "home-profileoff" $gameArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -eq "exit:0" -and $r.Log -match "patching done") "game ran the script and quit by itself ($($r.Result))"
+    Check ($r.Log -notmatch "profile( total| modules)?:") "no profiler lines"
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

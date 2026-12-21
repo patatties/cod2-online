@@ -42,6 +42,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 26 | On a Mac with Apple Silicon (Wine under Rosetta) about half of the starts crash with 0xC0000005 a few seconds in, right after Direct3D 9 device creation | Upstream Wine bug 60494 (wow64cpu thunk), not our code. Workaround: the prelauncher starts the game again after a start-up crash, at most 5 times (`docs/PRELAUNCHER.md` "Restart after a start-up crash") | `launcher/prelauncher/prelauncher.cpp`, `sessions.h` | own |
 | 27 | On that Mac the crashed game (row 26) usually does not end: Wine's crash dialog / `winedbg` holds it, the screen stays black and the automatic restart never comes | Wine only: the prelauncher switches Wine's crash dialog off (`ShowCrashDialog=0`) and ends and restarts a client start whose `cod2online.log` shows no first frame 35 s after the start (`docs/PRELAUNCHER.md` "Wine: crash dialog off and the start-up hang watchdog") | `launcher/prelauncher/sessions.h`, `prelauncher.cpp` | own |
 | 28 | Changing a game setting such as `r_swapInterval`, `r_mode` or `com_maxfps` meant editing `config_mp.cfg` by hand | New **SETTINGS** tab in the prelauncher: every setting in the profile's config can be searched, changed, checked against the engine's own limits and saved. Only the changed values are written, with a backup (`config_mp.cfg.bak`), never while the game runs (`docs\PRELAUNCHER.md` "Game settings") | `launcher/prelauncher/gamesettings.h`, `prelauncher.cpp` | own work; types and limits from own disassembly |
+| 29 | Loading takes 80-200+ s on a Mac (Wine under Rosetta) and about 6 s on Windows; the VFS accounts for under 1 s of it | Diagnosis only: a sampling profiler for the main thread, off unless the environment variable `COD2O_PROFILE=1` is set, see "Main-thread profiler" | `src/mod/profiler.cpp`, `src/core/address.h` | own |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -169,6 +170,20 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   line so a `+set logfile` from the user/launcher wins), `main\console_mp.prev.log` (previous session).
 * `COD2ONLINE_DEBUG=1`: "still connecting" status every 5 s, watchdog samples every 5 s during a stall.
 * Test: `tests\run_background_test.ps1 -Mode connect`.
+
+## Main-thread profiler (fix 29)
+
+* Set `COD2O_PROFILE=1` in the game's environment. Without it there is no thread and no log line.
+* A sampler thread starts at the beginning of the mod's start-up (WinMain), reads the main thread's instruction pointer
+  every 20 ms and writes three lines to `cod2online.log` every 10 s, top 8 each:
+  * `profile: 10 s, <N> samples: <module>+0x<RVA> x<count> (<pct>%), ...`: addresses in the last 10 s.
+  * `profile total: <S> s, <N> samples: ...`: addresses since the start.
+  * `profile modules: 10 s: <module> <pct>%, ...; total: <module> <pct>%, ...`: all addresses added up per module.
+* Flat profile, no callers. A thread inside a system call shows the 32-bit address the call was made from, normally in
+  `ntdll.dll`, so waiting, file I/O and 64-bit driver code all end up there. Code outside any module is a bare `0x`
+  address (module `?`).
+* The last, incomplete window before the game exits is not logged.
+* Test: `tests\run_background_test.ps1 -Mode profile`.
 
 ## Statelessness (home folder)
 

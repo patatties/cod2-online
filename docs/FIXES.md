@@ -45,6 +45,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 29 | Loading takes 80-200+ s on a Mac (Wine under Rosetta) and about 6 s on Windows; the VFS accounts for under 1 s of it | Diagnosis only: a sampling profiler for the main thread, off unless the environment variable `COD2O_PROFILE=1` is set, see "Main-thread profiler" | `src/mod/profiler.cpp`, `src/core/address.h` | own |
 | 30 | A direct start under Wine (TwoFly host/join, command line; not through the prelauncher) had none of the start-up protection the prelauncher gives its sessions: a start-up crash ended the start and a start without a first frame stayed black | Launcher 0.3.3: under Wine the launcher switches Wine's crash dialog off, starts the game again after a start-up crash (0xC0000005, or another exception code 0xC0000000-0xCFFFFFFF under Wine, within 20 s after the game reached WinMain; at most 5 restarts) and ends and restarts a start whose `cod2online.log` has the Wine line but no `framepacing: first frame presented` 60 s after the game started (the game and the game/`winedbg.exe` processes below it are ended; the 6th start gets 180 s). Every game start logs its exit code and duration (`game ended: exit code ...`). Never for prelauncher sessions (`COD2O_FROM_PRELAUNCHER`), dedicated servers (`+set dedicated 1\|2`), `--sp`, logs showing an error dialog (`engine error:` / `message box '`), or Windows. `docs/LAUNCHER.md` "Start-up guard under Wine"; tests `-Mode launcher` | `launcher/launcher.cpp`, `launcher/dummy_game.c` | own logs (Mac perf sessions) + WineHQ 60494 |
 | 31 | The prelauncher's start-up hang watchdog (row 27) could not read `cod2online.log` while the game ran: `fopen_s(path, "w")` opens a file with deny-all sharing on Windows (a second open gets error 32), so the session log looked empty/unknown and the watchdog never saw a hang. The launcher's watchdog needs the same. A start-up retry also overwrote the log of the failed attempt | `src/core/log.cpp` opens the log with `_fsopen(path, "w", _SH_DENYWR)`: other writers stay out (as before), readers can read while the game runs; the previous log is kept as `cod2online.prev.log` (like `console_mp.prev.log`). Self-test: `self-test: log readable while open: ok`; the launcher tests' stand-in game holds its log open like the real mod | `src/core/log.cpp`, `src/main.cpp` | Windows sharing test (error 32 with `fopen_s`, OK with `_fsopen(_SH_DENYWR)`) |
+| 32 | In-game fps on a Mac could not be measured: `+map` stops in the "Click to Continue" screen and nobody can click there | Test hook, off unless the environment variable `COD2O_TESTMENU=1` is set: the join menus answer themselves until the player has spawned, see "Test hook: auto-start into gameplay" | `src/mod/testmenu.cpp` | own |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -200,6 +201,36 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   address (module `?`).
 * The last, incomplete window before the game exits is not logged.
 * Test: `tests\run_background_test.ps1 -Mode profile`.
+
+## Test hook: auto-start into gameplay (`COD2O_TESTMENU=1`, fix 32)
+
+* Set `COD2O_TESTMENU=1` in the game's environment (the launcher passes it on, like `COD2O_PROFILE`) and start with
+  `+map <map>`: the client joins the allies, takes the sniper rifle and spawns, without key, mouse or focus. Without the
+  variable (or with any other value) nothing is installed and nothing is logged.
+* The screen a multiplayer match opens with is the script menu `serverinfo_<gametype>` (`serverinfo_dm`:
+  `ui_mp/scriptmenus/serverinfo_dm.menu`), not `ui/pregame.menu`. The stock scripts (`maps/mp/gametypes/_menus.gsc`)
+  go on with every response the client sends:
+
+  | Open menu | Response | Then |
+  |---|---|---|
+  | `serverinfo_*` | `close` | team menu |
+  | `team_*` | `allies` | weapon menu |
+  | `weapon_british` / `_american` / `_russian` / `_german` | `enfield_scope_mp` / `springfield_mp` / `mosin_nagant_sniper_mp` / `kar98k_sniper_mp` | spawn |
+
+* The response is the engine's own client command `openScriptMenu <menu> <response>` (handler exe `0x410920`), the same
+  path as a click on a `scriptMenuResponse` item. A menu is answered once it has been open for 0.3 s (the handler
+  ignores the command before the menu was painted) and again every 2 s while it stays open; after 10 tries the hook
+  logs an error and stops. One second without a join menu after the weapon choice counts as spawned; then it is done.
+* Log: `testmenu: enabled (COD2O_TESTMENU=1)`, `testmenu: server menu 'serverinfo_dm' answered (close)`,
+  `testmenu: team menu answered (allies)`, `testmenu: weapon menu 'weapon_british' answered (enfield_scope_mp)`,
+  `testmenu: in game (spawned)`. The `framepacing:` (`cod2o_fpslog`) and `profile:` (`COD2O_PROFILE=1`) lines after the
+  last one are about real gameplay. The spawn point is random, so compare several runs.
+* Do not combine it with `+wait N` or `+exec` of a cfg with `wait`: they hold the command buffer the responses go
+  through, so the menus stay open until the cfg has finished.
+* Windows, retail exe, offscreen, `mp_toujane` (2026-12-21): spawned 2 s after joining, each menu answered once,
+  screenshot shows the 3D world, HUD and Scoped Lee-Enfield. Not run on a Mac yet; the same five lines are expected there.
+* Test: `tests\run_background_test.ps1 -Mode fpslog` (screenshot `<TestRoot>\home-testmenu\testmenu_spawned.bmp`; also
+  checks that nothing happens without the variable).
 
 ## Statelessness (home folder)
 

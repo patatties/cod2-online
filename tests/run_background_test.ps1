@@ -49,6 +49,9 @@
                firewall on, the first run of a new exe path may raise the firewall prompt.
     profile    retail client offscreen with COD2O_PROFILE=1: the main-thread sampler (src\mod\profiler.cpp) logs its
                start and "profile:" lines; without the variable there are none.
+    fpslog     retail client offscreen: vsync/present interval, frame-time lines, com_maxfps cap (src\mod\framepacing.cpp);
+               +map mp_toujane with COD2O_TESTMENU=1 (src\mod\testmenu.cpp): the join menus answer themselves, the player
+               spawns (back-buffer screenshot <TestRoot>\home-testmenu\testmenu_spawned.bmp); without it nothing happens.
   Need the Steam client running (Steam DRM of CoD2MP_s.exe; this script never starts Steam):
     client     test layout, main menu: DLL markers, version text, homepath redirect, Steam
                init online, Steam tab menu loaded, Steam tab + password popup (cod2o_menu) back-buffer
@@ -360,6 +363,27 @@ function Complete-Game($s, [int]$timeoutSec = $TimeoutSec) {
     $log = Join-Path $s.Home "cod2online.log"
     $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
     return @{ Result = $result; Log = $text; Home = $s.Home; New = (Get-NewFiles $s.Before (Get-Snapshot $s.Game)) }
+}
+
+# Stock remote console command to a listen server on this machine: runs at once, not through the command buffer.
+function Send-Rcon([int]$port, $password, $command) {
+    $udp = New-Object System.Net.Sockets.UdpClient
+    try {
+        $data = [byte[]](255, 255, 255, 255) + [Text.Encoding]::ASCII.GetBytes("rcon $password $command")
+        [void]$udp.Send($data, $data.Length, "127.0.0.1", $port)
+    } finally { $udp.Close() }
+    Start-Sleep -Milliseconds 700   # the server ignores rcon packets that follow each other too fast
+}
+# Waits until the log of a running (-Async) game matches; false on timeout or when the game ended without it.
+function Wait-GameLog($s, $pattern, [int]$timeoutSec) {
+    $log = Join-Path $s.Home "cod2online.log"
+    $end = (Get-Date).AddSeconds($timeoutSec)
+    do {
+        $running = [bool](Get-Process -Id $s.Proc.Pid -ErrorAction SilentlyContinue)
+        if ((Test-Path $log) -and (Get-Content $log -Raw) -match $pattern) { return $true }
+        Start-Sleep -Milliseconds 250
+    } while ($running -and (Get-Date) -lt $end)
+    return $false
 }
 
 function Show-Log($text) {
@@ -1406,6 +1430,40 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 .* com_maxfps=30 ") "vsync off: com_maxfps stays 30"
     Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync off: no com_maxfps adjustment"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
+
+    # Commands come in through rcon, not "+wait N +exec cod2o_test.cfg": a waiting cfg blocks the command buffer the
+    # hook's menu responses go through.
+    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1"
+    $mapArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 100 +set cod2o_fpslog 2 +set net_port 28975 +set rcon_password cod2otest +map mp_toujane"
+    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    Check (Wait-GameLog $s "testmenu: in game \(spawned\)" 60) "reached in-game (spawned)"
+    Send-Rcon 28975 "cod2otest" "cod2o_menus"
+    Send-Rcon 28975 "cod2otest" "cod2o_screenshot testmenu_spawned"
+    Check (Wait-GameLog $s "profile: \d+ s, \d+ samples:" 20) "profiler window line (COD2O_PROFILE=1)"
+    Start-Sleep -Seconds 3   # the hook must stay quiet from here on
+    Send-Rcon 28975 "cod2otest" "cod2o_menus"
+    Send-Rcon 28975 "cod2otest" "quit"
+    $r = Complete-Game $s 20
+    Check ($r.Result -eq "exit:0") "game quit by itself ($($r.Result))"
+    Check ($r.Log -match "(?s)testmenu: enabled \(COD2O_TESTMENU=1\).*testmenu: server menu 'serverinfo_dm' answered \(close\).*testmenu: team menu answered \(allies\).*testmenu: weapon menu 'weapon_british' answered \(enfield_scope_mp\).*testmenu: in game \(spawned\)") "every menu answered, in order"
+    Check (([regex]::Matches($r.Log, "\] testmenu: ")).Count -eq 5) "each answered once: no retries, nothing after 'in game (spawned)'"
+    Check (([regex]::Matches($r.Log, "cod2o_menus: 0 open \[\]")).Count -eq 2) "in game: no menu open right after the hook and seconds later"
+    Check ($r.Log -match "(?s)testmenu: in game \(spawned\).*framepacing: per second: .*avg [\d.]+ fps") "fpslog lines during gameplay"
+    $shot = Join-Path $r.Home "testmenu_spawned.bmp"
+    Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 640 * 480) "back-buffer screenshot testmenu_spawned.bmp"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|error" })
+
+    Write-Host "== fpslog: +map mp_toujane without COD2O_TESTMENU (hook must stay off)"
+    $s = Invoke-Game "home-testmenu-off" $mapArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    Check (Wait-GameLog $s "connect: in game on localhost" 60) "in the match"
+    Start-Sleep -Seconds 5   # with the hook the player has spawned after about 2 s
+    Send-Rcon 28975 "cod2otest" "cod2o_menus"
+    Send-Rcon 28975 "cod2otest" "quit"
+    $r = Complete-Game $s 20
+    Check ($r.Result -eq "exit:0") "game quit by itself ($($r.Result))"
+    Check ($r.Log -notmatch "\] testmenu:") "no testmenu lines when COD2O_TESTMENU is not set"
+    Check ($r.Log -match "cod2o_menus: 1 open \[serverinfo_dm\]") "still in the server info menu"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_menus|connect: in game|error" })
 }
 
 # Main-thread sampling profiler (FIXES #29): on with COD2O_PROFILE=1 (a 12 s blocked main thread makes the run
@@ -1635,7 +1693,7 @@ if ($runtime -contains "ingameoptions") {
     $click = @("wait 5", "cod2o_testkey 200 1", "wait 2", "cod2o_testkey 200 0")
     $step = @("wait 100", "cod2o_menus")   # com_maxfps 100: 1 s, room for the server round trip of scriptMenuResponse
     # The server info menu is closed on the UI side: script menu responses to the server (its "close" opens the team menu)
-    # get no reply in the offscreen test mode (also not "2. Change Team"); not part of this flow. The next Esc clears
+    # wait in the command buffer behind this cfg (also "2. Change Team"); not part of this flow. The next Esc clears
     # the key catcher it leaves, the one after that opens the in-game menu (g_scriptMainMenu "ingame").
     $cfg = @("cod2o_menus", "cod2o_menu close serverinfo_dm") + $step + $esc + $step + $esc + $step + @("cod2o_screenshot io_ingame") +
            @("cod2o_testcursor item button_cod2o_options") + $click + $step + @("cod2o_screenshot io_options") +

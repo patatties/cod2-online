@@ -68,6 +68,7 @@ static void modInit() {
     mod_testmode::install();
     mod_connlog::install();
     mod_framepacing::install();
+    mod_testmenu::install();   // COD2O_TESTMENU=1 only
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 

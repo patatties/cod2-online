@@ -18,6 +18,7 @@
 #include "game/cod2.h"
 #include "game/hooks.h"
 #include "mod/mod.h"
+#include "mod/msvcrt_memset.h"
 #include "mod/profiler.h"
 #include "proxy/proxy.h"
 #include "proxy/vfs.h"
@@ -50,6 +51,7 @@ static void modInit() {
     logWine();
     if (g_headless) log_info("headless test mode: message boxes are answered automatically");
     mod_profiler::install();   // COD2O_PROFILE=1 only; first, so it covers the whole start-up
+    mod_msvcrt_memset::install();   // COD2O_MSVCRT_MEMSET=1|2 only: Wine's msvcrt!memset is slow/hangs at start-up on macOS
     vfs::install();     // VFS repack only (COD2ONLINE_VFS_EXE set): serve game files from the .exe/.bin parts
     mod_mode::init();   // steam | lan, before any module that looks at it
 
@@ -133,6 +135,7 @@ static void selfTest(HMODULE self) {
     mod_renderer::selfTest(paths::exeDir());
     mod_widescreen::selfTest(paths::exeDir());
     mod_framepacing::selfTest();
+    mod_msvcrt_memset::selfTest();
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();

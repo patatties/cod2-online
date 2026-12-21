@@ -46,6 +46,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 30 | A direct start under Wine (TwoFly host/join, command line; not through the prelauncher) had none of the start-up protection the prelauncher gives its sessions: a start-up crash ended the start and a start without a first frame stayed black | Launcher 0.3.3: under Wine the launcher switches Wine's crash dialog off, starts the game again after a start-up crash (0xC0000005, or another exception code 0xC0000000-0xCFFFFFFF under Wine, within 20 s after the game reached WinMain; at most 5 restarts) and ends and restarts a start whose `cod2online.log` has the Wine line but no `framepacing: first frame presented` 60 s after the game started (the game and the game/`winedbg.exe` processes below it are ended; the 6th start gets 180 s). Every game start logs its exit code and duration (`game ended: exit code ...`). Never for prelauncher sessions (`COD2O_FROM_PRELAUNCHER`), dedicated servers (`+set dedicated 1\|2`), `--sp`, logs showing an error dialog (`engine error:` / `message box '`), or Windows. `docs/LAUNCHER.md` "Start-up guard under Wine"; tests `-Mode launcher` | `launcher/launcher.cpp`, `launcher/dummy_game.c` | own logs (Mac perf sessions) + WineHQ 60494 |
 | 31 | The prelauncher's start-up hang watchdog (row 27) could not read `cod2online.log` while the game ran: `fopen_s(path, "w")` opens a file with deny-all sharing on Windows (a second open gets error 32), so the session log looked empty/unknown and the watchdog never saw a hang. The launcher's watchdog needs the same. A start-up retry also overwrote the log of the failed attempt | `src/core/log.cpp` opens the log with `_fsopen(path, "w", _SH_DENYWR)`: other writers stay out (as before), readers can read while the game runs; the previous log is kept as `cod2online.prev.log` (like `console_mp.prev.log`). Self-test: `self-test: log readable while open: ok`; the launcher tests' stand-in game holds its log open like the real mod | `src/core/log.cpp`, `src/main.cpp` | Windows sharing test (error 32 with `fopen_s`, OK with `_fsopen(_SH_DENYWR)`) |
 | 32 | In-game fps on a Mac could not be measured: `+map` stops in the "Click to Continue" screen and nobody can click there | Test hook, off unless the environment variable `COD2O_TESTMENU=1` is set: the join menus answer themselves until the player has spawned, see "Test hook: auto-start into gameplay" | `src/mod/testmenu.cpp` | own |
+| 33 | Mac start (Wine 11.23 + Rosetta 2, DXVK 1.10.3): the main thread spends tens of seconds, sometimes minutes with frozen registers, in Wine's `msvcrt.dll!memset` while DXVK zeroes newly created D3D9 buffers (`d3d9.dll+0x6E1AA` `DxvkBuffer::allocBuffer`, `+0x3E0CE` `D3D9Initializer::InitBuffer`, `+0x1BEFA` `D3D9DeviceEx::LockImage`; samples at `msvcrt+0x517D0`/`+0x517DB`, the first store into a fresh page) | Opt-in `COD2O_MSVCRT_MEMSET=1` (or `2`): the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte jmp) to our own fill: `1` = `rep stosb`/`rep stosd`, `2` = plain 4-byte stores (no Wine code, no SSE `movdqu` loop, no CRT call). Nothing on disk, DXVK and the game are not touched; off by default. Self-test checks both fills; `-Mode fpslog` runs a real game with 1 and with 2. See "Wine msvcrt memset redirect" | `src/mod/msvcrt_memset.cpp`, `src/main.cpp`, `tests/run_background_test.ps1` | Own analysis of the Mac profiler dumps; DXVK 1.10.3 symbol table + source |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -231,6 +232,25 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   screenshot shows the 3D world, HUD and Scoped Lee-Enfield. Not run on a Mac yet; the same five lines are expected there.
 * Test: `tests\run_background_test.ps1 -Mode fpslog` (screenshot `<TestRoot>\home-testmenu\testmenu_spawned.bmp`; also
   checks that nothing happens without the variable).
+
+## Wine msvcrt memset redirect (fix 33)
+
+* On the Mac (Wine 11.23 + Rosetta 2, DXVK 1.10.3) the profiler shows the main thread inside Wine's
+  `msvcrt.dll!memset` (`msvcrt+0x517D0` / `+0x517DB`). The callers in `d3d9.dll` resolved with the DXVK 1.10.3
+  symbol table: `+0x6E1AA` `DxvkBuffer::allocBuffer()` (`std::memset(handle.memory.mapPtr(0), 0, info.size)`
+  for a new host-visible buffer), `+0x3E0CE` `D3D9Initializer::InitBuffer()` (host-visible D3D9 buffer slice,
+  `InitHostVisibleBuffer` inlined), `+0x1BEFA` `D3D9DeviceEx::LockImage()` (`std::memset(physSlice.mapPtr, 0,
+  physSlice.length)`). `d3d9.dll+0xDF8D4` is `sync::RecursiveSpinlock::lock()`: the D3D9 device lock
+  (`D3D9Multithread`), i.e. the main thread waiting for the thread that holds it.
+* `COD2O_MSVCRT_MEMSET=1` (or `2`): the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte
+  jmp) to our own fill: `1` = `rep stosb`/`rep stosd` (`ownMemsetRep`), `2` = plain 4-byte stores
+  (`ownMemsetWords`, no SSE, no `rep`). Nothing on disk, DXVK/game untouched. Off by default: without the
+  variable nothing is resolved, patched or logged. On the Mac the log line is
+  `memset: redirected msvcrt.dll+0x517B0 (was 66 90 55 89 E5) to the mod's own implementation (rep stos,
+  COD2O_MSVCRT_MEMSET=1)` (Windows has another `msvcrt.dll`).
+* Self-test: `self-test: own memset ok (rep stos and 4-byte stores: ...)` and `self-test: msvcrt!memset at ...`.
+  Test: `tests\run_background_test.ps1 -Mode fpslog` (first run with `COD2O_MSVCRT_MEMSET=1`, second with `2`;
+  each must log the redirect and reach the first frame).
 
 ## Statelessness (home folder)
 

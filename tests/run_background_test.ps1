@@ -940,6 +940,10 @@ if (Want "prelauncher") {
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Runs[1] -match "\+map mp_toujane" -and $t.Exits -eq "$av,0") "host with client is retried with the same arguments"
         $t = Retry-Case "normal" "0" 300 "" @{}
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
+        $t = Retry-Case "winecode" "C0000029,0" 300 "" @{ COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = "Software\CoD2OnlineSelftest\Wine" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Exits -eq "3221225513,0" -and $t.Log -match "retrying \(1/5\)") "under Wine another crash code in the start-up window (0xC0000029) is retried too"
+        $t = Retry-Case "winecode-nowine" "C0000029" 300 "" @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "retrying") "outside Wine (0xC0000029) is not treated as a start-up crash"
 
         # start-up hang under Wine (black window, the crashed process is held by winedbg): simulated with COD2O_TEST_WINE and a mod log
         # written by the stand-in game. COD2O_TEST_WINE_REG keeps the Wine registry key of this machine out of it.

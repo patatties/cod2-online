@@ -265,17 +265,22 @@ struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0, tick = 0
 // later in the game is a real one and is never retried.
 static const int kMaxStartRetries = 5;   // 6 starts; the Mac/Wine start-up crash (WineHQ 60494) is random, ~half fail
 static uint64_t StartCrashWindowMs() { ws t = EnvVar(L"COD2O_TEST_CRASH_WINDOW_MS"); return t.empty() ? 20000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
-static bool IsStartCrash(bool client, DWORD code, uint64_t ms) { return client && code == 0xC0000005ul && ms < StartCrashWindowMs(); }
-
-// ------------------------------------------------------------------ Wine (Mac): crash dialog off, start-up hang watchdog
-// On the Mac the process that crashed in Wine bug 60494 usually does not end: Wine's crash dialog / winedbg holds it, the window stays
-// black and the session never finishes, so the restart above never gets its turn. Both parts below do nothing on Windows.
 static ws WineKey() { ws t = EnvVar(L"COD2O_TEST_WINE_REG"); return t.empty() ? ws(L"Software\\Wine") : t; }   // env: tests, never the real key
 static bool UnderWine() {
     if (EnvVar(L"COD2O_TEST_WINE") == L"1") return true;
     HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, WineKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
     RegCloseKey(k); return true;
 }
+static bool IsStartCrash(bool client, DWORD code, uint64_t ms) {
+    if (!client || ms >= StartCrashWindowMs()) return false;
+    if (code == 0xC0000005ul) return true;
+    // under Wine a crashed start can end with another exception code too (e.g. 0xC0000029); 0 and 3 are normal ends
+    return UnderWine() && code != 0 && code != 3;
+}
+
+// ------------------------------------------------------------------ Wine (Mac): crash dialog off, start-up hang watchdog
+// On the Mac the process that crashed in Wine bug 60494 usually does not end: Wine's crash dialog / winedbg holds it, the window stays
+// black and the session never finishes, so the restart above never gets its turn. Both parts below do nothing on Windows.
 // winedbg reads ShowCrashDialog at every crash; 0 = end the crashed program without a dialog. Not put back afterwards: the dialog
 // only ever blocks an unattended start.
 static void DisableWineCrashDialog() {

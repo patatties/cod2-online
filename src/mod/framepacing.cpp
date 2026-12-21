@@ -19,13 +19,13 @@
 //    "present avg/max" in that summary is the wall time inside the real (outermost) Present call: driver submit plus
 //    any wait for the display; avg frame time minus present avg is what the engine and renderer spend per frame.
 //
-// Wine (macOS): vsync is always off, whatever r_swapInterval says. D3DPRESENT_INTERVAL_ONE becomes a Vulkan FIFO
-// swap chain there (DXVK on MoltenVK), and on a MacBook Air M4 the picture then only updated when the window lost or
-// gained focus; with IMMEDIATE the game runs normally. So under Wine the interval is forced to
-// D3DPRESENT_INTERVAL_IMMEDIATE and com_maxfps is left as it is (nothing else paces the frames).
-// r_gpuSync is forced to 0 there as well, at every device creation and reset: with the default 3 (adaptive) the same
-// Mac ran at ~68-77 fps, with 0 at ~98-107 fps (2560x1664, uncapped). The game never saves this dvar, so a player
-// cannot keep it off. The renderer (gfx+0x129BA) reads it right after CreateDevice and again in the first frame after
+// Wine (macOS): the player's r_swapInterval decides there too: 0 (the default) = D3DPRESENT_INTERVAL_IMMEDIATE,
+// anything else = D3DPRESENT_INTERVAL_ONE, which DXVK turns into a Vulkan FIFO swap chain. Mod 0.2.9 to 0.2.17 always
+// used IMMEDIATE under Wine, because with ONE the picture on a MacBook Air M4 (MoltenVK) only updated when the window
+// lost or gained focus. D3D9 has no adaptive vsync, so off and on are the only choices.
+// r_gpuSync is not vsync (it makes the CPU wait for the GPU). Under Wine it is forced to 0 at every device creation and
+// reset, whatever the vsync choice: with the default 3 (adaptive) the same Mac ran at ~68-77 fps, with 0 at ~98-107 fps
+// (2560x1664, uncapped). The game never saves this dvar, so a player cannot keep it off. The renderer (gfx+0x129BA) reads it right after CreateDevice and again in the first frame after
 // its modified flag was set (gfx+0x222CA), so setting it before CreateDevice/Reset is in time. Windows is unchanged.
 #include <windows.h>
 #include <d3d9.h>
@@ -72,6 +72,8 @@ static bool g_haveLast = false;
 static int g_displayHz = 0;             // display refresh at device creation
 static UINT g_reqInterval = 0;          // PresentationInterval requested (after our fix)
 static BOOL g_reqWindowed = -1;
+static int g_reqSwap = 0;               // r_swapInterval at that moment (LATCH: it counts at device creation only)
+static dvar_t* g_gpuSync = NULL;        // r_gpuSync, not latched: read when a line is logged
 static UINT g_effInterval = 0;          // what the driver reports back (GetPresentParameters)
 static BOOL g_effWindowed = -1;
 static bool g_firstPresentLogged = false;
@@ -131,6 +133,31 @@ static Summary summarizeLocked() {
     return s;
 }
 
+static const char* intervalName(UINT iv) {
+    switch (iv) {
+        case 0: return "DEFAULT";
+        case 1: return "ONE";
+        case 2: return "TWO";
+        case 3: return "THREE";
+        case 4: return "FOUR";
+        case 0x80000000u: return "IMMEDIATE";
+        default: return "?";
+    }
+}
+
+static bool vsyncOn(UINT interval) { return interval != D3DPRESENT_INTERVAL_IMMEDIATE; }
+static int gpuSyncNow() { return g_gpuSync ? g_gpuSync->current.integer : -1; }
+
+// "on (r_swapInterval 1, interval ONE, r_gpuSync 0), limiting (...)" for the frame-time lines.
+static void describeVsync(char* out, size_t size, int swap, UINT interval, int hz, double avgFps) {
+    const char* verdict = "";
+    if (!vsyncOn(interval)) verdict = ", NOT limiting (vsync is off)";
+    else if (hz > 0 && avgFps > 0)
+        verdict = avgFps > hz * 1.05 ? ", NOT limiting (fps above the display refresh)" : ", limiting (fps at or below the display refresh)";
+    _snprintf_s(out, size, _TRUNCATE, "%s (r_swapInterval %d, interval %s, r_gpuSync %d)%s", vsyncOn(interval) ? "on" : "off", swap,
+                intervalName(interval), gpuSyncNow(), verdict);
+}
+
 // Caller holds the lock.
 static void resetWindowLocked() {
     g_winMs = 0; g_winFrames = 0; g_winMin = 1e9f; g_winMax = 0; g_winStarted = false;
@@ -139,18 +166,17 @@ static void resetWindowLocked() {
 
 static void logSummary(const char* why) {
     Summary s;
-    int hz, reqWin, effWin, total;
+    int hz, reqWin, effWin, total, swap;
     UINT reqI, effI;
     lock();
     s = summarizeLocked();
     hz = g_displayHz; reqI = g_reqInterval; effI = g_effInterval; reqWin = g_reqWindowed; effWin = g_effWindowed;
-    total = g_totalFrames;
+    total = g_totalFrames; swap = g_reqSwap;
     resetWindowLocked();
     unlock();
     if (s.frames <= 0) return;
-    const char* vsync = "unknown";
-    if (runningUnderWine()) vsync = "off (Wine)";
-    else if (hz > 0 && s.avgFps > 0) vsync = s.avgFps > hz * 1.05 ? "NOT limiting (fps above the display refresh)" : "limiting (fps at or below the display refresh)";
+    char vsync[160];
+    describeVsync(vsync, sizeof(vsync), swap, reqI, hz, s.avgFps);
     log_info("framepacing: %s: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms (%.1f fps), max %.2f ms, "
              "present avg %.2f ms (max %.2f ms) "
              "[session %d frames; r_swapInterval asked, PresentationInterval requested 0x%08X -> driver reports 0x%08X, Windowed requested %d -> %d; "
@@ -299,18 +325,6 @@ static void logDvars(const char* what) {
              dvarInt("r_aaSamples", -1));
 }
 
-static const char* intervalName(UINT iv) {
-    switch (iv) {
-        case 0: return "DEFAULT";
-        case 1: return "ONE";
-        case 2: return "TWO";
-        case 3: return "THREE";
-        case 4: return "FOUR";
-        case 0x80000000u: return "IMMEDIATE";
-        default: return "?";
-    }
-}
-
 static void logDisplayAndWindow(IDirect3D9* d3d, UINT adapter, HWND hwnd) {
     D3DDISPLAYMODE dm = {};
     if (d3d && SUCCEEDED(d3d->GetAdapterDisplayMode(adapter, &dm)) && dm.RefreshRate)
@@ -350,9 +364,7 @@ static int displayRefreshNow() {
 // Vsync on: the engine's own frame cap (default 85, or a value saved in the config) must not sit below the panel's
 // refresh. A cap under the refresh makes the frame limiter and vsync fight: each frame waits 1 or 2 vertical blanks
 // (judder). Raise it to 0 (uncapped) once, live through the engine's dvar setter; vsync then sets the pace.
-// Not under Wine: vsync is off there (fixPresentParms), so the cap is the only thing that paces the frames.
 static void adjustMaxFps() {
-    if (runningUnderWine()) return;
     if (dvarInt("r_swapInterval", 0) == 0) return;
     dvar_t* maxfps = Dvar_FindVar("com_maxfps");
     if (!maxfps || maxfps->type == 7 /* string */ || maxfps->type == 0 /* bool */) return;
@@ -381,27 +393,30 @@ static void forceGpuSyncOff() {
 // ================================================================ present parameters: fix + log
 // The interval to pass on. Takes wine as an argument so that the self-test covers the Wine branch on Windows too.
 static UINT chooseInterval(bool wine, int swapInterval, UINT asked) {
-    if (wine) return D3DPRESENT_INTERVAL_IMMEDIATE;
-    return swapInterval != 0 ? D3DPRESENT_INTERVAL_ONE : asked;
+    if (swapInterval != 0) return D3DPRESENT_INTERVAL_ONE;
+    return wine ? D3DPRESENT_INTERVAL_IMMEDIATE : asked;
 }
 
 // The parameters as the renderer built them (see the header comment) + our fix: when r_swapInterval says vsync is
-// wanted, make sure D3DPRESENT_INTERVAL_ONE reaches the device, windowed or not. Under Wine: always IMMEDIATE.
+// wanted, make sure D3DPRESENT_INTERVAL_ONE reaches the device, windowed or not. Off under Wine: always IMMEDIATE.
 static void fixPresentParms(const char* what, D3DPRESENT_PARAMETERS* pp) {
     if (!pp) return;
+    const bool wine = runningUnderWine();
     int swap = dvarInt("r_swapInterval", 0);
     UINT before = pp->PresentationInterval;
-    pp->PresentationInterval = chooseInterval(runningUnderWine(), swap, before);
-    if (runningUnderWine()) {
-        log_info("framepacing: %s: PresentationInterval 0x%08X (%s) -> 0x%08X (D3DPRESENT_INTERVAL_IMMEDIATE) under Wine: "
-                 "vsync (FIFO) blocks presenting on macOS (DXVK/MoltenVK), so vsync is off here",
-                 what, before, intervalName(before), pp->PresentationInterval);
-    } else if (pp->PresentationInterval != before) {
-        log_info("framepacing: %s: PresentationInterval 0x%08X (%s) -> 0x%08X (D3DPRESENT_INTERVAL_ONE) because r_swapInterval=%d",
-                 what, before, intervalName(before), pp->PresentationInterval, swap);
-    }
+    pp->PresentationInterval = chooseInterval(wine, swap, before);
+    if (pp->PresentationInterval != before)
+        log_info("framepacing: %s: PresentationInterval 0x%08X (%s) -> 0x%08X (D3DPRESENT_INTERVAL_%s) because r_swapInterval=%d%s",
+                 what, before, intervalName(before), pp->PresentationInterval, intervalName(pp->PresentationInterval), swap,
+                 wine ? " under Wine" : "");
+    dvar_t* sync = Dvar_FindVar("r_gpuSync");
+    g_gpuSync = sync && sync->type != 7 /* string */ && sync->type != 0 /* bool */ ? sync : NULL;
+    g_reqSwap = swap;
     g_reqInterval = pp->PresentationInterval;
     g_reqWindowed = pp->Windowed;
+    log_info("framepacing: vsync %s (r_swapInterval=%d, PresentationInterval=0x%08X (%s), r_gpuSync=%d)%s",
+             vsyncOn(pp->PresentationInterval) ? "on" : "off", swap, pp->PresentationInterval,
+             intervalName(pp->PresentationInterval), gpuSyncNow(), wine ? " under Wine" : "");
     log_info("framepacing: %s requested: Windowed=%d PresentationInterval=0x%08X (%s) (r_swapInterval=%d) SwapEffect=%d "
              "BackBuffer=%ux%u fmt=%d count=%u msaa=%u/%u depthFmt=%d Flags=0x%lX RefreshInHz=%u hwnd=%p",
              what, (int)pp->Windowed, pp->PresentationInterval, intervalName(pp->PresentationInterval), swap,
@@ -413,7 +428,7 @@ static void fixPresentParms(const char* what, D3DPRESENT_PARAMETERS* pp) {
 // Shown when vsync is on in a window that covers the whole monitor (borderless fullscreen): Windows presents such a
 // window through the direct-flip path, so the interval the game asked for is not what reaches the display.
 static void logVsyncHint(HWND hwnd, BOOL windowed, UINT interval) {
-    if (!windowed || interval != D3DPRESENT_INTERVAL_ONE) return;
+    if (runningUnderWine() || !windowed || interval != D3DPRESENT_INTERVAL_ONE) return;
     RECT wr = {};
     if (!hwnd || !GetWindowRect(hwnd, &wr)) return;
     MONITORINFO mi = {sizeof(mi)};
@@ -599,22 +614,24 @@ static void cmdFps() {
         return;
     }
     Summary s;
-    int hz, reqWin, effWin, total;
+    int hz, reqWin, effWin, total, swap;
     UINT reqI, effI;
     lock();
     s = summarizeLocked();
     hz = g_displayHz; reqI = g_reqInterval; effI = g_effInterval; reqWin = g_reqWindowed; effWin = g_effWindowed;
-    total = g_totalFrames;
+    total = g_totalFrames; swap = g_reqSwap;
     unlock();
     if (s.frames <= 0) {
         Com_Printf("cod2o_fps: no frames presented yet\n");
         return;
     }
+    char vsync[160];
+    describeVsync(vsync, sizeof(vsync), swap, reqI, hz, s.avgFps);
     Com_Printf("cod2o_fps: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms, max %.2f ms, "
                "present avg %.2f ms (max %.2f ms); "
-               "display %d Hz, PresentationInterval requested 0x%08X -> driver 0x%08X, Windowed %d -> %d\n",
+               "display %d Hz, vsync %s, PresentationInterval requested 0x%08X -> driver 0x%08X, Windowed %d -> %d\n",
                s.seconds, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.minMs, s.maxMs,
-               s.presentAvgMs, s.presentMaxMs, hz, reqI, effI, reqWin, effWin);
+               s.presentAvgMs, s.presentMaxMs, hz, vsync, reqI, effI, reqWin, effWin);
     logSummary("cod2o_fps");
 }
 
@@ -642,7 +659,7 @@ void selfTest() {
     const UINT ONE = D3DPRESENT_INTERVAL_ONE, IMMEDIATE = D3DPRESENT_INTERVAL_IMMEDIATE, TWO = D3DPRESENT_INTERVAL_TWO;
     bool windows = chooseInterval(false, 1, ONE) == ONE && chooseInterval(false, 1, IMMEDIATE) == ONE &&
                    chooseInterval(false, 0, IMMEDIATE) == IMMEDIATE && chooseInterval(false, 0, TWO) == TWO;
-    bool wine = chooseInterval(true, 1, ONE) == IMMEDIATE && chooseInterval(true, 1, IMMEDIATE) == IMMEDIATE &&
+    bool wine = chooseInterval(true, 1, ONE) == ONE && chooseInterval(true, 1, IMMEDIATE) == ONE &&
                 chooseInterval(true, 0, IMMEDIATE) == IMMEDIATE && chooseInterval(true, 0, ONE) == IMMEDIATE;
     if (windows && wine) log_info("self-test: present interval choice ok (Windows and Wine)");
     else log_error("self-test: present interval choice wrong (Windows %s, Wine %s)", windows ? "ok" : "wrong", wine ? "ok" : "wrong");

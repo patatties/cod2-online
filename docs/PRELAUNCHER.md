@@ -61,6 +61,9 @@ Code: `gamesettings.h` (file, types, checks) and the settings part of `prelaunch
   `com_maxfps abc` or `r_mode big` is refused with the reason. The other on/off settings get a check box; everything else is plain
   text. A value can never break its line: no line breaks, no backslash at the end, no `;` together with a quote; a typed `"` is written
   as `\"`, which the engine reads back.
+- **VSync** is the row `r_swapInterval` (type "vsync" in the search box): `0 (off)` = highest fps, `1 (on)` = no tearing. It is the
+  same setting as "Sync Every Frame" in the game's own graphics options and counts from the next game start, on Windows and under
+  Wine (macOS). There is no adaptive choice: Direct3D 9 does not have one.
 - **`r_fullscreen` is read-only here:** every client start passes `+set r_fullscreen 1`, whatever the config says.
 - `r_smp_backend`, `r_gpuSync`, `r_multiGpu` and `cl_timeout` are known too, but the game does not save them by itself, so they only show
   up in a config that has them.

@@ -25,7 +25,7 @@ static const Known kKnown[] = {
     {"r_displayRefresh", kVideo, Type::Refresh, 0, 0, "", "Refresh rate of the monitor"},
     {"r_fullscreen", kVideo, Type::ReadOnly, 0, 0, "", "Always fullscreen (set by the prelauncher)"},
     {"r_aspectRatio", kVideo, Type::Choice, 0, 0, "auto|standard|wide 16:10|wide 16:9", "Screen shape, auto = from the resolution"},
-    {"r_swapInterval", kVideo, Type::Bool, 0, 1, "", "Sync every frame (vsync): on = no tearing"},
+    {"r_swapInterval", kVideo, Type::Choice, 0, 0, "0=off|1=on", "VSync: on = no tearing, off = highest fps"},
     {"com_maxfps", kVideo, Type::Int, 0, 1000, "", "Frame rate limit, 0 = no limit"},
     {"r_gpuSync", kVideo, Type::Choice, 0, 0, "off|beginning|beforePresent|adaptive", "When the game waits for the graphics card"},
     {"r_smp_backend", kVideo, Type::Bool, 0, 1, "", "Draw on a second processor core"},

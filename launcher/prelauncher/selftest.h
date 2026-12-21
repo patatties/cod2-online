@@ -117,6 +117,17 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         const char* const fine[][2] = {{"com_maxfps", "0"}, {"com_maxfps", " 250 "}, {"r_mode", "3440x1440"}, {"sensitivity", "2,5"}, {"sensitivity", ".75"}, {"cg_drawFPS", "simple"}, {"name", "^1Peter 2"}};
         for (auto& r : fine) { why.clear(); if (!c.SetValue(r[0], r[1], why)) bad += std::string(r[0]) + "=" + r[1] + ": " + why + " "; }
         check("settings: good values accepted", bad.empty() && c.Find("com_maxfps")->value == "250" && c.Find("sensitivity")->value == ".75" && c.Find("cg_drawFPS")->value == "Simple", bad);
+        // vsync: one row, a plain off / on choice for the game's own r_swapInterval
+        const gamesettings::Known* vs = gamesettings::FindKnown("r_swapInterval"); auto vc = vs ? gamesettings::Choices(*vs) : std::vector<std::pair<std::string, std::string>>();
+        int vsRows = 0; for (auto& k : gamesettings::kKnown) if (LowerA(k.hint).find("vsync") != std::string::npos) vsRows++;
+        check("settings: vsync is one off / on choice", vs && vs->type == gamesettings::Type::Choice && vs->group == gamesettings::kVideo && vsRows == 1 && vc.size() == 2 &&
+              vc[0] == std::make_pair(std::string("0"), std::string("off")) && vc[1] == std::make_pair(std::string("1"), std::string("on")), Fmt("%d rows, %zu choices", vsRows, vc.size()));
+        c.Parse(cfg); bad.clear();
+        for (const char* v : {"0", "1", " 0 "}) { why.clear(); if (!c.SetValue("R_SWAPINTERVAL", v, why)) bad += std::string(v) + ": " + why + " "; }
+        check("settings: vsync takes 0 and 1", bad.empty() && c.Text() == with(cfg, "r_swapInterval \"1\"", "r_swapInterval \"0\""), bad + diff(c.Text()));
+        c.Parse(cfg);
+        for (const char* v : {"2", "x", "", "on"}) { why.clear(); if (c.SetValue("r_swapInterval", v, why) || why != "must be one of: 0, 1") bad += std::string(v) + ": " + why + " "; }
+        check("settings: vsync refuses anything else with a reason", bad.empty() && c.Changed() == 0 && c.Text() == cfg, bad);
         c.Parse("seta com_maxfps \"60\"\r\nseta com_maxfps \"85\"\r\n"); c.SetValue("com_maxfps", "90", why);
         check("settings: the last of a double setting counts", c.entries.size() == 1 && c.Text() == "seta com_maxfps \"60\"\r\nseta com_maxfps \"90\"\r\n", c.Text());
         // files: backup, atomic save, and a file that the game rewrote in the meantime
@@ -127,6 +138,13 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         Sleep(30); c.SetValue("sensitivity", "3", why); std::string game = with(first, "\"5 150\"", "\"6 160\""); WriteWhole(f, game.data(), game.size());
         sv = c.Save(n, why);
         check("settings: what the game wrote in between is kept", sv && n == 1 && ReadWholeFile(f) == with(game, "sensitivity \"5\"", "sensitivity \"3\"") && ReadWholeFile(bak) == game, why + ReadWholeFile(f));
+        const std::string von = cfg, voff = with(cfg, "r_swapInterval \"1\"", "r_swapInterval \"0\"");
+        for (auto& flip : {std::make_pair(von, voff), std::make_pair(voff, von)}) {   // on -> off, off -> on
+            const bool on = flip.second == von; DeleteFileW(bak.c_str()); WriteWhole(f, flip.first.data(), flip.first.size());
+            ld = c.Load(f, why) && c.SetValue("r_swapInterval", on ? "1" : "0", why); sv = ld && c.Save(n, why);
+            check(on ? "settings: vsync off -> on saved, only that value changed" : "settings: vsync on -> off saved, only that value changed",
+                  sv && n == 1 && ReadWholeFile(f) == flip.second && ReadWholeFile(bak) == flip.first, why + diff(ReadWholeFile(f)));
+        }
         DeleteFileW(f.c_str()); c.SetValue("sensitivity", "4", why);
         check("settings: a config that is gone is not written", !c.Save(n, why) && !FileExists(f) && !why.empty(), why);
         DeleteFileW(bak.c_str()); RemoveDirectoryW(dir.c_str());

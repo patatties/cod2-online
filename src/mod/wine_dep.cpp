@@ -1,23 +1,26 @@
-// Keep DEP on under Wine (macOS + Rosetta 2 start-up workaround, FIXES.md row 34).
+// Keep DEP on under Wine (macOS + Rosetta 2 start-up fix, FIXES.md row 34). Confirmed in the game on the Mac
+// (run 30, mod 0.2.22): this call is the fix for the slow CoD2 start-up.
 //
-// Hypothesis (from the source research; work\notes\cod2-mac-perf.md run 26 and
+// Cause (Wine 11.23 on Apple Silicon under Rosetta 2; work\notes\cod2-mac-perf.md run 26 and run 30,
 // work\notes\cod2-mac-memset-progress.md section 5): CoD2's modules predate NX_COMPAT (CoD2MP_s_retail.exe and
 // gfx_d3d_mp_x86_s.dll have DllCharacteristics 0x0000), so Wine's loader turns DEP off for the whole process
 // (dlls/ntdll/loader.c alloc_module: NtSetInformationProcess(ProcessExecuteFlags, MEM_EXECUTE_OPTION_ENABLE) for
-// every module without IMAGE_DLLCHARACTERISTICS_NX_COMPAT) and maps every readable page RWX
-// (dlls/ntdll/unix/virtual.c force_exec: RW -> RWX). Under Rosetta 2 the first write to a fresh RWX page would
-// trap through Rosetta's single exception thread, about 200x slower: DXVK's zero-fills of new buffers would run
-// at ~1 MB/s instead of GB/s (run 26: 229 s inside memset for 252.9 MB; one 108-261 KB call in progress for many
-// seconds).
+// every module without IMAGE_DLLCHARACTERISTICS_NX_COMPAT) and maps every readable page W+X (RWX;
+// dlls/ntdll/unix/virtual.c force_exec: RW -> RWX). Under Rosetta 2 the first write to a fresh W+X page traps
+// through Rosetta's single exception thread, about 3.5 ms per 4 KiB page: DXVK's zero-fills of new buffers run at
+// ~2 MB/s instead of GB/s (run 26: 229 s inside memset for 252.9 MB; run 30 arm B, COD2O_DEP_KEEP=0: 53-127 s
+// inside memset for 61-253 MB, single 116-256 B calls still running after 2-24+ s, first frame 49-53 s after the
+// mod loaded, map loaded 87.5 s, spawned 210 s or not at all in 420 s).
 //
-// The Mac probe did NOT confirm that hypothesis (work\probes\memsetprobe-nonx.exe, runs 28/29 in
-// work\notes\cod2-mac-perf.md): a non-NX exe under the same Wine 11.23 started with ProcessExecuteFlags 0x2
-// (DEP off), its fresh VirtualAlloc reported Protect 0x4 (VirtualQuery shows the Win32 protection, so that alone
-// does not rule out forced exec) and its first pass ran at 6.4 GB/s, i.e. fast like on Windows, which is the
-// counter-evidence. The game process may differ (DXVK/MoltenVK buffers, several threads), so this is tested A/B in
-// the game on the Mac.
-// The log line records the process flags before and after the call, so the log shows whether the call took
-// effect; if the game does not get faster, COD2O_DEP_KEEP=0 (or reverting this file) is all it takes.
+// Run 30 A/B (mod 0.2.22, same build, default vs COD2O_DEP_KEEP=0, COD2O_PROFILE=1, COD2O_MSVCRT_MEMSET=3):
+//   arm A (this call, log "0x2 -> 0x9"): memset 223.2 MB in 41-43 ms (~5 GB/s, platform speed), first frame
+//         3.4-3.6 s after mod load, map loaded (primed) 7.0-7.2 s, spawned 20 s, 0 guard restarts, no slow-call
+//         lines, flat profile (all < 3.5%), in-game 106-150 fps;
+//   arm B (COD2O_DEP_KEEP=0): the slow numbers above, profile 56-86% in memset.
+// The standalone Mac probe (work\probes\memsetprobe*.exe, runs 28/29) did not show the effect because Wine kept
+// the probe's pages plain RW (Protect 0x4); in the game with DEP off the pages are W+X and the Rosetta fault path
+// is slow. Known upstream reports: athei/wine-build#3, Highball 0.10.5, LuidgiAlt/crossover-rosetta-patches,
+// kyrios/aoe2-mac-softfault.
 //
 // Wine only: turn DEP back on permanently, as early as possible (modInit, right after the Wine log line, before
 // the renderer loads gfx_d3d_mp_x86_s.dll; repeated defensively at Direct3DCreate9 and CreateDevice):
@@ -32,7 +35,8 @@
 // The ntdll functions are resolved with GetProcAddress (nothing imported), and nothing runs on Windows: the call
 // and the log lines are gated on ntdll exporting wine_get_version, so Windows behaviour and log do not change.
 //
-// COD2O_DEP_KEEP=0 skips the call (A/B on the Mac). Default under Wine: on. Log lines (one line):
+// COD2O_DEP_KEEP=0 skips the call: test/diagnostic opt-out (DEP stays off, the old slow start-up). Default under
+// Wine: on. Log lines (one line):
 //   dep: kept on under Wine (ProcessExecuteFlags 0x2 -> 0x9: no-exec permanent); status 0x00000000
 //   dep: could not keep DEP on (status 0x........; ProcessExecuteFlags was 0x........)   (hex values, %08lX / %lX)
 //   dep: skipped (COD2O_DEP_KEEP=0); DEP stays off under Wine

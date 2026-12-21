@@ -64,9 +64,12 @@ start-up guard test fakes `COD2O_TEST_WINE`, `COD2O_TEST_WINE_REG`, `COD2O_TEST_
 
 ## Start-up guard under Wine (launcher 0.3.3+)
 On a Mac (Wine 11.23 on Apple Silicon through Rosetta 2) a direct start (TwoFly host/join, the command line; anything that does
-not come from the prelauncher) can crash a few seconds in (`0xC0000005`; WineHQ bug 60494 / 60034, a Rosetta fault in
-`wow64cpu`), or show no first frame for a long time or at all (DXVK compiles its pipelines on MoltenVK: 7-115 s measured; some
-starts never get there). The launcher gives such a start the same protection the prelauncher gives its own sessions
+not come from the prelauncher) can crash a few seconds in (`0xC0000005`, or `0xC0000354` = `STATUS_DEBUGGER_INACTIVE` when the
+crash handler ends; WineHQ bug 60494 / 60034, a Rosetta fault in `wow64cpu`), or show no first frame for a long time or at all
+(DXVK compiles its pipelines on MoltenVK: 7-115 s measured; some starts never get there). The crash itself is fixed in TwoFly's
+Wine since patatties/twofly#9: its `wow64cpu.dll` is built from Wine 11.23 source with CodeWeavers' CrossOver 26.3
+`lcall`/`lretq` workaround; the guard below stays as a fallback (and for slow starts). The launcher gives such a start the same
+protection the prelauncher gives its own sessions
 (`docs\PRELAUNCHER.md`). It is active only when the launcher runs under Wine (`HKCU\Software\Wine` exists), no
 `COD2O_FROM_PRELAUNCHER` is set (the prelauncher's session: it has its own retry and watchdog) and the game command line is not a
 dedicated server (`+set dedicated 1` or `2`; a dedicated server never shows a frame). On Windows nothing changes.

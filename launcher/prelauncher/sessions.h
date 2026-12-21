@@ -114,15 +114,18 @@ static void CollectIfFresh(const ws& src, const ws& dst, uint64_t since) {
     if (FileTime64(src) + 20000000ull < since) return;   // 2 s slack; older = from an earlier run
     CopyFileW(src.c_str(), dst.c_str(), FALSE);
 }
-static ws NewestProfileConfig() {
-    ws best; uint64_t bt = 0;
+// config_mp.cfg of every player profile, last used first.
+struct ProfileConfig { ws name, path; uint64_t time; };
+static std::vector<ProfileConfig> ProfileConfigs() {
+    std::vector<ProfileConfig> r;
     for (const wchar_t* sub : {L"\\main\\players", L"\\players"})
         for (auto& d : ListDirs(g_home + sub)) {
-            ws f = g_home + sub + L"\\" + d + L"\\config_mp.cfg"; uint64_t t = FileTime64(f);
-            if (t > bt) { bt = t; best = f; }
+            ws f = g_home + sub + L"\\" + d + L"\\config_mp.cfg"; if (FileExists(f)) r.push_back({d, f, FileTime64(f)});
         }
-    return best;
+    std::stable_sort(r.begin(), r.end(), [](const ProfileConfig& a, const ProfileConfig& b) { return a.time > b.time; });
+    return r;
 }
+static ws NewestProfileConfig() { auto p = ProfileConfigs(); return p.empty() ? ws() : p[0].path; }
 static void CollectSessionLogs(const ws& dir, uint64_t since) {
     CollectIfFresh(g_home + L"\\cod2online.log", dir + L"\\cod2online.log", since);
     CollectIfFresh(g_home + L"\\main\\console_mp.log", dir + L"\\console_mp.log", since);

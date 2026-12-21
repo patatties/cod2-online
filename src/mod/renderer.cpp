@@ -282,6 +282,7 @@ static bool hookModeVtable(IDirect3D9* d3d) {
 static IDirect3D9* WINAPI hookDirect3DCreate9(UINT sdk) {
     // Step log: the last line in cod2online.log tells whether a start-up crash is inside d3d9 or in our hooks.
     log_info("d3d: Direct3DCreate9(sdk %u) enter", sdk);
+    d3dguard::step("Direct3DCreate9: DEP", [] { mod_wine_dep::keepDepOn(); });  // Wine only, idempotent (FIXES #34)
     IDirect3D9* d3d = g_direct3DCreate9(sdk);
     log_info("d3d: Direct3DCreate9 -> %p", (void*)d3d);
     d3d = mod_testmode::wrapDirect3D(d3d);  // tests only: simulates the Steam overlay's wrapper

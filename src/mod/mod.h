@@ -24,6 +24,7 @@ struct IDirect3D9;
 namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */ }  // vsync fix + fps/frame-time log (framepacing.cpp)
 namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 namespace mod_msvcrt_memset { void install(); void selfTest(); }  // msvcrt!memset redirect + counters, opt-in: COD2O_MSVCRT_MEMSET=1|2|3 (msvcrt_memset.cpp)
+namespace mod_wine_dep     { void keepDepOn(); void selfTest(); }  // Wine only: keep DEP on (ProcessExecuteFlags 0x9), opt-out COD2O_DEP_KEEP=0 (wine_dep.cpp)
 
 // True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are
 // logged and answered automatically instead of blocking an invisible desktop.

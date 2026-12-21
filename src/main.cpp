@@ -20,6 +20,7 @@
 #include "mod/mod.h"
 #include "mod/msvcrt_memset.h"
 #include "mod/profiler.h"
+#include "mod/wine_dep.h"
 #include "proxy/proxy.h"
 #include "proxy/vfs.h"
 
@@ -49,6 +50,7 @@ static void modInit() {
     log_info("game folder: %s", paths::exeDir());
     log_info("home folder: %s (%s)", haveHome ? paths::home() : "<unavailable>", paths::homeSource());
     logWine();
+    mod_wine_dep::keepDepOn();  // Wine only: keep DEP on (FIXES #34); before the renderer loads more non-NX modules
     if (g_headless) log_info("headless test mode: message boxes are answered automatically");
     mod_profiler::install();   // COD2O_PROFILE=1 only; first, so it covers the whole start-up
     mod_msvcrt_memset::install();   // COD2O_MSVCRT_MEMSET=1|2|3 only: Wine's msvcrt!memset is slow/hangs at start-up on macOS
@@ -136,6 +138,7 @@ static void selfTest(HMODULE self) {
     mod_widescreen::selfTest(paths::exeDir());
     mod_framepacing::selfTest();
     mod_msvcrt_memset::selfTest();
+    mod_wine_dep::selfTest();
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();

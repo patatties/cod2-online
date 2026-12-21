@@ -940,6 +940,61 @@ if (Want "prelauncher") {
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Runs[1] -match "\+map mp_toujane" -and $t.Exits -eq "$av,0") "host with client is retried with the same arguments"
         $t = Retry-Case "normal" "0" 300 "" @{}
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
+        $t = Retry-Case "winecode" "C0000029,0" 300 "" @{ COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = "Software\CoD2OnlineSelftest\Wine" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Exits -eq "3221225513,0" -and $t.Log -match "retrying \(1/5\)") "under Wine another crash code in the start-up window (0xC0000029) is retried too"
+        $t = Retry-Case "winecode-nowine" "C0000029" 300 "" @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "retrying") "outside Wine (0xC0000029) is not treated as a start-up crash"
+
+        # start-up hang under Wine (black window, the crashed process is held by winedbg): simulated with COD2O_TEST_WINE and a mod log
+        # written by the stand-in game. COD2O_TEST_WINE_REG keeps the Wine registry key of this machine out of it.
+        Write-Host "== prelauncher ends and restarts a start-up that hangs (Wine only)"
+        $wreg = "Software\CoD2OnlineSelftest\Wine"
+        Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+        function Hang-Case($name, $logs, $runMs, $limitMs, $extra, $ini = "") {
+            $g = Join-Path $pr "retry-$name\game"; $hl = Join-Path $pr "retry-$name\home\cod2online.log"
+            New-Item -ItemType Directory -Force $g, (Split-Path $hl) | Out-Null
+            foreach ($n in @("CoD2MP_s_retail.exe", "winedbg.exe")) { Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") "$g\$n" }
+            # the log of an earlier, good run is still there: it must not count for this one
+            [IO.File]::WriteAllText($hl, "[info] wine: running under Wine 11.23`n[info] framepacing: first frame presented via x`n")
+            (Get-Item $hl).LastWriteTime = (Get-Date).AddMinutes(-5)
+            $e = @{ COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = $wreg; COD2O_TEST_STARTUP_MS = "$limitMs"; COD2O_TEST_GAMELOG = $hl; DUMMY_LOGS = $logs }
+            foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+            $t = Retry-Case $name "0" $runMs $ini $e
+            $t.Log -split "`r?`n" | Where-Object { $_ -match "did not reach|: stopped|wine:" } | ForEach-Object { Write-Host "  | $($_ -replace [regex]::Escape((Join-Path $pr "retry-$name")), '...')" }
+            $t.Ended = @(Get-Content "$g\ended.txt" -ErrorAction SilentlyContinue)
+            return $t
+        }
+        $hangRx = "did not reach the main menu in \d+ s; restarting"
+        # a second, unrelated CoD2MP_s_retail.exe (like a server hosted from the same PC) must survive the clean-up
+        $other = Join-Path $pr "other"; New-Item -ItemType Directory -Force $other | Out-Null
+        Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") "$other\CoD2MP_s_retail.exe"
+        $psi = New-Object System.Diagnostics.ProcessStartInfo "$other\CoD2MP_s_retail.exe"
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirectory = $other
+        $psi.EnvironmentVariables["DUMMY_EXITS"] = "0"; $psi.EnvironmentVariables["DUMMY_RUN_MS"] = "60000"
+        $op = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $t = Hang-Case "hang" "h,p" 6000 2000 @{ DUMMY_CHILD = "1" }
+            Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Exits -eq "1,0") "a hanging start is ended and started again, the second start runs on (exit codes $($t.Exits))"
+            Check (([regex]::Matches($t.Log, $hangRx)).Count -eq 1 -and $t.Log -match "$hangRx \(1/5\)") "the restart is in prelauncher.log"
+            Check ($t.Sys[0] -match "did not start \(black screen\); starting it again \(1/5\)" -and $t.Sys[1] -notmatch "starting it again") "system.txt of the hanging session mentions the restart"
+            Check ($t.Log -match ": stopped CoD2Online\.exe, CoD2MP_s_retail\.exe, winedbg\.exe" -and ($t.Ended -join ",") -eq "game") "launcher, game and winedbg of the hanging session are gone, only the good run ended by itself"
+            Check (-not $op.HasExited) "another CoD2MP_s_retail.exe that is not part of the session keeps running"
+        } finally { if (-not $op.HasExited) { $op.Kill() } }
+        Check ($t.Log -match "wine: crash dialog disabled \(ShowCrashDialog=0\)" -and (Get-ItemProperty "HKCU:\$wreg\WineDbg").ShowCrashDialog -eq 0) "Wine's crash dialog is switched off"
+        $t = Hang-Case "presented" "p" 4000 1500 @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "did not reach") "a game that shows frames is never touched"
+        Check ($t.Log -notmatch "crash dialog") "crash dialog already off: nothing logged"
+        $t = Hang-Case "oldmod" "o" 4000 1500 @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "did not reach") "a log without the Wine line (old mod) is left alone"
+        $t = Hang-Case "nolog" "-" 4000 1500 @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "did not reach") "no log of this run yet (update download): left alone"
+        $t = Hang-Case "hangserver" "h" 4000 1500 @{ COD2O_TEST_START = "host" } "host_dedicated=1`r`nhost_selfjoin=0`r`n"
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "did not reach") "a dedicated server is never watched"
+        $t = Hang-Case "hangalways" "h" 20000 1500 @{}
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 6 -and $t.Exits -eq "1,1,1,1,1,1" -and $t.Ended.Count -eq 0 -and $t.Log -match "$hangRx \(5/5\)" -and $t.Log -match "6 starts failed, not restarting") "always hanging: stops after 5 restarts and reports it"
+        Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+        $t = Hang-Case "notwine" "h" 4000 1500 @{ COD2O_TEST_WINE = "0" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "did not reach|wine:" -and -not (Test-Path "HKCU:\$wreg")) "not under Wine (Windows): no watchdog, no registry change"
 
         # window look: each tab drawn on the hidden desktop and saved with PrintWindow (COD2O_SCREENSHOT, COD2O_TAB).
         # The BMPs stay in $TestRoot\prelauncher-shots so a person (or Claude) can look at them afterwards.

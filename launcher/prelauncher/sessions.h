@@ -11,6 +11,7 @@
 #include "cdkey.h"
 #include "common.h"
 #include "feed.h"
+#include <tlhelp32.h>
 
 struct SessionInfo {
     ws dir, id;                    // folder, folder name (yyyy-mm-dd_hh-mm-ss[-n])
@@ -264,7 +265,85 @@ struct SessionProc { ws dir; HANDLE proc = nullptr; uint64_t since = 0, tick = 0
 // later in the game is a real one and is never retried.
 static const int kMaxStartRetries = 5;   // 6 starts; the Mac/Wine start-up crash (WineHQ 60494) is random, ~half fail
 static uint64_t StartCrashWindowMs() { ws t = EnvVar(L"COD2O_TEST_CRASH_WINDOW_MS"); return t.empty() ? 20000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
-static bool IsStartCrash(bool client, DWORD code, uint64_t ms) { return client && code == 0xC0000005ul && ms < StartCrashWindowMs(); }
+static ws WineKey() { ws t = EnvVar(L"COD2O_TEST_WINE_REG"); return t.empty() ? ws(L"Software\\Wine") : t; }   // env: tests, never the real key
+static bool UnderWine() {
+    if (EnvVar(L"COD2O_TEST_WINE") == L"1") return true;
+    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, WineKey().c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    RegCloseKey(k); return true;
+}
+static bool IsStartCrash(bool client, DWORD code, uint64_t ms) {
+    if (!client || ms >= StartCrashWindowMs()) return false;
+    if (code == 0xC0000005ul) return true;
+    // under Wine a crashed start can end with another exception code too (e.g. 0xC0000029); 0 and 3 are normal ends
+    return UnderWine() && code != 0 && code != 3;
+}
+
+// ------------------------------------------------------------------ Wine (Mac): crash dialog off, start-up hang watchdog
+// On the Mac the process that crashed in Wine bug 60494 usually does not end: Wine's crash dialog / winedbg holds it, the window stays
+// black and the session never finishes, so the restart above never gets its turn. Both parts below do nothing on Windows.
+// winedbg reads ShowCrashDialog at every crash; 0 = end the crashed program without a dialog. Not put back afterwards: the dialog
+// only ever blocks an unattended start.
+static void DisableWineCrashDialog() {
+    if (!UnderWine()) return;
+    ws key = WineKey() + L"\\WineDbg"; DWORD v = 1;
+    if (RegDwordV(HKEY_CURRENT_USER, key.c_str(), L"ShowCrashDialog", v) && v == 0) return;
+    v = 0; LSTATUS e = RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"ShowCrashDialog", REG_DWORD, &v, sizeof v);
+    if (e == ERROR_SUCCESS) Log("wine: crash dialog disabled (ShowCrashDialog=0)");
+    else Log("wine: could not disable the crash dialog (error %ld)", e);
+}
+
+static uint64_t StartupLimitMs() { ws t = EnvVar(L"COD2O_TEST_STARTUP_MS"); return t.empty() ? 35000 : (uint64_t)_wtoi(t.c_str()); }   // env: tests
+enum class StartLog { None, Unknown, Waiting, Presented };   // no log of this run yet | cannot tell | Wine, no frame yet | first frame shown
+// The literal texts come from src\main.cpp (logWine), src\mod\framepacing.cpp and d3dguard.cpp. When the mod could not hook Present (or
+// skipped a step after an exception) a healthy game never logs its first frame either: Unknown, hands off.
+static StartLog ClassifyStartLog(const std::string& t) {
+    auto has = [&](const char* s) { return t.find(s) != std::string::npos; };
+    if (has("framepacing: first frame presented")) return StartLog::Presented;
+    if (!has("wine: running under Wine") || has(" not hooked") || has("Present=failed") || has("d3d: exception")) return StartLog::Unknown;
+    return StartLog::Waiting;
+}
+static StartLog ReadStartLog(uint64_t since) {
+    ws p = EnvVar(L"COD2O_TEST_GAMELOG"); if (p.empty()) p = g_home + L"\\cod2online.log";
+    if (!FileExists(p) || FileTime64(p) < since) return StartLog::None;   // still the log of an earlier run
+    return ClassifyStartLog(ReadWholeFile(p, 4 << 20));
+}
+// Ends CoD2Online.exe and the game / winedbg processes below it. Only descendants: a server hosted from this prelauncher runs the same
+// exe name and must survive.
+static void KillSession(const SessionProc& sp) {
+    std::vector<PROCESSENTRY32W> all; std::vector<DWORD> tree{GetProcessId(sp.proc)}; std::vector<HANDLE> hs; std::string names = "CoD2Online.exe";
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe = {}; pe.dwSize = sizeof pe;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) all.push_back(pe);
+        CloseHandle(snap);
+    }
+    for (size_t i = 0; i < tree.size(); i++) for (auto& e : all) {
+        if (e.th32ParentProcessID != tree[i] || std::find(tree.begin(), tree.end(), e.th32ProcessID) != tree.end()) continue;
+        tree.push_back(e.th32ProcessID); ws n = Lower(e.szExeFile);
+        if (n != L"cod2mp_s_retail.exe" && n != L"cod2mp_s.exe" && n != L"winedbg.exe") continue;
+        if (HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, e.th32ProcessID)) { hs.push_back(h); names += ", " + A(e.szExeFile); }
+    }
+    TerminateProcess(sp.proc, 1);   // first, so it does not react to the game ending
+    for (HANDLE h : hs) TerminateProcess(h, 1);
+    for (HANDLE h : hs) { WaitForSingleObject(h, 3000); CloseHandle(h); }   // gone before the next start
+    Log("session %s: stopped %s", A(sp.dir).c_str(), names.c_str());
+}
+// Runs on the session's own thread. Returns true when the start hung (nothing on screen StartupLimitMs after the start) and was ended.
+// The game itself must also have been running for half that time: a start that first downloads an update gets its full chance.
+static bool WatchStart(const SessionProc& sp) {
+    if (!UnderWine()) return false;
+    const uint64_t limit = StartupLimitMs(); uint64_t logTick = 0;
+    while (WaitForSingleObject(sp.proc, (DWORD)std::min<uint64_t>(1000, limit / 4 + 1)) == WAIT_TIMEOUT) {
+        StartLog s = ReadStartLog(sp.since); uint64_t now = GetTickCount64();
+        if (s == StartLog::Presented) return false;   // from here on the session is never touched
+        if (s == StartLog::None) continue;
+        if (!logTick) logTick = now;
+        if (now - sp.tick < limit || now - logTick < limit / 2) continue;
+        if (s != StartLog::Waiting) return false;
+        KillSession(sp); return true;
+    }
+    return false;
+}
 
 static std::string NowText() { SYSTEMTIME t; GetLocalTime(&t); return Fmt("%04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond); }
 static ws NewSessionDir() {
@@ -316,8 +395,9 @@ static bool BeginSession(const SessionStart& st, SessionProc& out, DWORD& err) {
     CloseHandle(pi.hThread); out.proc = pi.hProcess; return true;
 }
 // Waits for CoD2Online.exe (which waits for the game), collects the logs and records the result. Returns the exit code;
-// ranMs = how long the process ran.
-static DWORD FinishSession(const SessionProc& sp, uint64_t* ranMs = nullptr) {
+// ranMs = how long the process ran. hung (client sessions): watch the start-up and report whether it hung and was ended.
+static DWORD FinishSession(const SessionProc& sp, uint64_t* ranMs = nullptr, bool* hung = nullptr) {
+    if (hung) *hung = WatchStart(sp);
     WaitForSingleObject(sp.proc, INFINITE); DWORD code = 0; GetExitCodeProcess(sp.proc, &code); CloseHandle(sp.proc);
     if (ranMs) *ranMs = GetTickCount64() - sp.tick;
     CollectSessionLogs(sp.dir, sp.since);

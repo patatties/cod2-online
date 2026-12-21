@@ -181,8 +181,8 @@ static void FeedThread() {
 }
 
 // ------------------------------------------------------------------ sessions (starting CoD2Online.exe)
-struct Launch { std::string kind; std::vector<ws> args; bool client = true; int retries = 0; };   // retries: automatic restarts so far (start-up crash)
-struct SessionDone { ws dir; DWORD code; bool client; bool started; std::string kind; Launch launch; uint64_t ranMs; };
+struct Launch { std::string kind; std::vector<ws> args; bool client = true; int retries = 0; };   // retries: automatic restarts so far (start-up crash or hang)
+struct SessionDone { ws dir; DWORD code; bool client; bool started; std::string kind; Launch launch; uint64_t ranMs; bool hung; };
 
 static std::vector<ws> SplitArgs(const ws& s) {
     std::vector<ws> r; if (s.empty()) return r; int n = 0;
@@ -252,8 +252,8 @@ static bool StartSession(const Launch& L) {
     if (!BeginSession(st, sp, err)) { Status(Fmt("Could not start CoD2Online.exe (error %lu).", err)); RefreshSessions(); return false; }
     if (L.client) g_clientRunning++; else g_serverRunning++;
     std::thread([sp, L] {
-        uint64_t ms = 0; DWORD code = FinishSession(sp, &ms);
-        PostMessageW(g_hwnd, WM_APP_SESSION_DONE, 0, (LPARAM)new SessionDone{sp.dir, code, L.client, true, L.kind, L, ms});
+        uint64_t ms = 0; bool hung = false; DWORD code = FinishSession(sp, &ms, L.client ? &hung : nullptr);
+        PostMessageW(g_hwnd, WM_APP_SESSION_DONE, 0, (LPARAM)new SessionDone{sp.dir, code, L.client, true, L.kind, L, ms, hung});
     }).detach();
     PruneSessions(30); RefreshSessions(); UpdateInfo();
     if (L.client) { Status(W("Game started (" + L.kind + "). Logs go to this session's folder.")); if (IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_MINIMIZE); }
@@ -877,20 +877,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SessionDone* d = (SessionDone*)l;
         if (d->client) g_clientRunning = std::max(0, g_clientRunning - 1); else g_serverRunning = std::max(0, g_serverRunning - 1);
         RefreshSessions(); UpdateInfo();
-        bool startCrash = IsStartCrash(d->client, d->code, d->ranMs);
-        if (startCrash && d->launch.retries < kMaxStartRetries) {   // same start again, as a new session; the window stays as it is
+        bool startFail = d->hung || IsStartCrash(d->client, d->code, d->ranMs);
+        std::string what = d->hung ? Fmt("session %s did not reach the main menu in %llu s", A(d->dir).c_str(), StartupLimitMs() / 1000)
+                                   : Fmt("session %s ended in a crash after %llu s", A(d->dir).c_str(), d->ranMs / 1000);
+        if (startFail && d->launch.retries < kMaxStartRetries) {   // same start again, as a new session; the window stays as it is
             Launch again = d->launch; again.retries++;
-            std::string msg = Fmt("The game crashed at start-up; starting it again (%d/%d) ...", again.retries, kMaxStartRetries);
-            Log("session %s ended in a crash after %llu s; retrying (%d/%d)", A(d->dir).c_str(), d->ranMs / 1000, again.retries, kMaxStartRetries);
+            std::string msg = Fmt("%s; starting it again (%d/%d) ...", d->hung ? "The game did not start (black screen)" : "The game crashed at start-up", again.retries, kMaxStartRetries);
+            Log("%s; %s (%d/%d)", what.c_str(), d->hung ? "restarting" : "retrying", again.retries, kMaxStartRetries);
             AppendText(d->dir + L"\\system.txt", msg + "\r\n");
             if (StartSession(again)) { Status(msg); delete d; return 0; }
         }
-        std::string res = ExitText(d->code, true);
+        std::string res = d->hung ? std::string("black screen at start-up") : ExitText(d->code, true);
         bool problem = d->code != 0 && d->code != 3;
-        if (startCrash && d->launch.retries >= kMaxStartRetries) Log("session %s ended in a crash after %llu s; %d starts crashed, not retrying", A(d->dir).c_str(), d->ranMs / 1000, d->launch.retries + 1);
+        if (startFail && d->launch.retries >= kMaxStartRetries) Log("%s; %d starts %s", what.c_str(), d->launch.retries + 1, d->hung ? "failed, not restarting" : "crashed, not retrying");
         if (g_autoplay && (d->client || g_testHost) && !(problem && Checked(IDC_ASKCRASH))) { delete d; g_quitting = true; DestroyWindow(h); return 0; }   // skip-window start: done
         if (d->client) { if (!IsWindowVisible(h)) ShowMain(); else { ShowWindow(h, SW_RESTORE); FlashWindow(h, TRUE); } }
-        if (startCrash && d->launch.retries) Status(Fmt("The game crashed at start-up %d times in a row (%s): %s. Press PLAY to try again.", d->launch.retries + 1, d->kind.c_str(), res.c_str()));
+        if (startFail && d->launch.retries) Status(Fmt("The game failed to start %d times in a row (%s): %s. Press PLAY to try again.", d->launch.retries + 1, d->kind.c_str(), res.c_str()));
         else Status(W("Session ended (" + d->kind + "): " + res + "."));
         if (problem && Checked(IDC_ASKCRASH)) {
             ws q = W("The game stopped: " + res + ".\n\nOpen FEEDBACK to send this session's debug logs to the CoD2 Online Discord?\n"
@@ -973,6 +975,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     if (other && g_shotFile.empty()) { ShowWindow(other, SW_RESTORE); if (!testMode) SetForegroundWindow(other); return 0; }
     // Hand over to a newer installed copy. A copy that was itself handed over (--origin) never hands over again (no loops).
     if (!g_noUpdate && !handedOver && g_shotFile.empty()) { ws exe; std::string ver; if (NewestInstalledPrelauncher(exe, ver) && HandOver(exe, g_myArgs)) return 0; }
+    DisableWineCrashDialog();
 
     WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
     INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES}; InitCommonControlsEx(&icc);

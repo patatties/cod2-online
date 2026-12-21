@@ -1407,13 +1407,16 @@ elseif (Want "profile") {
     Check ($r.Log -match "profile: \d+ s, [1-9]\d* samples: $entry") "window line with samples"
     Check ($r.Log -match "profile total: \d+ s, [1-9]\d* samples: $entry") "total line with samples"
     Check ($r.Log -match "profile modules: \d+ s: \S+ [\d.]+%.*; total: \S+ [\d.]+%") "per-module line"
+    $hex = "0x[0-9A-F]{8}"
+    $ctx = [regex]::Match($r.Log, "profile: \d+ s, \d+ samples: (\S+) x(?:(?!\] profile: ).)*?profile top ctx: eip=(\S+) eax=$hex ebx=$hex ecx=$hex edx=$hex esi=$hex edi=$hex ebp=$hex esp=$hex; stack: $hex(?: \([^)]+\))?(?:, $hex(?: \([^)]+\))?){9}\r?\n", "Singleline")
+    Check ($ctx.Success -and $ctx.Groups[1].Value -eq $ctx.Groups[2].Value) "context line: registers and 10 stack dwords of the hottest address"
     Check ($r.Log -match "watchdog: main thread has not finished a frame for \d+ s .*executing at \S+\+0x[0-9A-F]+ \(0x[0-9A-F]{8}\); stack:") "watchdog line still names module, offset and address"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] (profile|watchdog)|error" })
 
     Write-Host "== profile: COD2O_PROFILE not set"
     $r = Invoke-Game "home-profileoff" $gameArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -eq "exit:0" -and $r.Log -match "patching done") "game ran the script and quit by itself ($($r.Result))"
-    Check ($r.Log -notmatch "profile( total| modules)?:") "no profiler lines"
+    Check ($r.Log -notmatch "profile( total| modules| top ctx)?:") "no profiler lines"
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

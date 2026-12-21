@@ -65,6 +65,26 @@ and the crashed session's `system.txt` say it too. The feedback question only co
 CoD2Online.exe, so a first start that also downloads an update can fall outside it.
 Tests: `COD2O_TEST_CRASH_WINDOW_MS` (another limit), `COD2O_TEST_START=host` (skip-window start presses HOST).
 
+### Wine: crash dialog off and the start-up hang watchdog
+On the Mac the crashed game usually does not end: Wine's crash dialog / `winedbg` holds it, the window stays black and the session
+never finishes, so the restart above never happens. Two things, both only when the prelauncher itself runs under Wine (registry key
+`HKCU\Software\Wine` exists); on Windows nothing changes.
+- **Crash dialog.** At start-up the prelauncher sets `HKCU\Software\Wine\WineDbg\ShowCrashDialog` to 0, so Wine ends a crashed program.
+  Logged only when it had to be changed: `wine: crash dialog disabled (ShowCrashDialog=0)`. It applies to the whole Wine prefix and the
+  previous value is not put back: the dialog only ever blocks an unattended start.
+- **Watchdog.** While a client session starts, its thread reads `Documents\My Games\CoD2-Online\cod2online.log` every second (only a log
+  written during this session). If 35 s after the start that log has `wine: running under Wine` but no `framepacing: first frame
+  presented`, the start hangs: CoD2Online.exe and the `CoD2MP_s_retail.exe` / `CoD2MP_s.exe` / `winedbg.exe` processes below it are ended
+  and the game is started again, sharing the 5 restarts with the crash rule. The game must also have had its log for at least half
+  of those 35 s, so a start that first downloads an update is not cut short.
+- **Never touched:** a session that has shown its first frame (a later hang is not a start-up hang), dedicated servers, other CoD2
+  processes that do not belong to the session, a log without the Wine line (old mod), and a log saying that the mod could not hook
+  Present or skipped a Direct3D step (then the first-frame line may never come in a healthy game).
+
+`prelauncher.log`: `session <dir> did not reach the main menu in 35 s; restarting (1/5)`, after the last one `...; 6 starts failed, not
+restarting`; the session's `system.txt`: `The game did not start (black screen); starting it again (1/5) ...`. Exit code of an ended session: 1.
+Tests: `COD2O_TEST_WINE=1`, `COD2O_TEST_WINE_REG` (another key than `Software\Wine`), `COD2O_TEST_STARTUP_MS`, `COD2O_TEST_GAMELOG`.
+
 ## Discord
 Upload = one webhook message: summary (who, session, result, versions, the description) + the files as attachments
 (`multipart/form-data`, `payload_json` + `files[n]`, `?wait=true`). Discord allows 10 MB per message: above 8 MB in total the

@@ -142,6 +142,11 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
     check("start-up crash rule", IsStartCrash(true, 0xC0000005, 4000) && IsStartCrash(true, 0xC0000005, 19999) && !IsStartCrash(true, 0xC0000005, 20000) &&
           !IsStartCrash(true, 0xC0000005, 600000) && !IsStartCrash(false, 0xC0000005, 4000) && !IsStartCrash(true, 0, 4000) &&
           !IsStartCrash(true, 1, 4000) && !IsStartCrash(true, 3, 4000) && !IsStartCrash(true, 0xC0000409, 4000));
+    const std::string wine = "[info] wine: running under Wine 11.23\n", frame = "[info] framepacing: first frame presented via IDirect3DSwapChain9::Present\n";
+    check("start-up log rule", ClassifyStartLog(wine) == StartLog::Waiting && ClassifyStartLog(wine + frame) == StartLog::Presented &&
+          ClassifyStartLog("[info] wine: not Wine\n") == StartLog::Unknown && ClassifyStartLog("[info] CoD2Online v0.2.4 loaded\n") == StartLog::Unknown &&
+          ClassifyStartLog(wine + "[error] framepacing: CreateDevice not hooked (5)\n") == StartLog::Unknown &&
+          ClassifyStartLog(wine + "[error] d3d: exception 0xC0000005 in x\n") == StartLog::Unknown);
     out += fails ? "RESULT FAIL\r\n" : "RESULT PASS\r\n";
     WriteWhole(outFile, out.data(), out.size());
     return fails ? 1 : 0;

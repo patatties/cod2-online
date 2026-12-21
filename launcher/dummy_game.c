@@ -3,16 +3,44 @@
  * Like the patch DLL at WinMain it sets the launcher's COD2ONLINE_STARTED_EVENT, unless DUMMY_DRM_FAIL=1
  * (simulates the Steam DRM refusing to start: the game ends before WinMain).
  * DUMMY_EXITS=<hex>,<hex>,...: exit code per run (the last one repeats) instead of 7, each run adds its command line to
- * runs.txt; DUMMY_RUN_MS: how long each run stays alive (start-up crash retry tests). */
+ * runs.txt; DUMMY_RUN_MS: how long each run stays alive (start-up crash retry tests).
+ * DUMMY_LOGS=<c>,<c>,...: what each run writes to the mod log COD2O_TEST_GAMELOG (the last one repeats): h = under Wine, no
+ * frame (hang), p = under Wine + first frame, o = no Wine line (old mod), - = no log at all. A run that is not killed adds a
+ * line to ended.txt. DUMMY_CHILD=1: CoD2Online.exe starts CoD2MP_s_retail.exe next to it and waits, like the real launcher;
+ * a hanging game then also starts winedbg.exe (both copies of this program). */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Entry number `run` of a comma separated list; the last one repeats. */
+static char* entry(char* p, int run) {
+    char* q;
+    while (run-- > 0 && (q = strchr(p, ',')) != NULL) p = q + 1;
+    return p;
+}
+static HANDLE start(const char* exe) {
+    STARTUPINFOA si = {sizeof si}; PROCESS_INFORMATION pi; char cmd[MAX_PATH + 64];
+    sprintf(cmd, "\"%s\" child", exe);
+    if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return NULL;
+    CloseHandle(pi.hThread); return pi.hProcess;
+}
+static void ended(const char* who) {
+    FILE* f = fopen("ended.txt", "a"); if (f) { fprintf(f, "%s\n", who); fclose(f); }
+}
 int main(void) {
     char cwd[MAX_PATH], v[64], ev[128];
     static char path[32768];
     const char* keys[] = {"SteamAppId", "SteamGameId", "SteamOverlayGameId", "COD2ONLINE_MODE"};
-    int i;
+    static char logs[256];
+    char self[MAX_PATH], kind = 0;
+    int i, child = GetEnvironmentVariableA("DUMMY_CHILD", v, sizeof v) && v[0] == '1';
+    DWORD runMs = GetEnvironmentVariableA("DUMMY_RUN_MS", v, sizeof v) ? (DWORD)atoi(v) : 0;
+    GetModuleFileNameA(NULL, self, MAX_PATH);
+    if (strstr(self, "winedbg.exe")) { Sleep(runMs); ended("winedbg"); return 0; }
+    if (child && strstr(self, "CoD2Online.exe")) {
+        DWORD code = 99; HANDLE h = start("CoD2MP_s_retail.exe"); if (!h) return 98;
+        WaitForSingleObject(h, INFINITE); GetExitCodeProcess(h, &code); return (int)code;
+    }
     GetCurrentDirectoryA(MAX_PATH, cwd);
     FILE* f = fopen("args.txt", "w"); if (!f) return 3;
     fprintf(f, "cwd=%s\ncmd=%s\n", cwd, GetCommandLineA());
@@ -26,13 +54,20 @@ int main(void) {
         if (e) { SetEvent(e); CloseHandle(e); }
     }
     if (GetEnvironmentVariableA("DUMMY_EXITS", path, sizeof path)) {
-        int run = 0, c; char* p = path; char* q;
+        int run = 0, c;
         f = fopen("runs.txt", "a+"); if (!f) return 3;
         fseek(f, 0, SEEK_SET); while ((c = fgetc(f)) != EOF) if (c == '\n') run++;
         fseek(f, 0, SEEK_END); fprintf(f, "%s\n", GetCommandLineA()); fclose(f);
-        while (run-- > 0 && (q = strchr(p, ',')) != NULL) p = q + 1;
-        if (GetEnvironmentVariableA("DUMMY_RUN_MS", v, sizeof v)) Sleep(atoi(v));
-        return (int)strtoul(p, NULL, 16);
+        if (GetEnvironmentVariableA("DUMMY_LOGS", logs, sizeof logs)) kind = *entry(logs, run);
+        if (kind && kind != '-' && GetEnvironmentVariableA("COD2O_TEST_GAMELOG", cwd, sizeof cwd) && (f = fopen(cwd, "w")) != NULL) {
+            fprintf(f, "00:00:00.000 [info] CoD2Online v0.0.0 loaded (test)\n");
+            if (kind != 'o') fprintf(f, "00:00:00.000 [info] wine: running under Wine 11.23\n");
+            if (kind == 'p') fprintf(f, "00:00:00.000 [info] framepacing: first frame presented via IDirect3DSwapChain9::Present\n");
+            fclose(f);
+        }
+        if (child && kind == 'h') { HANDLE h = start("winedbg.exe"); if (h) CloseHandle(h); }
+        Sleep(runMs); ended("game");
+        return (int)strtoul(entry(path, run), NULL, 16);
     }
     return 7;
 }

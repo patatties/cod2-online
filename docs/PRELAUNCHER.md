@@ -58,9 +58,9 @@ After a session that did not end with 0 (or 3, not started) the prelauncher asks
 
 ### Restart after a start-up crash
 A client start (PLAY, JOIN, connect, Steam lobby, host with client) that ends with 0xC0000005 within 20 s is started again with the
-same arguments, at most 2 times, each as its own session. Reason: Wine on Apple Silicon crashes on about half of the starts
+same arguments, at most 5 times, each as its own session. Reason: Wine on Apple Silicon crashes on about half of the starts
 (`docs\FIXES.md` row 26). Dedicated servers, other exit codes and crashes later in the game are never retried. `prelauncher.log`:
-`session <dir> ended in a crash after 4 s; retrying (1/2)`, and after the last one `...; 3 starts crashed, not retrying`; the status line
+`session <dir> ended in a crash after 4 s; retrying (1/5)`, and after the last one `...; 6 starts crashed, not retrying`; the status line
 and the crashed session's `system.txt` say it too. The feedback question only comes after the last attempt. The 20 s run from the start of
 CoD2Online.exe, so a first start that also downloads an update can fall outside it.
 Tests: `COD2O_TEST_CRASH_WINDOW_MS` (another limit), `COD2O_TEST_START=host` (skip-window start presses HOST).

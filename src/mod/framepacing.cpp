@@ -23,6 +23,10 @@
 // swap chain there (DXVK on MoltenVK), and on a MacBook Air M4 the picture then only updated when the window lost or
 // gained focus; with IMMEDIATE the game runs normally. So under Wine the interval is forced to
 // D3DPRESENT_INTERVAL_IMMEDIATE and com_maxfps is left as it is (nothing else paces the frames).
+// r_gpuSync is forced to 0 there as well, at every device creation and reset: with the default 3 (adaptive) the same
+// Mac ran at ~68-77 fps, with 0 at ~98-107 fps (2560x1664, uncapped). The game never saves this dvar, so a player
+// cannot keep it off. The renderer (gfx+0x129BA) reads it right after CreateDevice and again in the first frame after
+// its modified flag was set (gfx+0x222CA), so setting it before CreateDevice/Reset is in time. Windows is unchanged.
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
@@ -358,6 +362,21 @@ static void adjustMaxFps() {
     log_info("framepacing: com_maxfps %d -> 0 (vsync on, display %d Hz)", cur, hz);
 }
 
+// Wine only: is there a GPU sync to turn off? Takes wine as an argument so that the self-test covers it on Windows too.
+static bool mustForceGpuSyncOff(bool wine, int gpuSync) { return wine && gpuSync != 0; }
+
+// See the header comment. r_gpuSync is an enum (off, beginning, beforePresent, adaptive) without the latch flag, so
+// the engine's int setter changes it at once.
+static void forceGpuSyncOff() {
+    if (!runningUnderWine()) return;
+    dvar_t* sync = Dvar_FindVar("r_gpuSync");
+    if (!sync || sync->type == 7 /* string */ || sync->type == 0 /* bool */) return;
+    int cur = sync->current.integer;
+    if (!mustForceGpuSyncOff(true, cur)) return;
+    Dvar_SetInt(sync, 0);
+    log_info("framepacing: r_gpuSync %d -> 0 under Wine (GPU sync: measured ~35%% fps loss in DXVK/MoltenVK on macOS)", cur);
+}
+
 // ================================================================ present parameters: fix + log
 // The interval to pass on. Takes wine as an argument so that the self-test covers the Wine branch on Windows too.
 static UINT chooseInterval(bool wine, int swapInterval, UINT asked) {
@@ -463,6 +482,7 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     if (g_d3dDepth > 0) return h->create(d3d, adapter, type, hwnd, flags, pp, out);  // wrapper -> real object
     g_d3dDepth++;
     logEnter("CreateDevice", pp, hwnd);
+    d3dguard::step("CreateDevice: GPU sync", [] { forceGpuSyncOff(); });  // before the dvars are logged
     d3dguard::step("CreateDevice: display log", [&] {
         logDvars("create");
         logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
@@ -489,6 +509,7 @@ static HRESULT STDMETHODCALLTYPE hookReset(IDirect3DDevice9* dev, D3DPRESENT_PAR
     if (g_d3dDepth > 0) return h->reset(dev, pp);
     g_d3dDepth++;
     logEnter("Reset", pp, NULL);
+    d3dguard::step("Reset: GPU sync", [] { forceGpuSyncOff(); });
     d3dguard::step("Reset: vsync fix", [&] {
         logDvars("reset");
         adjustMaxFps();
@@ -624,6 +645,11 @@ void selfTest() {
                 chooseInterval(true, 0, IMMEDIATE) == IMMEDIATE && chooseInterval(true, 0, ONE) == IMMEDIATE;
     if (windows && wine) log_info("self-test: present interval choice ok (Windows and Wine)");
     else log_error("self-test: present interval choice wrong (Windows %s, Wine %s)", windows ? "ok" : "wrong", wine ? "ok" : "wrong");
+
+    bool syncWindows = !mustForceGpuSyncOff(false, 3) && !mustForceGpuSyncOff(false, 0);
+    bool syncWine = mustForceGpuSyncOff(true, 3) && mustForceGpuSyncOff(true, 1) && !mustForceGpuSyncOff(true, 0);
+    if (syncWindows && syncWine) log_info("self-test: GPU sync choice ok (Windows and Wine)");
+    else log_error("self-test: GPU sync choice wrong (Windows %s, Wine %s)", syncWindows ? "ok" : "wrong", syncWine ? "ok" : "wrong");
 }
 
 void install() {

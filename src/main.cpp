@@ -18,6 +18,7 @@
 #include "game/cod2.h"
 #include "game/hooks.h"
 #include "mod/mod.h"
+#include "mod/profiler.h"
 #include "proxy/proxy.h"
 #include "proxy/vfs.h"
 
@@ -48,6 +49,7 @@ static void modInit() {
     log_info("home folder: %s (%s)", haveHome ? paths::home() : "<unavailable>", paths::homeSource());
     logWine();
     if (g_headless) log_info("headless test mode: message boxes are answered automatically");
+    mod_profiler::install();   // COD2O_PROFILE=1 only; first, so it covers the whole start-up
     vfs::install();     // VFS repack only (COD2ONLINE_VFS_EXE set): serve game files from the .exe/.bin parts
     mod_mode::init();   // steam | lan, before any module that looks at it
 

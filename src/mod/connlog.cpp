@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "mod.h"
+#include "../core/address.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../core/paths.h"
@@ -191,19 +192,6 @@ static void frame() {
 }
 
 // ------------------------------------------------------------------ watchdog
-static void describeAddress(DWORD eip, char* out, size_t cap) {
-    HMODULE mod = NULL;
-    char path[MAX_PATH] = "";
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCSTR)(uintptr_t)eip, &mod) && mod) {
-        GetModuleFileNameA(mod, path, MAX_PATH);
-        const char* base = strrchr(path, '\\');
-        _snprintf_s(out, cap, _TRUNCATE, "%s+0x%lX (0x%08lX)", base ? base + 1 : path, eip - (DWORD)(uintptr_t)mod, eip);
-    } else {
-        _snprintf_s(out, cap, _TRUNCATE, "0x%08lX", eip);
-    }
-}
-
 static DWORD WINAPI watchdog(void*) {
     DWORD tid = 0;
     while (!(tid = *(volatile DWORD*)cod2::VAR_MAIN_THREAD_ID)) Sleep(500);

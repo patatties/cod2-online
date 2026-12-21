@@ -3,12 +3,16 @@
 // with index + hashes). Only the main module's IAT is patched (never all loaded modules via Toolhelp:
 // that crashed games after a few seconds). Virtual handles are real disk handles (a CreateFile on the
 // repack .exe) so CRT validation (GetFileType / GetFileInformationByHandle) sees a file.
+// Small reads go through a read-ahead buffer per virtual handle (kReadAhead): the engine asks for a few hundred
+// bytes at a time, and a real disk read for each of those is very slow under Wine.
 #include "vfs.h"
 #include "../core/log.h"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -19,6 +23,7 @@ namespace {
 
 constexpr uint32_t kVfsFormat = 2;
 constexpr uint32_t kMaxBins = 16;
+constexpr DWORD kReadAhead = 64 * 1024;   // read-ahead buffer per open virtual file; reads of this size or larger bypass it
 
 #pragma pack(push, 1)
 struct Trailer {
@@ -50,7 +55,15 @@ struct BinHeader {
 
 struct Entry { std::wstring path, lower; uint64_t size = 0, off = 0; };
 struct Bin { HANDLE h = INVALID_HANDLE_VALUE; uint64_t start = 0, dataSize = 0; };
-struct VFile { const Entry* e = nullptr; uint64_t pos = 0; };
+// cache holds the file bytes [cacheOff, cacheOff + cacheLen). The archive is read-only, so they never go stale: a seek
+// only moves pos, and VfsRead checks the requested range against the cache. Allocated on the first small read.
+struct VFile {
+    const Entry* e = nullptr;
+    uint64_t pos = 0;
+    std::unique_ptr<uint8_t[]> cache;
+    uint64_t cacheOff = 0;
+    DWORD cacheLen = 0;
+};
 struct VMap { const Entry* e = nullptr; uint64_t size = 0; };
 struct VView { void* ptr = nullptr; size_t size = 0; };
 struct VFind { std::vector<WIN32_FIND_DATAW> items; size_t idx = 0; };
@@ -94,6 +107,7 @@ long g_opens = 0, g_misses = 0;
 enum StatKind { kStatRead, kStatOpen, kStatOther, kStatKinds };
 std::atomic<uint64_t> g_statTicks[kStatKinds];
 std::atomic<uint64_t> g_readCalls, g_readBytes;   // ReadFile on virtual files only
+std::atomic<uint64_t> g_diskReads, g_cacheHits;   // ReadEntryAt calls; ReadFile calls served from the read-ahead buffer
 thread_local int t_hookDepth = 0;
 
 // Two QueryPerformanceCounter calls per outermost hook call. Nested calls (a log line inside a hook can make the
@@ -123,9 +137,11 @@ void LogStatsLine(long opens, const char* why) {
     uint64_t t[kStatKinds], total = 0;
     for (int i = 0; i < kStatKinds; ++i) total += t[i] = g_statTicks[i].load(std::memory_order_relaxed);
     auto ms = [&](uint64_t ticks) { return (unsigned long long)(ticks * 1000 / (uint64_t)freq.QuadPart); };
-    log_info("vfs: %ld virtual opens (hooks %llu ms total: read %llu ms / %llu calls / %llu MB, open %llu ms, other %llu ms)%s%s%s",
+    log_info("vfs: %ld virtual opens (hooks %llu ms total: read %llu ms / %llu calls / %llu MB, disk reads %llu, cache hits %llu, open %llu ms, other %llu ms)%s%s%s",
              opens, ms(total), ms(t[kStatRead]), (unsigned long long)g_readCalls.load(std::memory_order_relaxed),
-             (unsigned long long)(g_readBytes.load(std::memory_order_relaxed) >> 20), ms(t[kStatOpen]), ms(t[kStatOther]),
+             (unsigned long long)(g_readBytes.load(std::memory_order_relaxed) >> 20),
+             (unsigned long long)g_diskReads.load(std::memory_order_relaxed),
+             (unsigned long long)g_cacheHits.load(std::memory_order_relaxed), ms(t[kStatOpen]), ms(t[kStatOther]),
              why ? " [" : "", why ? why : "", why ? "]" : "");
 }
 
@@ -209,6 +225,7 @@ bool ReadEntryAt(const Entry* e, uint64_t off, void* buf, size_t n) {
     if (off + n > e->size) return false;
     int bi = FindBin(e);
     if (bi < 0) return false;
+    g_diskReads.fetch_add(1, std::memory_order_relaxed);
     return ReadAtBin(bi, e->off - g_bins[bi].start + off, buf, n);
 }
 const Entry* FindEntry(const std::wstring& lowerRel) {
@@ -306,7 +323,8 @@ bool VfsTryOpen(const wchar_t* path, DWORD access, DWORD disposition, DWORD, HAN
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     HANDLE h = MakeFakeHandle();
     if (h == INVALID_HANDLE_VALUE) return false;
-    g_files[h] = VFile{e, 0};
+    VFile f; f.e = e;
+    g_files[h] = std::move(f);
     NoteOpen(rel, e->size);
     if (++g_opens % 500 == 0) LogStatsLine(g_opens, nullptr);
     *out = h;
@@ -343,13 +361,29 @@ bool VfsGetAttributes(const wchar_t* path, DWORD* attrs, uint64_t* size) {
     return false;
 }
 bool VfsIsHandle(HANDLE h) { if (!g_active) return false; std::lock_guard<std::recursive_mutex> lk(g_mx); return g_files.count(h) != 0; }
+// Reads [f.pos, f.pos + k), which the caller has clamped to the file size, through the read-ahead buffer. g_mx is held.
+bool ReadThroughCache(VFile& f, void* buf, DWORD k) {
+    if (k >= kReadAhead) return ReadEntryAt(f.e, f.pos, buf, k);
+    if (f.pos >= f.cacheOff && f.pos + k <= f.cacheOff + f.cacheLen) {
+        g_cacheHits.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        if (!f.cache) f.cache.reset(new (std::nothrow) uint8_t[kReadAhead]);
+        DWORD fill = (DWORD)std::min<uint64_t>(kReadAhead, f.e->size - f.pos);
+        f.cacheLen = 0;   // a failed refill may leave partial data in the buffer
+        if (!f.cache || !ReadEntryAt(f.e, f.pos, f.cache.get(), fill)) return ReadEntryAt(f.e, f.pos, buf, k);
+        f.cacheOff = f.pos;
+        f.cacheLen = fill;
+    }
+    memcpy(buf, f.cache.get() + (size_t)(f.pos - f.cacheOff), k);
+    return true;
+}
 bool VfsRead(HANDLE h, void* buf, DWORD n, DWORD* got) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     auto it = g_files.find(h); if (it == g_files.end()) return false;
     VFile& f = it->second;
     uint64_t avail = f.pos < f.e->size ? f.e->size - f.pos : 0;
     DWORD k = (DWORD)std::min<uint64_t>(n, avail);
-    bool ok = k == 0 || ReadEntryAt(f.e, f.pos, buf, k);
+    bool ok = k == 0 || ReadThroughCache(f, buf, k);
     if (ok) f.pos += k;
     if (got) *got = ok ? k : 0;
     if (!ok) SetLastError(ERROR_READ_FAULT);

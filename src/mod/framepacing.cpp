@@ -497,6 +497,7 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     }
     if (g_d3dDepth > 0) return h->create(d3d, adapter, type, hwnd, flags, pp, out);  // wrapper -> real object
     g_d3dDepth++;
+    d3dguard::step("CreateDevice: DEP", [] { mod_wine_dep::keepDepOn(); });  // Wine only, idempotent (FIXES #34)
     logEnter("CreateDevice", pp, hwnd);
     d3dguard::step("CreateDevice: GPU sync", [] { forceGpuSyncOff(); });  // before the dvars are logged
     d3dguard::step("CreateDevice: display log", [&] {

@@ -47,6 +47,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 31 | The prelauncher's start-up hang watchdog (row 27) could not read `cod2online.log` while the game ran: `fopen_s(path, "w")` opens a file with deny-all sharing on Windows (a second open gets error 32), so the session log looked empty/unknown and the watchdog never saw a hang. The launcher's watchdog needs the same. A start-up retry also overwrote the log of the failed attempt | `src/core/log.cpp` opens the log with `_fsopen(path, "w", _SH_DENYWR)`: other writers stay out (as before), readers can read while the game runs; the previous log is kept as `cod2online.prev.log` (like `console_mp.prev.log`). Self-test: `self-test: log readable while open: ok`; the launcher tests' stand-in game holds its log open like the real mod | `src/core/log.cpp`, `src/main.cpp` | Windows sharing test (error 32 with `fopen_s`, OK with `_fsopen(_SH_DENYWR)`) |
 | 32 | In-game fps on a Mac could not be measured: `+map` stops in the "Click to Continue" screen and nobody can click there | Test hook, off unless the environment variable `COD2O_TESTMENU=1` is set: the join menus answer themselves until the player has spawned, see "Test hook: auto-start into gameplay" | `src/mod/testmenu.cpp` | own |
 | 33 | Mac start (Wine 11.23 + Rosetta 2, DXVK 1.10.3): the main thread spends tens of seconds, sometimes minutes with frozen registers, in Wine's `msvcrt.dll!memset` while DXVK zeroes newly created D3D9 buffers (`d3d9.dll+0x6E1AA` `DxvkBuffer::allocBuffer`, `+0x3E0CE` `D3D9Initializer::InitBuffer`, `+0x1BEFA` `D3D9DeviceEx::LockImage`; samples at `msvcrt+0x517D0`/`+0x517DB`, the first store into a fresh page). After the redirect the samples move to the same work in our own fill (42-71% of the start), so the volume of zeroing had to be measured | Opt-in `COD2O_MSVCRT_MEMSET=1`, `2` or `3`: the export entry of the loaded `msvcrt.dll` is patched in memory (5-byte jmp) to our own fill: `1` = `rep stosb`/`rep stosd`, `2` = plain 4-byte stores (no Wine code, no SSE `movdqu` loop, no CRT call), `3` = SSE2 16-byte aligned stores (`movdqa`, byte prologue/tail; this file only is compiled with `/arch:SSE2`). Counters per call (calls, bytes, time inside the fill by `rdtsc` calibrated against QPC, exact size in a 1024-slot table) and a `memset:` line every 10 s from an own timer thread, while memset is called: `memset: <elapsed> s, <calls> calls, <MB> MB zeroed, <ms> ms inside; top: <size> B x<count>, ...` (e.g. `memset: 20 s, 12345 calls, 1532.4 MB zeroed, 8123 ms inside; top: 4352 B x8000, 1048576 B x40, 65536 B x12`; optional `, other x<count>` when a size did not fit the table). Nothing on disk, DXVK and the game are not touched; off by default. Self-test checks all three fills (all 256 byte values, sizes 0-64 B, odd sizes to 384 B, offsets 0-31, 4 MB + 37 B), the counters and the line format; `-Mode fpslog` runs a real game with 1, 2 and 3. See "Wine msvcrt memset redirect" | `src/mod/msvcrt_memset.cpp`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1` | Own analysis of the Mac profiler dumps; DXVK 1.10.3 symbol table + source |
+| 34 | Mac start-up (Wine 11.23 on Apple Silicon, Rosetta 2, DXVK 1.10.3) is very slow: DXVK's zero-fills run at ~1 MB/s (run 26: 229 s in memset for 252.9 MB, single 108-261 KB calls stuck for seconds). Hypothesis from the Wine source: `CoD2MP_s_retail.exe` and `gfx_d3d_mp_x86_s.dll` lack `NX_COMPAT` (DllCharacteristics 0), so Wine's loader turns DEP off for the whole process and maps every readable page RWX; under Rosetta 2 the first write to a fresh RWX page traps through Rosetta's single exception thread (~200x slower). **Not confirmed by the Mac probe** (runs 28/29: a non-NX exe starts with `ProcessExecuteFlags 0x2` and its first pass runs at 6.4 GB/s, fast like Windows; `VirtualQuery` shows Protect 0x4, though that alone does not rule out forced exec); tested A/B in the game | Wine only, hypothesis test: keep DEP on permanently with `NtSetInformationProcess(GetCurrentProcess(), ProcessExecuteFlags (0x22), MEM_EXECUTE_OPTION_DISABLE (0x1) \| MEM_EXECUTE_OPTION_PERMANENT (0x8))` right after the Wine log line in `modInit`, and idempotently at the start of `Direct3DCreate9` / `CreateDevice`. Wine strips the forced `PROT_EXEC` from all views and maps new memory RW; its loader's later `ENABLE` calls for non-NX modules get `STATUS_ACCESS_DENIED` because of `PERMANENT`. Resolved with `GetProcAddress` (nothing imported), gated on `wine_get_version` so Windows behaviour and log are unchanged; `COD2O_DEP_KEEP=0` skips it (A/B). Log: `dep: kept on under Wine (ProcessExecuteFlags 0x2 -> 0x9: no-exec permanent); status 0x00000000` (flags before -> after the call, queried with `NtQueryInformationProcess`; or `dep: could not keep DEP on (status 0x...; ProcessExecuteFlags was 0x...)`, `dep: skipped (COD2O_DEP_KEEP=0); DEP stays off under Wine`) | `src/mod/wine_dep.cpp`, `src/main.cpp`, `renderer.cpp`, `framepacing.cpp`, `build.bat`, `tests/run_background_test.ps1` | Hypothesis from Wine 11.23 source (`dlls/ntdll/loader.c`, `dlls/ntdll/unix/process.c`, `virtual.c`) and athei/wine-build#3, Highball 0.10.5, LuidgiAlt/crossover-rosetta-patches, kyrios/aoe2-mac-softfault; probe runs 28/29 did not confirm it (see "Wine DEP kept on") |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -287,6 +288,51 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   `COD2O_MSVCRT_MEMSET=1` (`rep stos`), `2` (`4-byte stores`) and `3` (SSE2, in the `+map mp_toujane` run with
   `COD2O_TESTMENU=1` + `COD2O_PROFILE=1`): each must log the redirect, and the `=3` run must log a `memset:`
   statistics line with calls, MB, ms and top sizes, and reach its first frame / in-game spawn.
+
+## Wine DEP kept on (fix 34)
+
+* Observed on the Mac (Wine 11.23, Rosetta 2, DXVK 1.10.3): run 26 (mod 0.2.21, `COD2O_MSVCRT_MEMSET=3`) spent
+  229 s inside the redirected memset for 252.9 MB (~1 MB/s), with single 108-261 KB calls in progress for many
+  seconds (`work\notes\cod2-mac-perf.md`, `work\notes\cod2-mac-memset-progress.md` section 5).
+* **Hypothesis** (from the Wine source, not yet shown in the game): CoD2's exe and renderer DLL have
+  `DllCharacteristics 0x0000` (no `NX_COMPAT`). Wine's loader (`dlls/ntdll/loader.c`, `alloc_module`) calls
+  `NtSetInformationProcess(ProcessExecuteFlags, MEM_EXECUTE_OPTION_ENABLE)` for every such module, which would
+  make the whole process run with DEP off: `dlls/ntdll/unix/virtual.c` adds `PROT_EXEC` to every readable mapping
+  (RW -> RWX). Under Rosetta 2 the first write to a fresh RWX page traps through Rosetta's exception thread.
+* The Mac probe did **not** confirm it (runs 28/29 in `work\notes\cod2-mac-perf.md`): `memsetprobe.exe` and
+  `memsetprobe-nonx.exe` (no `NX_COMPAT`, like `CoD2MP_s_retail.exe`) start with `ProcessExecuteFlags 0x2` (DEP
+  off), their fresh `VirtualAlloc` reports Protect 0x4 (VirtualQuery shows the Win32 protection, so that alone does
+  not rule out forced exec) and the first pass runs at 6.4-6.5 GB/s, i.e. fast like on Windows: that speed is the
+  counter-evidence. The game process may still differ (DXVK/MoltenVK buffers, several threads), so this is an A/B
+  experiment in the game; if it does not help, `COD2O_DEP_KEEP=0` (or dropping this change) ends it. The log line
+  shows the flags before and after our call so the A/B log tells whether the call took effect.
+* `src/mod/wine_dep.cpp`: Wine only (gated on `wine_get_version` in ntdll), right after
+  `wine: running under Wine ...` in `modInit` and idempotently at the start of `hookDirect3DCreate9` and
+  `hookCreateDevice`: `NtSetInformationProcess(GetCurrentProcess(), ProcessExecuteFlags (0x22),
+  MEM_EXECUTE_OPTION_DISABLE (0x1) | MEM_EXECUTE_OPTION_PERMANENT (0x8), 4)`, resolved with `GetProcAddress` on
+  `ntdll.dll` (nothing imported). Wine's `process.c` stores `execute_flags = 0x9` and calls
+  `virtual_set_force_exec(FALSE)`: every existing view loses the forced `PROT_EXEC` and new allocations are mapped
+  RW. Later loader calls with `ENABLE` for `gfx_d3d_mp_x86_s.dll` (and the game's `mss32_orig.dll`) return
+  `STATUS_ACCESS_DENIED` because `PERMANENT` is set, so DEP would stay on. Wine's loader still prints its
+  `disabling no-exec because of L"..."` warning for those DLLs (the warning comes before the call), but the call
+  returns `STATUS_ACCESS_DENIED`.
+* Log (one line): `dep: kept on under Wine (ProcessExecuteFlags 0x2 -> 0x9: no-exec permanent); status
+  0x00000000` (flags before -> after the call, read with `NtQueryInformationProcess`; 0xFFFFFFFF if that query
+  fails); on failure `dep: could not keep DEP on (status 0x...; ProcessExecuteFlags was 0x...)` (the Direct3D
+  hooks retry then); with `COD2O_DEP_KEEP=0` `dep: skipped (COD2O_DEP_KEEP=0); DEP stays off under Wine`. On
+  Windows nothing is called and no `dep:` line is logged, so Windows behaviour is unchanged.
+* Self-test: `self-test: DEP keep rule ok (Wine: on by default, off with COD2O_DEP_KEEP=0; Windows: untouched)` and
+  `self-test: ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve (DEP keep under Wine)`;
+  `-Mode selftest` also checks that no `dep:` line appears on Windows, and `-Mode fpslog` repeats that in a real
+  game run.
+* Mac A/B: start the same build once normally and once with `COD2O_DEP_KEEP=0` in the environment; compare the
+  `dep:` lines, `framepacing: first frame presented`, `connect: ... primed (map loaded)`, `connect: in game`,
+  `memset: ... ms inside` (with `COD2O_MSVCRT_MEMSET=3`) and the `profile:` share of the fill (in 0.2.21
+  `mss32.dll+0x1E721`; in this build the SSE2 store loop is `mss32.dll+0x1EA11`). Expected if the hypothesis holds:
+  the memset time collapses (GB/s instead of MB/s), start-up gets much shorter, and the fill's profile share
+  drops. If A and B are the same (what the probe predicts), the call had no effect and the change can be dropped
+  or left off. Risk: code executed from data pages would fault; CoD2 1.3 has no JIT and PunkBuster is disabled by
+  the mod.
 
 ## Statelessness (home folder)
 

@@ -16,6 +16,11 @@
 //  - hooks Present (device and swap chain, whichever the engine calls) to measure real frame times: average fps,
 //    1% low, min/max frame time, and logs them to cod2online.log: cod2o_fpslog 0 = off, 1 = summary every 10 s
 //    (default), 2 = a line every second. Command cod2o_fps prints the same summary on demand.
+//
+// Wine (macOS): vsync is always off, whatever r_swapInterval says. D3DPRESENT_INTERVAL_ONE becomes a Vulkan FIFO
+// swap chain there (DXVK on MoltenVK), and on a MacBook Air M4 the picture then only updated when the window lost or
+// gained focus; with IMMEDIATE the game runs normally. So under Wine the interval is forced to
+// D3DPRESENT_INTERVAL_IMMEDIATE and com_maxfps is left as it is (nothing else paces the frames).
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
@@ -63,6 +68,12 @@ static BOOL g_effWindowed = -1;
 static bool g_firstPresentLogged = false;
 
 static dvar_t* g_fpslog = NULL;         // cod2o_fpslog: 0 off, 1 summary every 10 s, 2 every second
+
+// Same check as logWine() in main.cpp: Wine exports its version from ntdll.
+static bool runningUnderWine() {
+    static const bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != NULL;
+    return wine;
+}
 
 static double ticksToMs(LONGLONG dt) {
     if (g_freq.QuadPart == 0) QueryPerformanceFrequency(&g_freq);
@@ -119,7 +130,8 @@ static void logSummary(const char* why) {
     unlock();
     if (s.frames <= 0) return;
     const char* vsync = "unknown";
-    if (hz > 0 && s.avgFps > 0) vsync = s.avgFps > hz * 1.05 ? "NOT limiting (fps above the display refresh)" : "limiting (fps at or below the display refresh)";
+    if (runningUnderWine()) vsync = "off (Wine)";
+    else if (hz > 0 && s.avgFps > 0) vsync = s.avgFps > hz * 1.05 ? "NOT limiting (fps above the display refresh)" : "limiting (fps at or below the display refresh)";
     log_info("framepacing: %s: %.1f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), min %.2f ms (%.1f fps), max %.2f ms "
              "[session %d frames; r_swapInterval asked, PresentationInterval requested 0x%08X -> driver reports 0x%08X, Windowed requested %d -> %d; "
              "display %d Hz, vsync %s]",
@@ -308,7 +320,9 @@ static int displayRefreshNow() {
 // Vsync on: the engine's own frame cap (default 85, or a value saved in the config) must not sit below the panel's
 // refresh. A cap under the refresh makes the frame limiter and vsync fight: each frame waits 1 or 2 vertical blanks
 // (judder). Raise it to 0 (uncapped) once, live through the engine's dvar setter; vsync then sets the pace.
+// Not under Wine: vsync is off there (fixPresentParms), so the cap is the only thing that paces the frames.
 static void adjustMaxFps() {
+    if (runningUnderWine()) return;
     if (dvarInt("r_swapInterval", 0) == 0) return;
     dvar_t* maxfps = Dvar_FindVar("com_maxfps");
     if (!maxfps || maxfps->type == 7 /* string */ || maxfps->type == 0 /* bool */) return;
@@ -320,14 +334,24 @@ static void adjustMaxFps() {
 }
 
 // ================================================================ present parameters: fix + log
+// The interval to pass on. Takes wine as an argument so that the self-test covers the Wine branch on Windows too.
+static UINT chooseInterval(bool wine, int swapInterval, UINT asked) {
+    if (wine) return D3DPRESENT_INTERVAL_IMMEDIATE;
+    return swapInterval != 0 ? D3DPRESENT_INTERVAL_ONE : asked;
+}
+
 // The parameters as the renderer built them (see the header comment) + our fix: when r_swapInterval says vsync is
-// wanted, make sure D3DPRESENT_INTERVAL_ONE reaches the device, windowed or not.
+// wanted, make sure D3DPRESENT_INTERVAL_ONE reaches the device, windowed or not. Under Wine: always IMMEDIATE.
 static void fixPresentParms(const char* what, D3DPRESENT_PARAMETERS* pp) {
     if (!pp) return;
     int swap = dvarInt("r_swapInterval", 0);
     UINT before = pp->PresentationInterval;
-    if (swap != 0 && pp->PresentationInterval != D3DPRESENT_INTERVAL_ONE) {
-        pp->PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+    pp->PresentationInterval = chooseInterval(runningUnderWine(), swap, before);
+    if (runningUnderWine()) {
+        log_info("framepacing: %s: PresentationInterval 0x%08X (%s) -> 0x%08X (D3DPRESENT_INTERVAL_IMMEDIATE) under Wine: "
+                 "vsync (FIFO) blocks presenting on macOS (DXVK/MoltenVK), so vsync is off here",
+                 what, before, intervalName(before), pp->PresentationInterval);
+    } else if (pp->PresentationInterval != before) {
         log_info("framepacing: %s: PresentationInterval 0x%08X (%s) -> 0x%08X (D3DPRESENT_INTERVAL_ONE) because r_swapInterval=%d",
                  what, before, intervalName(before), pp->PresentationInterval, swap);
     }
@@ -551,6 +575,16 @@ bool onDirect3D(IDirect3D9* d3d) {
     }
     log_error("framepacing: CreateDevice not hooked (%lu)", GetLastError());
     return false;
+}
+
+void selfTest() {
+    const UINT ONE = D3DPRESENT_INTERVAL_ONE, IMMEDIATE = D3DPRESENT_INTERVAL_IMMEDIATE, TWO = D3DPRESENT_INTERVAL_TWO;
+    bool windows = chooseInterval(false, 1, ONE) == ONE && chooseInterval(false, 1, IMMEDIATE) == ONE &&
+                   chooseInterval(false, 0, IMMEDIATE) == IMMEDIATE && chooseInterval(false, 0, TWO) == TWO;
+    bool wine = chooseInterval(true, 1, ONE) == IMMEDIATE && chooseInterval(true, 1, IMMEDIATE) == IMMEDIATE &&
+                chooseInterval(true, 0, IMMEDIATE) == IMMEDIATE && chooseInterval(true, 0, ONE) == IMMEDIATE;
+    if (windows && wine) log_info("self-test: present interval choice ok (Windows and Wine)");
+    else log_error("self-test: present interval choice wrong (Windows %s, Wine %s)", windows ? "ok" : "wrong", wine ? "ok" : "wrong");
 }
 
 void install() {

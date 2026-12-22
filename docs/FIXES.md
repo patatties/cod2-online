@@ -52,6 +52,10 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 35 | On a Mac (Wine 11.23, DXVK 1.10.3, MoltenVK 1.4.2, Rosetta 2, Apple M4) a fresh `My Games\CoD2-Online` (wiped profile) starts exclusive fullscreen at 3440x1440 with stock dvars (`r_fullscreen 1`, `com_maxfps 85`, `r_displayRefresh "60 Hz"` on a 100 Hz panel): 58-63 fps in game, present avg 10-12 ms, 1% low ~4 fps, spikes 225-590 ms, the window starts minimized and the panel is switched to 60 Hz. The same 3440x1440 as a borderless window runs ~120 fps avg (1% low ~58, present avg 5.3-6.7 ms, max frame 14-18 ms) and vsync on works (60.0 fps tight). On a Mac under Wine the exclusive-fullscreen path (display mode switch / flips) is the problem; Mac-optimal settings must not live only in My Games (a fresh or other Mac, or a wiped My Games, must still play optimally), and resolution is excluded (it changes with the display) | Launcher 0.3.4 + prelauncher 0.3.10 accept TwoFly's settings from the environment variable `TWOFLY_COD2_SETTINGS` (space-separated `dvar=value` pairs, contract with TwoFly's `macos/TwoFly.sh`; first set `r_fullscreen=0 com_maxfps=0`). Strict parse and allow-list (`r_fullscreen`, `com_maxfps` only; names `[a-z0-9_]+`, values `[A-Za-z0-9._]+`, never a command line; unknown names and malformed pairs logged and ignored). The launcher appends `+set <dvar> <value>` after every other game argument for client starts on both paths (direct starts and prelauncher sessions, also after an older prelauncher's `+set r_fullscreen 1`), never for dedicated servers (`+set dedicated 1\|2`) or `--sp`. The prelauncher no longer adds `+set r_fullscreen 1` when TwoFly sets `r_fullscreen`, passes TwoFly's settings at the end of every client session's arguments, and its SETTINGS tab shows those rows read-only with TwoFly's hint and refuses a new value. Without the variable (Windows) nothing changes: same command line, same settings UI, no new log lines | `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/gamesettings.h`, `launcher/prelauncher/prelauncher.cpp`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac measurements 2026-12-21/22 (mod 0.2.23, TwoFly 0.4.22; `work\notes\cod2-mac-optimal-settings.md`); Peter 2026-12-22 |
 | 36 | Windowed play (`r_fullscreen 0`, e.g. TwoFly's settings on macOS) with a stale `r_mode` from the config: on Peter's MacBook Air M4 Retina (Wine desktop/adapter 1470x956 60 Hz) `config_mp.cfg` still had `r_mode "2560x1664"` (from fullscreen sessions on that display / an external 3440x1440 monitor). CoD2 created a 2560x1664 windowed window with a 2560x1664 back buffer; macOS shrank only the window to the 1470x956 desktop (title bar added), the 3D image was drawn in the top-left ~58% x 63% rectangle (a mini picture) and the rest was clear colour while the HUD was spread over the whole window. With the external 3440x1440 monitor it worked (r_mode matched the desktop). Also the game command line carried `+set r_fullscreen 0 +set com_maxfps 0` twice (prelauncher and launcher both appended them): `Com_Init command line: +set r_fullscreen 0 +set com_maxfps 0 +set r_fullscreen 0 +set com_maxfps 0` | `R_CreateWindow` (`src/mod/renderer.cpp`) clamps a windowed request that does not fit the monitor: a pure rule (`planWindowed`) compares the requested client size with the monitor rect of the monitor the window is on (`GetMonitorInfoA` of `MonitorFromPoint`, 1470x956 here). If the request is wider or taller than the monitor, `p->width`/`p->height` become the monitor size, `p->x`/`p->y` the monitor origin and the existing borderless `WS_POPUP` path is used; the same parms go on to `R_CreateDevice` / `R_BuildPresentParms` and `R_SetVidInfo`, so back buffer, client, window, viewport and aspect all use the clamped size. A windowed request that fits stays a normal window as before (borderless when equal to the monitor); fullscreen and the offscreen test mode (`game window created: ... offscreen ... (test mode)`) are untouched. Log: `game window created: 1470x956 borderless (requested 2560x1664 does not fit the display 1470x956)`, then `aspect ratio: 1470x956 -> 1.5377 (...)`. TwoFly settings are appended exactly once: `twofly::ArgsEndWithSettings` detects the pair sequence the prelauncher put at the end of its session arguments and the launcher then logs `twofly settings: ... already at the end of the game arguments (prelauncher); not appended again` instead of appending a second copy; direct starts and older prelaunchers still get them appended once by the launcher | `src/mod/renderer.cpp`, `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac log + screenshot 2026-12-22 (mod 0.2.24, TwoFly 0.4.24); own analysis |
 | 37 | Frame tears / low fps on higher resolutions and jitter while moving and turning could not be weighed against a repeatable measurement (Peter, 2026-12-22): a Toujane benchmark with recording of his own play; then (Peter, 2026-12-22) "recordstart peter1 en recordstop. Meer niet." and a replay that holds at any frame rate (he records at 60 Hz with vsync, replays run at 100-800 fps) | `src/mod/bench.cpp`: the only console commands are `recordstart [name]` and `recordstop`. `recordstart` in the main menu starts the player's own record server (g_gametype tdm through the dvar API, put back once the server runs; `devmap mp_toujane` = the engine's own cheats-on map command; not advertised as a Steam lobby), answers the join menus (allies, Scoped Lee-Enfield; `testmenu.cpp` start()), applies the fixed start and records the client's own usercmd stream (CL_CreateCmd call-site hook) with an on-screen line `Recording <name> - type recordstop to finish` (iprintlnbold path); on the record server again it records anew from the fixed start; on someone else's server, while hosting with other players or in a normal match it refuses and changes nothing. Names letters/digits/-/_ (default rec-YYYYMMDD-HHMMSS), an existing bench/<name>.rec gets -2, -3. `recordstop` writes bench/<name>.rec (version 2: duration, attack presses, shots from the ammo count, end pose) and prints `Saved <name> (N s, N frames) to Documents/My Games/CoD2-Online/bench`; the player stays in the game. The scripted 41 s loop (idle, walk, strafe, turn, walkturn, zoom, shoot, walkback, walkturn2; per-phase fps/1% low/percentiles/present/jitter/hitches in log, JSON, CSV) and replays run only from the environment (`COD2O_BENCH`, `COD2O_BENCH_TAG`, `COD2O_BENCH_QUIT`, `COD2O_BENCH_SETTLE_MS`, `COD2O_BENCH_SHOTS`, `COD2O_BENCH_REPLAY`, `COD2O_BENCH_REPLAY_LOOPS`, `COD2O_BENCH_RECORD`, `COD2O_BENCH_RECORD_SECONDS`). Replays are time-based: the engine's own `serverTime` is kept, the input in effect at that time of the recording is applied (movement/held buttons from the covering frame, view and usercmd angles interpolated the short way round, every recorded press exactly once, holds for their recorded length, frames with the same serverTime repeat the last input), and a summary compares duration, attack presses, shots and end pose with the recording. Fixed start (`give enfield_scope_mp`, `give ammo`, `setviewpos 921 1646 216 0`, view angles held at the start angles from before the teleport so delta_angles is the same in every run, `EF_TELEPORT_BIT` cleared) only on the listen server of this game with nobody else on it, on mp_toujane; on a plain `map` server sv_cheats is on for the fixed start only and restored right after. docs/BENCH.md; tests -Mode bench (record at 60 fps, replays at 0 and 125), -Mode recordstart, self-test | `src/mod/bench.cpp`, `src/mod/testmenu.cpp`, `src/mod/steam.cpp`, `src/core/log.cpp`, `src/game/cod2.h`, `src/mod/framepacing.cpp`, `src/mod/mod.h`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1`, `docs/BENCH.md` | own analysis (setviewpos 0x00503730 / 0x0051BAF0, SetClientViewAngle 0x004FDA90, CL_CreateCmd 0x00408BD5, give 0x00501970 / BG_GetWeaponIndexForName 0x00513B70, SV_Map_f devmap 0x00451B60, SV_Status_f 0x00452520, SV_UserMove 0x004562D6, SV_SendServerCommand 0x0045A670 / iprintlnbold 0x00504B30, getammocount 0x00505370) |
+| 38 | On a Mac (MacBook Air M4, Rosetta 2, Wine 11.23, DXVK 1.10.3) the Toujane bench runs about 105 fps with 36% of the frames over 10 ms (Peter's fixed 100 Hz panel), at any resolution; one thread, the game's main thread, is at ~100% CPU inside CoD2's own 32-bit code (CoD2MP_s_retail.exe ~50-70%, gfx_d3d_mp_x86_s.dll ~20-45% of its samples), and no Wine/DXVK/MoltenVK/dvar setting changes that (sweep of 2026-12-22). Rosetta 2 translates integer and SSE code to native code but emulates x87 floating point, and CoD2 (MSVC 7.1) does all its float math with x87 | `src/mod/ssecull.cpp`: the renderer's five box/polygon-vs-plane culling tests in gfx_d3d_mp_x86_s.dll (RVAs 0x6300, 0x64B0, 0x65C0, 0x7E10, 0x27930; frustum, portal/occluder and shadow planes; the hottest renderer functions in the Mac profiles) are replaced by SSE versions with exactly the same results (same single-precision operations in the same order at the game's 24-bit x87 precision; a self-test runs the original x87 code against them, `COD2O_SSECULL_VERIFY=1` compares every call in a running game). On by default under Wine, off on Windows (unchanged); `COD2O_SSECULL=0` turns it off, `=1` on. Diagnosis tools: `COD2O_PROFILE_MS` and `COD2O_PROFILE_DUMP=1` (per-sample CSV with return addresses and FPU control words for a function-level analysis), see "SSE culling under Wine" and "Main-thread profiler" | `src/mod/ssecull.cpp`, `src/mod/profiler.cpp` | own |
+| 39 | After fix 38 the Mac main thread (Rosetta 2) still spends much of its time in emulated x87 code; the next hottest x87 functions in the Windows profile dumps of the Toujane bench are the FX system's curve and transform helpers in CoD2MP_s.exe (key search in an FX curve 0x493750, vec3 curve sample 0x4937F0, blended scalar curve pair 0x4938C0, vector times 3x3 matrix 0x42A690): 3.3-4.0% of the busy main-thread samples on Windows, 38-100% of them at x87 instructions, predicted at about 15% of the Mac main thread | `src/mod/ssefx.cpp`: the four functions are replaced by SSE versions with exactly the same results (same single-precision operations in the same order, the same compares and index updates; an intermediate result that x87 would keep outside the float range (overflow, underflow, NaN) or an x87 control word / MXCSR other than 24-bit / round to nearest sends the call to the original x87 code). Client and visual only: the FX system is only reached from cgame and the renderer. On by default under Wine, off on Windows (unchanged); `COD2O_SSEFX=0` turns it off, `=1` on; `COD2O_SSEFX_VERIFY=1` compares every call with the original. The on/off rule, flags and self-test helpers are shared with fix 38 (`src/mod/sseport.h`). See "SSE FX curves under Wine" | `src/mod/ssefx.cpp`, `src/mod/sseport.h`, `src/mod/ssecull.cpp`, `src/mod/mod.h`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1`, `docs/ARCHITECTURE.md`, `docs/BENCH.md` | own |
+| 40 | Peter's Mac (2026-12-22 18:01, TwoFly 0.4.24, mod 0.2.27, MacBook panel only, Wine desktop 1470x956 60 Hz, external ultrawide unplugged): the game opened as a small window with a title bar (`game window created: 960x600 windowed`, `aspect ratio: 960x600 -> 1.6000`) instead of full screen. Cause (mechanism confirmed on Windows; logged on the Mac from now on): `config_mp.cfg` has `r_mode "3440x1440"` (the ultrawide); `R_EnumDisplayModes` re-registers `r_mode` as an enum of the current display's modes and the stock dvar code replaces a value that is not in that list with the enum's default (the first mode >= 640x480: 960x600 on that panel) before the window is created. That request fits the display, so the fix-36 clamp (only for larger requests) did not apply. The stock engine also writes the fallback over the configured `r_mode` whenever it saves the config | Started by TwoFly on macOS (`TWOFLY_MAC=1`, exported by `TwoFly.sh` and inherited by the game through the prelauncher and the launcher) with `r_fullscreen 0`, a windowed game is always the borderless `WS_POPUP` window covering the current monitor at its size (back buffer = client = window = display; viewport and aspect at that size), whatever `r_mode` / `r_customMode` say (`planWindowed(..., displaySize)`). The video menu's `r_mode` shows that display mode for the session and `config_mp.cfg` keeps the player's own `r_mode` (the config writer's value call at 0x0043A418 is hooked, only with `TWOFLY_MAC=1`). Logs: `twofly: started by TwoFly on macOS (TWOFLY_MAC=1) ...`, `resolution: r_mode "3440x1440" from the config is not a mode of this display (...); the engine fell back to 960x600`, `game window created: 1470x956 borderless (TwoFly on macOS: display size, configured 3440x1440)`, `resolution: config_mp.cfg keeps r_mode "3440x1440" (...)`. Without `TWOFLY_MAC` (Windows) nothing changes (fix-36 rule, no extra patch). See "TwoFly on macOS: always the display size" | `src/mod/renderer.cpp`, `src/mod/widescreen.cpp`, `src/mod/mod.h`, `launcher/dummy_game.c`, `tests/run_background_test.ps1` | Peter's Mac log 2026-12-22 18:01; own analysis (gfx 0x10012430 mode list + enum registration, exe 0x0043A3D0 config writer); Windows test `-Mode twoflymac` |
+| 41 | Peter 2026-12-22 18:02 (mod 0.2.27): `recordstart` typed in his own empty Toujane match was refused (`client state 8, server running 1, local 1, map mp_toujane, own record server 0, other players 0 -> refused: in a match that is not the record server`), only in the console: nothing visible happened, he played on, typed `recordstop` (`no recording running`, also only in the console) and believed he had recorded. In his later recording from the main menu he moved ~72 units between the teleport and the 'Recording' line (`fixed start check ok: vieworg (993.2 1630.2 216.0) near target (921 1646 216)`: the player could move during the 3 s settle) while the `.rec` header said the nominal start, so a replay started from another pose than the recording | `recordstart` on the player's own listen server with nobody else on it (any map, any gametype) restarts it as the record server exactly as from the main menu (`devmap mp_toujane`, tdm, menus answered, fixed start) and records; only someone else's server and other human players are refused (cheats safety), with the reason. Every outcome is shown in the centre of the screen with the engine's own bold line (`CG_BoldGameMessage` 0x004BF770, called on the client: what `iprintlnbold` ends in): `Recording <name> - type recordstop to finish`, `Saved <name> (N s, N frames)`, `recordstart refused: <reason>`, `recordstop: no recording running` (plus the restart / back-to-start / cancel lines, and `Get ready - recording <name> starts in a moment` at the teleport); the console and log lines stay. From the fixed start until the run starts the player is held still (movement, buttons and turning dropped from the `CL_CreateCmd` output, view held at the start angles). `.rec` version 3 adds `startpose x y z pitch yaw roll d0 d1 d2` (server origin, view angles and delta_angles when the first usercmd was recorded); a version 3 replay first puts the player on exactly that pose (setviewpos at the recorded feet + viewheight and yaw, usercmd held so the replay gets the recorded delta_angles); version 1/2 files replay from the nominal fixed start as before. See "recordstart in the own match, results on screen, exact start pose" | `src/mod/bench.cpp`, `tests/run_background_test.ps1`, `docs/BENCH.md`, `docs/ARCHITECTURE.md` | Peter's Mac logs 2026-12-22 18:02 and 18:17; own analysis (CG_BoldGameMessage 0x004BF770 / CG_ServerCommand 0x004D1C90, Cmd_SetViewpos_f 0x00503730: z - ps.viewheight at gclient+0xF8, TeleportPlayer 0x0051BAF0: z + 1) |
 | 42 | Mac (TwoFly, Wine): the whole view judders when moving and turning, vsync on and off. Peter's visible session (MacBook Air M4, 60 Hz, TwoFly 0.4.24 = Wine 11.23 + DXVK 1.10.3 + MoltenVK 1.4.2, mod 0.2.27, vsync on, `bench-peter1` + `peter1.rec`): 60.0 fps on average and the Present returns are even, but the game-time steps (`serverTime` deltas of the user commands) alternate 23-26 / 9-10 / 17 ms (sd 5.44 ms, 27.5% within 1 ms of 16.67, lag-1 autocorrelation -0.49), and while turning the view angle changes only every second frame (after a turning frame the next one stands still in 72%, after a still one it turns in 89%, whatever the frame time) | Two faults. **1. Lock conflict (vsync on).** With `r_smp_backend 1` the main thread reads the frame's time (Com_Frame's Com_EventLoop call, exe 0x434FF0), builds the frame and hands it over in ri.FrontEndSleep/WakeRenderer (exe 0x4624E0/0x4624F0); the render thread executes it, signals ri.RenderCompleted (0x462490) and calls `Present`. DXVK holds its device lock (`D3DCREATE_MULTITHREADED`) for the whole Present, including the wait for a free swap-chain image (FIFO: the next vertical blank), and the main thread needs that lock every frame for the skinned-model vertex buffer (`Lock` early in R_BeginFrame, `Unlock` at the end of the scene). A main thread that is late for the ~1.3 ms window after a Present return (Rosetta: ~9.5 ms per frame; server ticks) sits out the whole vsync wait, and the next time read comes 8-10 ms late, the one after it early. Reproduced on Windows with TwoFly's d3d9.dll (DXVK 1.10.3) and the main thread slowed 10x: game-time steps 67-80% within 10% of 16.67 ms (run to run), Present 9-15 ms; a fast main thread still shows 0/32 ms pairs. `r_gpuSync` 3 makes it worse (54.7%, 46 fps). **2. Mouse (vsync on and off, macOS hosts).** Stock IN_MouseMove (0x4649C0) calls `SetCursorPos(centre)` after every `GetCursorPos`, so every frame with motion warps the pointer; Wine's Mac driver drops the mouse events from before a warp and macOS sends about one event per refresh, so the next frame sees no motion and the one after two frames' worth. | **Part A (fault 1), Wine only, vsync on, no new option:** display-locked pacing. The render thread waits in our Present hook, without any D3D lock, until `last Present return + period - margin` (margin 8% of the period, 0.5-1.5 ms) and only then calls the real Present, which blocks for about the margin (closed loop on the vblank-aligned returns, which also feed a least-squares fit of the period); the main thread, at its time read, first waits until the Present of the frame before the one it just handed over has returned (present counter captured in RenderCompleted/FrontEndSleep + event, bounded by slot + 2 ms), so every frame reads its time right after a vertical blank and its buffer lock never meets a vsync wait. Divisor with hysteresis from the paced main-thread cost: every 2nd (3rd, 4th) vblank when p75 > slot or > 15% late, chosen so that p90 <= 85% of the slot, back after 5-60 s with p90 < 75% of the smaller slot (open loop on the fitted vblank grid); slower than ~30 fps: no pacing. Not tied to DXVK: it only needs the D3D9 layer to wait for the display inside Present; if on-time frames find Present returning at once (hidden window, a layer that waits elsewhere, e.g. Mach9's D3D9-on-Metal if so) it stops by itself and starts again only when blocking returns line up with the vblank. Vsync off is unchanged (`COD2O_PACING=2`, evaluation only: an even cadence at the refresh when p90 <= 85% of the period). `COD2O_PACING=0` turns it off (diagnosis), `=1` forces it on Windows (tests). Log: `framepacing: pacing ...` decisions and, after every `cod2o_fpslog` summary, state, slot, measured period, game-time step sd and share within 10%, waits, holds. **Part B (fault 2), macOS hosts only (Wine on Darwin):** in game the motion is taken relative to the previous pointer position, the hidden pointer is kept in the client area (ClipCursor) and re-centred only when it drifted half way to an edge or slightly while the mouse rests; `SetCursorPos` with the position just read keeps Wine's cursor cache fresh without a warp. `COD2O_MOUSEWARP=1` restores the stock warp. **Bench:** CSV `t_ms,phase,frame_ms,present_ms,game_ms,pace_ms` (`game_ms` = interval between the game's time reads), every stats line/JSON object gets the share within 10% of the display period, JSON `game_frame_starts` and `pacing`. **Proof:** deterministic simulation in the self-test with the Mac's costs: 60 Hz game-time steps 31% -> 94% within 10% (core sd 4.46 -> 0.99 ms), latency +6 ms; 100 Hz: an even 50 fps (97% within 10% of 20 ms) instead of 10/20; mouse model: frames without motion while turning 50% -> ~1%. Windows + DXVK 1.10.3, offscreen, game-time steps within 10%: main thread slowed 10x 75.5% -> 95.8% (core sd 2.37 -> 0.88 ms, Present starts 77.5% -> 97.6%, 60 fps); fast 96.2% -> 99.5% (p99 26.8 -> 17.1 ms); slowed 14x: every 2nd vblank, 87-92% of 33.3 ms. Decisive: Peter's next visible `recordstart` session against `bench-peter1`/`peter1.rec`. | `src/mod/framepacing.cpp`, `src/mod/framepacing_pacer.h`, `src/mod/menucursor.cpp`, `src/mod/bench.cpp`, `src/mod/mod.h`, `src/main.cpp`, `tests/run_background_test.ps1`, `docs/BENCH.md`, `docs/ARCHITECTURE.md` | own analysis (exe 0x4623F0-0x462640 SMP events, refimport builder 0x410210-0x4102A6, Com_Frame 0x434FF0, IN_MouseMove 0x4649C0, gfx 0x10021020/0x10034370/0x10033ED0, r_gpuSync paths 0x10033170/0x10033230); independent second opinion (same lock: skin cache `Lock` gfx 0x1001E6E1, `Unlock` 0x1001E79E; mouse every second frame); DXVK 1.10.3 `d3d9_swapchain.cpp`; Wine 11.23 `win32u/input.c`, `winemac.drv/cocoa_app.m` |
 
 ## High and modern resolutions (fixes 10, 14-18)
@@ -207,6 +211,19 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   `ntdll.dll`, so waiting, file I/O and 64-bit driver code all end up there. Code outside any module is a bare `0x`
   address (module `?`).
 * The last, incomplete window before the game exits is not logged.
+* `COD2O_PROFILE_MS=<1..1000>` (only with `COD2O_PROFILE=1`): sample every N ms instead of 20 (the log lines stay
+  per 10 s); the start line then reads `profile: sampler started, main thread tid <tid> (interval <N> ms,
+  COD2O_PROFILE_MS)`. An invalid value logs `profile: COD2O_PROFILE_MS ignored (1..1000 ms), sampling every 20 ms`.
+* `COD2O_PROFILE_DUMP=1` (only with `COD2O_PROFILE=1`): also writes every sample to
+  `<home>\profile\profile-<tag>.csv` (tag = `COD2O_BENCH_TAG`, else the local start time) for an offline,
+  function-level analysis. Lines: `# ...` header (version, mod version, interval, start time, main thread, stack
+  range); `m,<base>,<size>,<module>` the loaded modules (again whenever the list changes);
+  `f,<t_ms>,<x87 control word>,<mxcsr>` the main thread's FPU control words (first sample, then on change; 007F =
+  24-bit x87 precision); `s,<t_ms>,<client state>,<eip>[,<ret>...]` one sample with up to 12 stack values that look
+  like return addresses (inside a module, right after a call instruction; innermost first; may contain a stale
+  value). Written in blocks (at least once a second) and at exit; log: `profile dump: writing every sample to
+  <file> (...)` once and `profile dump: <n> samples written (<file>)` per 10 s window. The main thread is only
+  suspended for the register read and one copy of up to 2 KB of its stack; everything else runs after the resume.
 * Test: `tests\run_background_test.ps1 -Mode profile`.
 
 ## Test hook: auto-start into gameplay (`COD2O_TESTMENU=1`, fix 32)
@@ -446,6 +463,266 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   (expected: borderless 1470x956 fullscreen window, picture and HUD filling the whole screen). Background tests run the
   game only in the offscreen test mode (which keeps the requested size by design), so the real windowed clamp path is
   covered by the pure self-test case and the code path, not by a Windows run with a visible window.
+
+## SSE culling under Wine (fix 38)
+
+* Why: on a Mac the game's main thread is the bottleneck (one core at ~100%, the rest idle) and it runs CoD2's own
+  32-bit code through Rosetta 2. Rosetta translates integer and SSE instructions to native ARM code, but x87
+  floating point is emulated and costs many times more. CoD2 is built with MSVC 7.1 and uses x87 for all float
+  math (exe: 45875 x87 vs 327 SSE instructions; gfx DLL: 22619 vs 659). A per-sample profile of the Toujane bench
+  on Windows (`COD2O_PROFILE_DUMP=1`), weighted with the x87 share of each function, and the Mac profiles point at
+  the same functions; the renderer's culling tests are the hottest renderer code there.
+* What: five functions in `gfx_d3d_mp_x86_s.dll` are replaced through a 5-byte `jmp` at their entry (the
+  originals stay callable through trampolines):
+  * `0x6300` and `0x64B0`: an AABB (6 floats) against the view-frustum planes (p-vertex picked per axis by the
+    plane's byte offsets, `dot <= 0` = outside) and then against the occluder/portal plane sets; they update the
+    per-plane marker byte (0xFF, or the level for planes the box is fully behind) exactly like the original.
+  * `0x65C0`: the n-vertex test (`dot >= 0` -> the children skip that plane) plus the occluder-set level check.
+  * `0x7E10`: all points of a polygon behind one of the planes -> culled.
+  * `0x27930`: an AABB against the 5 shadow-volume planes.
+* Same results: the C++ versions do the same single-precision multiplies and adds in the same order and the same
+  compares (NaN included) as the x87 code. The main thread's x87 control word is 0x007F (24-bit precision) on
+  Windows from start-up (profile dump `f,` lines); at 24-bit precision an x87 add/multiply of floats rounds exactly
+  like the SSE instruction. Render-only: these functions only decide what is drawn; no game logic, movement,
+  prediction or server code uses them.
+* Default: on under Wine (`ntdll!wine_get_version` present), off on Windows (Windows behaviour unchanged).
+  `COD2O_SSECULL=0` = off (A/B baseline, opt-out), `COD2O_SSECULL=1` = on (also on Windows).
+  `COD2O_SSECULL_VERIFY=1` (tests; implies on): every call also runs the original x87 function on the same input
+  (with the plane arrays saved and restored) and compares the result and every marker byte; the game keeps the
+  original's result. Log every 10 s: `ssecull verify: <calls> calls (0x6300 <n>, 0x64B0 <n>, 0x65C0 <n>, 0x7E10
+  <n>, 0x27930 <n>), <n> differ`; the first 10 differences each get an error line.
+* Safety: before patching, the five entry sequences and seven loop-body byte sequences must match the 1.3 DLL;
+  otherwise nothing is changed and `ssecull: <n> code site(s) of gfx_d3d_mp_x86_s.dll differ, culling left
+  unchanged` is logged.
+* Log: `ssecull: on (5 culling functions use SSE instead of x87; Wine default)` (or `COD2O_SSECULL=1` /
+  `COD2O_SSECULL_VERIFY=1`), `ssecull: off (Windows default, COD2O_SSECULL=1 turns it on; the renderer's culling
+  tests stay x87)`, `ssecull: off (COD2O_SSECULL=0; ...)`.
+* Measured on Windows (RTX 4070 PC, offscreen Toujane bench, `COD2O_PROFILE_MS=2`, `COD2O_PROFILE_DUMP=1`): the
+  five functions take 3.9% (1920x1080) to 9.1% (3440x1440) of the busy main-thread samples with x87; with
+  `COD2O_SSECULL=1` they are gone from the profile and the SSE code takes about 0.6x their native time. In-game
+  verify runs at 1920x1080, 2560x1080 and 3440x1440: about 100 million calls per run, 0 differ. Back-buffer
+  screenshots x87 vs SSE differ in the same range as two x87 runs or two SSE runs among themselves (0.05-6.4% vs
+  0.1-5.5% of the pixels by more than 32 levels at 1920x1080; the bench is time-based, not frame-exact). Frame
+  rates on Windows: within run-to-run noise (x87 is native there).
+* Expected on a Mac: the Windows profile weighted with the x87 cost predicts these functions at 10-16% of the
+  main thread under Rosetta, so up to about 10-18% more frames per second when the main thread is the limit.
+  A/B: the same bench twice with `COD2O_SSECULL=0` and without it (plus `COD2O_PROFILE=1`): compare `bench:
+  summary` (avg fps, frames over 10 ms) and the `gfx_d3d_mp_x86_s.dll` share in `profile modules:`; one run with
+  `COD2O_SSECULL_VERIFY=1` must log `0 differ`, and a `COD2O_PROFILE_DUMP=1` run shows the x87 control word
+  under Wine (`f,` lines; 007F expected).
+* Test: `tests\run_background_test.ps1 -Mode selftest` (rule; equivalence of the five SSE functions with the
+  original x87 code, the DLL mapped without running it, 20000 cases incl. exact-zero and few-ulp dots) and
+  `-Mode fpslog` (verify in a real match, 0 differ; off by default on Windows).
+
+## SSE FX curves under Wine (fix 39)
+
+* Why: after fix 38 the Mac main thread is still saturated and still spends much of its time in emulated x87 code.
+  The next hottest x87 functions in the Windows per-sample profile of the Toujane bench (`COD2O_PROFILE_DUMP=1`,
+  3440x1440, 2 ms) are four small helpers of the FX system (smoke, dust, muzzle flashes, impacts): together 3.3-4.0%
+  of the busy main-thread samples, 38-100% of them at x87 instructions. Weighted with the x87 cost under Rosetta (the
+  model of fix 38: an x87 sample counts 37x, other code 1.3x) that is 14.5-15.0% of the Mac main thread.
+* What: the four functions of `CoD2MP_s.exe` 1.3 (the same code in the Steam and the retail exe) are replaced through a
+  5-byte `jmp` at their entry (the originals stay callable through trampolines):
+  * `0x493750` (18 call sites): key search in an FX curve (`esi` = iterator `{curve, index, scale}`, curve =
+    `{int dim; int keyCount; float keys[]}` with `dim + 1` floats per key): index := 0 when `t < key[index].time`, then
+    index + 1 while `t > key[index + 1].time`.
+  * `0x4937F0` (6 call sites): a vec3 curve at `t` (`eax` = iterator, `edi` = out):
+    `frac = (t - k0.time) / (k1.time - k0.time)`, `out[i] = (k1.v[i] - k0.v[i]) * frac + k0.v[i]`.
+  * `0x4938C0` (15 call sites): two scalar curves at `t` blended with `w` (`edi`, `ebx` = iterators, result in `st0`):
+    per curve `((k1.v - k0.v) * (t - k0.time)) / (k1.time - k0.time) + k0.v`, result
+    `((b - a) * w + a) * scale` (`a` stored as a float like the original).
+  * `0x42A690` (4 call sites): a vector times a 3x3 matrix (`eax` = matrix, `ecx` = out, vector on the stack), with the
+    original's sum order (`out0 = (v1*m3 + v2*m6) + v0*m0`, ...).
+  The verify run of the bench at 1920x1080 counts about 11 000 calls per frame (7 400 of them key searches).
+* Same results: the SSE versions do the same single-precision operations in the same order and the same compares,
+  index updates and stores. The main thread runs x87 at 24-bit precision, round to nearest (control word 0x007F, set
+  by Direct3D 9 at device creation; DXVK's d3d9 does the same); at 24-bit precision an x87 add/subtract/multiply/divide of floats rounds
+  exactly like the SSE instruction as long as the result stays a finite float above FLT_MIN (x87 registers keep a
+  15-bit exponent). Each SSE version therefore checks its intermediate results (multiply/divide: finite and above
+  FLT_MIN or an exact zero; add/subtract: finite) or, for the matrix, its 12 inputs, and hands the call to the original
+  x87 code when a check fails: identical results for every input, NaN, infinities and denormals included. The key
+  search only compares (a NaN compares false in both). A guard reads the x87 control word and MXCSR every 64th call
+  (24-bit precision, round to nearest, exceptions masked; no FTZ/DAZ): otherwise every later call runs the x87 code
+  and `ssefx: x87 control word 0x.... / MXCSR 0x........ at an FX call (...); the FX functions use the original x87
+  code from now on` is logged. The x87/SSE exception status flags are not reproduced (no game code reads them).
+* Client only: every call site is inside the FX system (0x493000-0x4A3000), and the FX system is only entered from
+  cgame code (CG_EntityEvent, CG_PlayFx, smoke grenade playback, `fxTest` and the other cgame callers) and through the
+  callback the renderer gets at renderer init. The server touches the FX system only to register/free effects (map load, shutdown), which
+  does not reach these functions. A listen or dedicated server never calls them; nothing here can change game state.
+* Default: on under Wine (`ntdll!wine_get_version` present), off on Windows (Windows behaviour unchanged).
+  `COD2O_SSEFX=0` = off (A/B baseline, opt-out), `COD2O_SSEFX=1` = on (also on Windows).
+  `COD2O_SSEFX_VERIFY=1` (tests; implies on): every call also runs the original x87 function on the same input (the
+  iterator indexes and the output saved and restored) and compares indexes, outputs and the 80-bit `st0` result; the
+  game keeps the original's result. Log every 10 s: `ssefx verify: <calls> calls (0x493750 <n>, 0x4937F0 <n>,
+  0x4938C0 <n>, 0x42A690 <n>), <n> differ, <n> x87 fallbacks, <n> at another x87 control word/MXCSR, <n> off the main
+  thread`; the first 10 differences each get an error line.
+* Safety: all 399 bytes of the four functions must match the 1.3 exe before anything is patched; otherwise
+  `ssefx: <n> of the 4 FX functions differ from the CoD2MP_s 1.3 code, FX left unchanged` is logged.
+* Log: `ssefx: on (4 FX curve/transform functions use SSE instead of x87; Wine default)` (or `COD2O_SSEFX=1` /
+  `COD2O_SSEFX_VERIFY=1`), `ssefx: off (Windows default, COD2O_SSEFX=1 turns it on; the FX curve and transform
+  functions stay x87)`, `ssefx: off (COD2O_SSEFX=0; ...)`.
+* Measured on Windows (RTX 4070 PC, offscreen Toujane bench): verify runs with 0 differences, 0 x87 fallbacks, every
+  call at control word 0x007F / MXCSR 0x1F80 and on the main thread: 261 million calls (bench, 1920x1080, together
+  with `COD2O_SSECULL_VERIFY=1`: 114 million culling calls, 0 differ), 811 million calls (bench, 3440x1440, a smoke
+  grenade effect started every second in front of the player with the stock `fxTest` command), 263 million calls
+  (standing in the smoke, 1920x1080). Profile A/B, two pairs at 3440x1440 (`COD2O_PROFILE_MS=2`,
+  `COD2O_PROFILE_DUMP=1`): the four functions go from 3.3-4.0% of the busy samples to 0.00-0.02% (the jmp); the SSE
+  code takes 4.4-5.3% on Windows, about 1.3x the native x87 time (the range checks; x87 is native there, so it stays
+  off on Windows). Bench fps unchanged within noise (A 564.5 / 549.0, B 563.8 / 549.5).
+* Expected on a Mac: the same profiles weighted with the x87 cost predict the main-thread time per frame at 0.85-0.87x
+  (the FX part from about 15% to 1.5%), so up to about 15% more frames per second when the main thread is the limit;
+  with fix 38 together 0.78x (about +28%). A/B: the same bench alternating A (`COD2O_SSEFX=0 COD2O_SSECULL=0`) and B
+  (defaults), three pairs (docs/BENCH.md); `COD2O_SSEFX=0` alone isolates the FX part. One run with
+  `COD2O_SSEFX_VERIFY=1` must log `0 differ` and no `ssefx: x87 control word` error.
+* Not ported: `0x4951D0` (0.1-0.25% predicted: little x87 of its own, its cost is in the four functions above) and
+  `0x495D80` (1.2-2.2%: three `_ftol` calls for the colour bytes, little gain for its size); with the other FX
+  functions that keep x87 code (`0x495B50`, `0x4953A0`, `0x494F20`, `0x495ED0`: 0.1-2.6% each) they are candidates for
+  a follow-up once the Mac A/B confirms the model.
+* Test: `tests\run_background_test.ps1 -Mode selftest` (rule; all code bytes; equivalence of the original x87
+  functions called in place with the SSE versions through their entry thunks on 80000 random and edge cases at 24-bit
+  precision: indexes, outputs, 80-bit `st0`, registers and x87 stack depth identical, NaN/inf/denormal/overflow cases
+  go to the x87 code; sensitivity at 53/64-bit precision; mutation test: 9 deliberate porting mistakes must each make
+  cases differ; the guard; the verify mode) and `-Mode fpslog` (verify in a real match with smoke grenade effects on
+  screen, 0 differ; off by default on Windows).
+
+## TwoFly on macOS: always the display size (fix 40)
+
+* Problem (Peter's MacBook, 2026-12-22 18:01, TwoFly 0.4.24, mod 0.2.27, internal Retina panel only, Wine desktop
+  1470x956 60 Hz): `game window created: 960x600 windowed`, `framepacing: display: adapter mode 1470x956 60 Hz fmt 22;
+  desktop 1470x956 60 Hz; window style 0x04C80000 ... client 960x600`, `aspect ratio: 960x600 -> 1.6000`; Peter played
+  in a small window with a title bar. `config_mp.cfg`: `seta r_mode "3440x1440"` (his ultrawide, unplugged);
+  `r_fullscreen 0` came from TwoFly (`TWOFLY_COD2_SETTINGS="r_fullscreen=0 com_maxfps=0"`).
+* Cause: the config creates `r_mode` as a string dvar before the renderer starts; `R_EnumDisplayModes` (gfx+0x12430)
+  registers `r_mode` as an enum of the current display's modes (sorted by width, then height), and the stock dvar code
+  replaces a value that is not in the list with the enum's default, the first mode >= 640x480. `createWindow` only ever
+  saw that small request; it fits the display, so fix 36 (clamp only when the request is larger) kept a normal window.
+  Confirmed on Windows (1920x1080 desktop, retail exe, `-Mode twoflymac`): config `r_mode "3440x1440"` ->
+  `resolution: r_mode "3440x1440" from the config is not a mode of this display (17 modes, 640x480 .. 1920x1080); the
+  engine fell back to 640x480`, window 640x480; after quitting, the stock engine had written `seta r_mode "640x480"`
+  into `config_mp.cfg` (the ultrawide mode lost). On the Mac the same line will name the panel's fallback (960x600 in
+  Peter's log).
+* Fix (only when started by TwoFly on macOS):
+  - Signal `TWOFLY_MAC=1`: `twofly/macos/TwoFly.sh` exports it for the Wine process; prelauncher (`SessionEnv`) and
+    launcher (`ChildEnvironment`) pass their environment on, so the game process sees it (tests below). Chosen over
+    "TwoFly's settings say `r_fullscreen 0`": it says where the game runs, and `r_fullscreen 0` alone can also be a
+    Windows player's own choice. `TWOFLY_MAC` is never set on Windows (TwoFly's Windows side does not export it).
+  - `planWindowed(reqW, reqH, monW, monH, displaySize)` (`src/mod/renderer.cpp`, pure): with `displaySize` (TWOFLY_MAC
+    and `r_fullscreen 0`) always the monitor's size, borderless, at the monitor origin; `createWindow` applies it to the
+    parms `R_CreateDevice` / `R_SetVidInfo` read, so back buffer = client = window = display, viewport and aspect follow.
+    Fullscreen (`r_fullscreen 1`) is untouched. Without `TWOFLY_MAC` the fix-36 rule is unchanged.
+  - Video menu: `showDisplayModeInRmode` (`src/mod/widescreen.cpp`, right before `R_SetWndParms`) puts `r_mode` on the
+    display mode for the session (when it is in the mode list), so the menu shows what is played.
+  - Config: the player's `r_mode` from the config is captured before the renderer re-registers it; the config writer's
+    value call (`Dvar_WriteVariables`, call site 0x0043A418 -> 0x00435FC0) is hooked and writes that value while
+    `r_mode` still holds the shown display mode (a mode picked in the menu is written as usual). Installed only with
+    `TWOFLY_MAC=1`; the self-test checks the site on every run.
+  - Offscreen test mode: the decision is logged (`window plan (test mode): ...`); for `TWOFLY_MAC` only, the offscreen
+    window gets the display size too.
+* Logs (Mac, expected): `twofly: started by TwoFly on macOS (TWOFLY_MAC=1): a windowed game fills the current display,
+  borderless, ...`, `resolution: r_mode from the config: 3440x1440`, `resolution: r_mode "3440x1440" from the config is
+  not a mode of this display (N modes, ... .. ...); the engine fell back to 960x600`, `resolution: TwoFly on macOS: r_mode
+  shows the display mode 1470x956 for this session (was 960x600); config_mp.cfg keeps r_mode "3440x1440"`,
+  `game window created: 1470x956 borderless (TwoFly on macOS: display size, configured 3440x1440)`, `aspect ratio:
+  1470x956 -> 1.5377 (...)`, at quit `resolution: config_mp.cfg keeps r_mode "3440x1440" (this TwoFly-on-macOS session
+  plays at 1470x956)`.
+* Tests (Windows, 2026-12-22): `-Mode selftest` `self-test: TwoFly-on-macOS window rule ok (configured mode larger,
+  smaller, not in the display's list (engine fallback 960x600), equal, external ultrawide: always the display size,
+  borderless; without TWOFLY_MAC the fix-36 rule)` + the fix-36 cases unchanged; `-Mode twoflymac` (new, retail exe,
+  offscreen, 1920x1080 desktop) 14/14: with `TWOFLY_MAC=1` and config `r_mode "3440x1440"` -> `window plan (test mode):
+  1920x1080 borderless (TwoFly on macOS: display size, configured 3440x1440)`, `aspect ratio: 1920x1080 -> 1.7778`,
+  `cod2o_widescreen: 1920x1080`, config after quit still `seta r_mode "3440x1440"`; config `r_mode "640x480"` (a smaller
+  mode) -> 1920x1080 borderless, config keeps `640x480`; without `TWOFLY_MAC` -> `640x480 windowed` (the fix-36 rule) and
+  the engine's own fallback write; `-Mode launcher`: the stand-in game logs `env TWOFLY_MAC=1` behind the launcher
+  (with TwoFly's settings on its command line) and `<unset>` without it; `-Mode prelauncher`: `env TWOFLY_MAC=1` behind
+  a prelauncher session.
+* Not verified on real hardware: the visible window on the Mac (Peter's next TwoFly start, external monitor unplugged
+  and plugged in).
+
+## recordstart in the own match, results on screen, exact start pose (fix 41)
+
+* Problem 1 (Peter, Mac, 2026-12-22 18:02, mod 0.2.27): `recordstart` in his own empty Toujane match ->
+  `recordstart: client state 8, server running 1, local 1, map mp_toujane, own record server 0, other players 0 ->
+  refused: in a match that is not the record server` and `recordstart: only from the main menu or on your own record
+  server (leave the match first)` - in the console only. He stayed standing, played, typed `recordstop` (`no recording
+  running`, console only) and believed he had recorded.
+* Problem 2 (his recording from the main menu, 18:17): `bench: fixed start check ok: vieworg (993.2 1630.2 216.0) near
+  target (921 1646 216)` - the player could move during the 3 s check window between `setviewpos` (18:17:15.99) and
+  `Recording` (18:17:19.03), but the `.rec` header said `start 921.00 1646.00 216.00 ...`: a replay started 72 units away
+  from where the recording really started.
+* Fix (`src/mod/bench.cpp`):
+  - `decideRecordStart` (pure, self-test): busy -> refused; main menu -> start the record server (main menu while a
+    server is still starting -> refused); someone else's server -> refused; own listen server with other human players
+    (or unknown) -> refused; own listen server still loading -> refused; own record server -> back to the fixed start;
+    **own listen server with nobody else, any map, any gametype -> restart it as the record server** (Peter's state).
+    The restart is the main-menu path over the running server (`g_gametype` tdm for the start, `devmap mp_toujane`,
+    `testmenu` answers the join menus, fixed start); `ownServerTick` only counts the record server as up after a new
+    `sv_serverid` or after the client left the old map (the old match is also on mp_toujane with `sv_running` 1).
+    A Steam lobby of the old match is left as soon as recordstart takes over (`steam.cpp` `hostTick`:
+    `privateRecordServer()` is true from the restart on; existing code, not exercised by the tests, which run
+    without Steam).
+  - On screen: `tell()` prints the console/log line and calls the engine's own centre line on the client,
+    `CG_BoldGameMessage` (0x004BF770, text in `ecx`; where the `iprintlnbold` server command ends up,
+    `CG_ServerCommand` 0x004D1C90), so it also works on someone else's server; only in a map (its dvar pointers
+    `[0x0166BB28]` / `[0x005E1330]` set; in the main menu the console line is all there is). Logged as
+    `bench: on screen: <text>`. Texts: `Recording <name> - type recordstop to finish`, `Saved <name> (N s, N frames)`,
+    `recordstart refused: you are on someone else's server` / `... other players are on your server` / `... the server
+    is still starting` / `... already recording <name> - type recordstop first` / `... <name> is about to start`,
+    `recordstart: restarting as your Toujane record server for <name> ...`, `recordstart: back to the start for <name>
+    ...`, `Get ready - recording <name> starts in a moment` (at the teleport: why the player cannot move yet),
+    `recordstart: cancelled - <why>`, `recordstop: no recording running`, `recordstop: <name> cancelled`. The
+    server-side `SV_SendServerCommand` path (own server only) is gone.
+  - Held still: from `sendFixedStart` until the run starts (`ST_SETTLE`; the settle before replay loop 2+),
+    `onUserCmd` drops movement, buttons (fire, ADS, jump, crouch, prone) and turning from the `CL_CreateCmd` output
+    (`holdCmd`, pure) and holds the usercmd angles and `cl.viewangles` at the hold angles; the input hook is now on for
+    every bench mode. `COD2O_BENCH_TEST_SETTLE_INPUT=1` (tests only) feeds walking, firing and turning into those
+    usercmds.
+  - `.rec` version 3: `startpose <x y z> <pitch yaw roll> <d0 d1 d2>` = the server origin (feet), view angles and
+    `ps.delta_angles` read right before the first recorded usercmd (`bench: recording start pose: ...` in the log). The
+    `start` line keeps the nominal fixed start; versions 1 and 2 still load and replay from the nominal fixed start.
+  - Replay of a version 3 recording: the fixed start uses the recorded pose (`targetFromRecording`, pure):
+    `setviewpos <x> <y> <z + ps.viewheight> <yaw>` (`Cmd_SetViewpos_f` 0x00503730 subtracts `ps.viewheight`, float at
+    `gclient+0xF8`; `TeleportPlayer` 0x0051BAF0 adds 1 unit, the player then stands where the recording began) and the
+    usercmd held at `ANGLE2SHORT(0, yaw, 0) - recorded delta_angles`, so the replay gets the recording's
+    `delta_angles` and every recorded usercmd angle means the same view. Each loop logs `bench: replay loop N start
+    pose: ... -> the recording's start pose` (origin within 0.5 units, yaw within 0.05 deg, same `delta_angles`).
+  - Engine sites: +`CG_BoldGameMessage` prologue, +`setviewpos z - ps.viewheight`, -`SV_SendServerCommand` (17 sites).
+* Tests (Windows, retail exe, offscreen, background, 2026-12-22, final build of the branch):
+  - `-Mode selftest` 33/33: `recordstart rules ok (... own match with nobody else, any map (Peter's Toujane match:
+    client 8, server 1, local 1, own record server 0, other players 0) -> restart as the record server; ...)`,
+    `bench record format ok (...; version 3: start pose + delta_angles)` (a version 2 header has no start pose),
+    `bench fixed start hold ok (movement, buttons and turning dropped, weapon kept; version 3 replay target ...)`,
+    `bench engine sites ok (17 sites ...)`.
+  - `-Mode recordstart` 55/55. From the main menu (`+recordstart wintest`, with `COD2O_BENCH_TEST_SETTLE_INPUT=1`:
+    walking, firing and turning fed into every held usercmd): `bench: recording start pose: server origin (921.00
+    1646.00 156.12) view pitch 0.00 yaw 0.00 roll 0.00, delta_angles 0 0 0; 0.00 units from the fixed start (921
+    1646); player input held back during the fixed start: 245 usercmd(s)`; on screen `Get ready - recording wintest
+    starts in a moment`, then `Recording wintest - type recordstop to finish`; `Saved wintest (7 s, 432 frames)`;
+    `wintest.rec` version 3 with `startpose 921.00 1646.00 156.12 0.00 0.00 0.00 0 0 0`; on the record server again
+    `recordstart: back to the start for wintest-2 ...` (on screen), `Saved wintest-2`; `recordstop` without a
+    recording -> `recordstop: no recording running` on screen. Replay of `wintest` twice (`+map mp_toujane`, 125 fps):
+    `replay loop 1 start pose: ... 0.09 units, yaw 0.00 deg off -> the recording's start pose`, loop 2 0.09 units,
+    end pose 0.1 units. A copy of `wintest.rec` moved to where Peter's recording really began (`startpose 993.20
+    1630.20 156.00 0.00 12.50 0.00 0 2275 0`) -> `setviewpos 993.20 1630.20 216.00 yaw 12.50 = the recording's start
+    pose`, `replay loop 1 start pose: server origin (993.20 1630.20 156.16) view yaw 12.50 ..., delta_angles 0 2275
+    0; ...: 0.16 units, yaw 0.00 deg off -> the recording's start pose`, end pose 0.0 units from the moved end. A
+    version 2 copy (no `startpose`) -> `replay starts from the fixed start (version 2 recording: no start pose)`,
+    `setviewpos 921 1646 216 yaw 0`, end pose 0.2 units. Peter's situation (`+map mp_toujane`, `g_gametype dm`,
+    spawned through the join menus, then `recordstart wintest3` by rcon): `client state 8, server running 1, local 1,
+    map mp_toujane, own record server 0, other players 0 -> restart as the own record server (own listen server,
+    nobody else on it)`, on screen `recordstart: restarting as your Toujane record server for wintest3 ...`, `own
+    record server is up (devmap mp_toujane, g_gametype tdm, sv_cheats 1, not advertised; restarted over the
+    player's own match)`, `sv_serverid 16 -> 32, client left the old map 1`, `g_gametype restored to dm`, recording
+    start 0.00 units from the fixed start (246 usercmds with input dropped), `Get ready` and `Recording wintest3`
+    on screen, a second `recordstart` -> on screen `recordstart refused: already recording wintest3 - type
+    recordstop first`, `Saved wintest3 (11 s, 659 frames)` on screen, `wintest3.rec` version 3. The back-buffer
+    screenshots of the test show the centre lines.
+  - `-Mode bench` 84/84: the scripted run's `rec1.rec` is version 3 (`startpose`, 0 usercmds dropped: no input
+    during the settle); both replays (unlimited and 125 fps) start on its start pose; end pose 30.4 / 6.2 units
+    (the frame-step effect documented in `docs\BENCH.md`, as before).
+  - `-Mode twoflymac` 14/14, `-Mode launcher` 89 (1 skip: no second volume), `-Mode prelauncher` 77, `-Mode fpslog` 54
+    (the last three on the build before the `Get ready` line, which they do not use).
+* Not verified: the Mac (Peter's next session); a live refusal on someone else's server or with other players on the
+  own server (connecting needs a CD key the test machine does not have; the self-test table covers both).
 
 ## Statelessness (home folder)
 

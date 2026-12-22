@@ -11,12 +11,17 @@ namespace mod_fixes      { void installEarly(); void install(); }
 namespace mod_homepath   { void install(); }
 namespace mod_punkbuster { void install(); }
 namespace mod_version    { void install(); }
-namespace mod_renderer   { void install(); void selfTest(const char* gameDir); }
+// twoflyMac(): started by TwoFly on macOS (TWOFLY_MAC=1, exported by TwoFly.sh and inherited through the launcher):
+// a windowed game always fills the current display, borderless (renderer.cpp createWindow).
+namespace mod_renderer   { void install(); void selfTest(const char* gameDir); bool twoflyMac(); }
 namespace mod_commands   { void install(); }
 namespace mod_steam      { void install(); }
 namespace mod_mode       { void init(); bool lan(); bool retailExe(); }  // COD2ONLINE_MODE + retail exe detection (mode.cpp)
 namespace mod_sensitivity { void install(); }
-namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
+// configuredResolution(): r_customMode (if set) and r_mode as config_mp.cfg gave it (before the engine replaced a value
+// that is not a mode of the current display) - for the window log.
+namespace mod_widescreen  { void install(); void selfTest(const char* gameDir);
+                            void configuredResolution(char* custom, size_t customCap, char* mode, size_t modeCap); }
 namespace mod_menucursor  { void install(); void selfTest(); }  // menu cursor; macOS: in-game mouse without a warp per frame
 namespace mod_testmenu    { void install(); void start(); }  // COD2O_TESTMENU=1: joins a team and spawns by itself; start(): once for recordstart (testmenu.cpp)
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
@@ -40,6 +45,12 @@ namespace mod_bench        { void install(); void selfTest(); bool privateRecord
 namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 namespace mod_msvcrt_memset { void install(); void selfTest(); }  // msvcrt!memset redirect + counters, opt-in: COD2O_MSVCRT_MEMSET=1|2|3 (msvcrt_memset.cpp)
 namespace mod_wine_dep     { void keepDepOn(); void selfTest(); }  // Wine only: keep DEP on (ProcessExecuteFlags 0x9), opt-out COD2O_DEP_KEEP=0 (wine_dep.cpp)
+// SSE versions of the renderer's x87 culling tests (Rosetta 2 speed-up): on under Wine, COD2O_SSECULL=0|1,
+// COD2O_SSECULL_VERIFY=1 (ssecull.cpp)
+namespace mod_ssecull      { void install(); void selfTest(const char* gameDir); }
+// SSE versions of the FX system's x87 curve/transform leaf functions (Rosetta 2 speed-up): on under Wine,
+// COD2O_SSEFX=0|1, COD2O_SSEFX_VERIFY=1 (ssefx.cpp; helpers shared with ssecull.cpp in sseport.h)
+namespace mod_ssefx        { void install(); void selfTest(); }
 
 // True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are
 // logged and answered automatically instead of blocking an invisible desktop.

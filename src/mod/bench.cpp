@@ -2067,6 +2067,13 @@ static void benchFrame() {
             g_stateStartMs = now;
             g_stateFrames = 0;
             g_settleFrames = 0;
+            if (g_byCommand && g_mode == M_RECORD) {
+                // the player is held still from here until the 'Recording' line: say why
+                char line[160];
+                _snprintf_s(line, sizeof(line), _TRUNCATE, "Get ready - recording %s starts in a moment",
+                            g_recordTag.c_str());
+                tell(line, "%s", line);
+            }
         }
         return;
     }

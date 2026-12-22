@@ -1634,8 +1634,8 @@ elseif (Want "bench") {
     Check (($csv.Count - 1) -eq $sumFrames) "CSV rows equal JSON total frames ($($csv.Count - 1))"
     Check ($csv[1] -match "^\d+\.\d+,idle,\d+\.\d+,\d+\.\d+$" -and $csv[-1] -match ",walkturn2,") "CSV rows: cumulative t_ms, phase name, frame_ms, present_ms; starts idle and ends walkturn2"
     $recText = Get-Content (Join-Path $home1 "bench\rec1.rec") -Raw
-    Check ($recText -match "(?m)^cod2o-bench-rec 2\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (2): map and fixed start"
-    Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$") "rec1.rec version 2 header: duration, presses, shots, end pose + its server time"
+    Check ($recText -match "(?m)^cod2o-bench-rec 3\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (3): map and fixed start"
+    Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$" -and $recText -match "(?m)^startpose [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+ \d+ \d+\r?$") "rec1.rec version 3 header: duration, presses, shots, end pose + its server time, start pose + delta_angles"
     $recM = [regex]::Match($r.Log, "bench: recording rec1: ([\d.]+) s wall, (\d+) ms server time, (\d+) frames \((\d+) the server ran\), attack presses (\d+), shots (-?\d+), end server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view yaw ([-\d.]+) pitch ([-\d.]+)")
     $recShots = if ($recM.Success) { [int]$recM.Groups[6].Value } else { -1 }
     $recPresses = if ($recM.Success) { [int]$recM.Groups[5].Value } else { -1 }
@@ -1652,12 +1652,13 @@ elseif (Want "bench") {
         $envReplay = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "rec1"; COD2O_BENCH_TAG = "win1-$cn"; COD2O_BENCH_QUIT = "1" }
         $r2 = Invoke-Game "home-bench-$cn" "$benchBase +set com_maxfps $($case.MaxFps) +map mp_toujane" $envReplay "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\rec1.rec" = $recText }
         Check ($r2.Result -eq "exit:0") "$cn ran and quit by itself ($($r2.Result))"
-        Check ($r2.Log -match "bench: enabled \(replay, tag win1-$cn, recording rec1\)" -and $r2.Log -match "bench: loaded recording .*rec1\.rec \(version 2, $recFrames frames\)") "$cn loaded rec1.rec (version 2, $recFrames frames)"
+        Check ($r2.Log -match "bench: enabled \(replay, tag win1-$cn, recording rec1\)" -and $r2.Log -match "bench: loaded recording .*rec1\.rec \(version 3, $recFrames frames\)") "$cn loaded rec1.rec (version 3, $recFrames frames)"
         Check ($r2.Log -match "bench: fixed start check ok: vieworg" -and $r2.Log -match "bench: sv_cheats restored to 0 after the fixed start") "$cn used the same fixed start (sv_cheats back to 0 after it)"
         $sp2 = Get-BenchPose $r2.Log "start"
         # x/y/yaw exact; z within a unit: where the player comes to rest on the ground after the teleport depends a
         # fraction of a unit on the frame rate (60 fps recording vs 0/125 fps replay; Pmove steps)
         Check ($sp2 -and [math]::Abs($sp2.x - $sp.x) -lt 0.1 -and [math]::Abs($sp2.y - $sp.y) -lt 0.1 -and [math]::Abs($sp2.z - $sp.z) -lt 1.0 -and [math]::Abs($sp2.yaw - $sp.yaw) -lt 0.1) "$cn fixed spawn identical: scripted ($($sp.x), $($sp.y), $($sp.z), yaw $($sp.yaw)) vs replay ($($sp2.x), $($sp2.y), $($sp2.z), yaw $($sp2.yaw))"
+        Check ($r2.Log -match "bench: replay starts from the recording's start pose: feet \([-\d.]+ [-\d.]+ [-\d.]+\), view yaw [-\d.]+ pitch [-\d.]+, delta_angles \d+ \d+ \d+" -and $r2.Log -match "bench: replay loop 1 start pose: [^\r\n]* -> the recording's start pose") "$cn started on rec1's own start pose (version 3: origin, yaw and delta_angles of the recording)"
         Check ($r2.Log -match "bench: replay start \(rec1, $recFrames frames, \d+ the server ran, [\d.]+ s server time, \d+ attack presses, 1 loop\(s\); time-based\)") "${cn}: time-based replay started"
         Check ($r2.Log -match "bench: replay frame 0: move fwd=-?\d+ right=-?\d+ buttons=0x[0-9A-F]+") "$cn started feeding recorded input (frame 0 marker)"
         Check ($r2.Log -match "bench: replay: move fwd=127") "$cn movement marker (fwd=127)"
@@ -1695,7 +1696,8 @@ elseif (Want "bench") {
 # recordstart / recordstop (Peter 2026-12-22: "recordstart peter1 en recordstop. Meer niet."): from the main menu (no
 # +map, no COD2O_TESTMENU) the command starts its own Toujane record server (devmap, tdm), answers the join menus,
 # applies the fixed start and records; recordstop saves bench\<name>.rec. Then the recording is replayed from its own
-# start pose (version 3), and recordstart is typed in the player's own normal match (Peter 2026-12-22 18:02: refused on
+# start pose (version 3; a copy moved to where Peter's 0.2.27 recording began replays from there, a version 2 copy
+# from the nominal fixed start), and recordstart is typed in the player's own normal match (Peter 2026-12-22 18:02: refused on
 # 0.2.27, only in the console): it restarts that match as the record server and records. Every outcome is shown in
 # the centre of the screen (the engine's own iprintlnbold line, 'bench: on screen:' in the log). During the fixed start
 # COD2O_BENCH_TEST_SETTLE_INPUT=1 pretends the player walks, fires and turns: the hold drops it, the recording starts
@@ -1741,6 +1743,8 @@ elseif (Want "recordstart") {
     # the hold: simulated walking, firing and turning during the fixed start never reaches the game
     $sp = [regex]::Match($L, "bench: recording start pose: server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view pitch ([-\d.]+) yaw ([-\d.]+) roll [-\d.]+, delta_angles (\d+) (\d+) (\d+); ([\d.]+) units from the fixed start \(921 1646\); player input held back during the fixed start: (\d+) usercmd\(s\)")
     Check ($sp.Success -and [double]$sp.Groups[9].Value -lt 1.0 -and [int]$sp.Groups[10].Value -gt 0 -and [Math]::Abs([double]$sp.Groups[5].Value) -lt 0.05 -and [Math]::Abs([double]$sp.Groups[4].Value) -lt 0.05) "held still: the recording starts $(if ($sp.Success) { $sp.Groups[9].Value }) units from the fixed start, yaw $(if ($sp.Success) { $sp.Groups[5].Value }), although $(if ($sp.Success) { $sp.Groups[10].Value }) usercmds of the fixed start carried walking/firing/turning (COD2O_BENCH_TEST_SETTLE_INPUT)"
+    $gr = $L.IndexOf("bench: on screen: Get ready - recording wintest starts in a moment")
+    Check ($gr -ge 0 -and $gr -lt $L.IndexOf("bench: on screen: Recording wintest - type recordstop to finish")) "on screen at the teleport: 'Get ready - recording wintest starts in a moment' (why the player cannot move yet), then 'Recording wintest ...'"
     Check ($steps.rec1 -and $L -match "\] Recording wintest - type recordstop to finish" -and $L -match "bench: on screen: Recording wintest - type recordstop to finish") "recording started: 'Recording wintest - type recordstop to finish' in the console and in the centre of the screen"
     $sv1 = [regex]::Match($L, "\] Saved wintest \((\d+) s, (\d+) frames\) to (.+bench)")
     Check ($steps.saved1 -and $L -match "recordstop: stop requested \(wintest\)" -and $sv1.Success -and $L -match "bench: on screen: Saved wintest \(\d+ s, \d+ frames\)") "recordstop: '$(if ($sv1.Success) { $sv1.Value.Substring(2) })', and 'Saved wintest (N s, N frames)' on screen"
@@ -1775,6 +1779,37 @@ elseif (Want "recordstart") {
     $rsum = [regex]::Match($r2.Log, "\] (bench: replay summary: wintest, 2 loop\(s\), [^\r\n]+)")
     Check ($rsum.Success -and $rsum.Value -match "attack presses (\d+) \(recorded \1\)" -and $rsum.Value -match "\(at the recording's end time\)") "replay summary: $(if ($rsum.Success) { $rsum.Groups[1].Value })"
     Show-Log ($r2.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay start|replay starts|replay loop|replay: (input done|loop)|replay end pose|loaded|sv_cheats|fixed start)|error" })
+
+    # A version 3 recording that started somewhere else than the fixed start replays from where it started: the same
+    # recorded input with its startpose / end lines moved to where Peter's 0.2.27 recording really began (vieworg
+    # 993.2 1630.2 216.0 = feet 993.2 1630.2 156.0) and the view turned to yaw 12.5 (delta_angles 0 2275 0: the recorded
+    # usercmd yaw 0 + 2275 = 12.5 deg). A version 2 copy (no startpose line) still replays from the nominal fixed start.
+    $movedText = [regex]::Replace($recText, "(?m)^startpose [^\r\n]*", "startpose 993.20 1630.20 156.00 0.00 12.50 0.00 0 2275 0")
+    $movedText = [regex]::Replace($movedText, "(?m)^end [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+) [-\d.]+ ([-\d.]+) (-?\d+)", 'end 993.20 1630.20 $1 $2 12.50 $3 $4')
+    $v2Text = [regex]::Replace($recText, "(?m)^startpose [^\r\n]*\r?\n", "")
+    $v2Text = [regex]::Replace($v2Text, "(?m)^cod2o-bench-rec 3", "cod2o-bench-rec 2")
+    Check ($movedText -match "(?m)^startpose 993\.20 1630\.20 156\.00 0\.00 12\.50 0\.00 0 2275 0\r?$" -and $movedText -match "(?m)^end 993\.20 1630\.20 " -and $v2Text -match "(?m)^cod2o-bench-rec 2\r?$" -and $v2Text -notmatch "(?m)^startpose ") "test recordings made from wintest.rec: 'moved' (version 3, start pose 993.20 1630.20 156.00 yaw 12.50) and 'oldv2' (version 2, no start pose)"
+    $replayBase = "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set com_maxfps 125 +set cod2o_fpslog 0 +set net_port 28978 +set rcon_password cod2otest +map mp_toujane"
+    Write-Host "== recordstart: replay of a version 3 recording that started elsewhere (startpose 993.20 1630.20 156.00 yaw 12.50)"
+    $r3 = Invoke-Game "home-rs-moved" $replayBase @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "moved"; COD2O_BENCH_TAG = "moved-replay"; COD2O_BENCH_QUIT = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\moved.rec" = $movedText }
+    Check ($r3.Result -eq "exit:0") "replay of 'moved' ran and quit by itself ($($r3.Result))"
+    Check ($r3.Log -match "bench: loaded recording .*moved\.rec \(version 3, \d+ frames\)" -and $r3.Log -match "bench: replay starts from the recording's start pose: feet \(993\.20 1630\.20 156\.00\), view yaw 12\.50 pitch 0\.00, delta_angles 0 2275 0") "the replay reads the moved start pose (feet 993.20 1630.20 156.00, yaw 12.50, delta_angles 0 2275 0)"
+    Check ($r3.Log -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos 993\.20 1630\.20 216\.00 yaw 12\.50 = the recording's start pose \(feet 993\.20 1630\.20 156\.00, viewheight 60\.0; hold angles 0 0 0\)") "setviewpos 993.20 1630.20 216.00 yaw 12.50 (feet + viewheight 60), usercmd held at 0 0 0"
+    $mv = [regex]::Match($r3.Log, "bench: fixed start check ok: vieworg \([-\d.]+ [-\d.]+ [-\d.]+\) near target \(993 1630 216\), yaw [-\d.]+")
+    Check ($mv.Success) "fixed start check ok at the moved target: $(if ($mv.Success) { $mv.Value.Substring(7) })"
+    $m1 = [regex]::Match($r3.Log, "bench: replay loop 1 start pose: server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view yaw ([-\d.]+) pitch ([-\d.]+), delta_angles (\d+) (\d+) (\d+); [^\r\n]*: ([\d.]+) units, yaw ([\d.]+) deg off -> the recording's start pose")
+    Check ($m1.Success -and [int]$m1.Groups[7].Value -eq 2275) "the replay starts on the moved pose: $(if ($m1.Success) { 'server origin (' + $m1.Groups[1].Value + ' ' + $m1.Groups[2].Value + ' ' + $m1.Groups[3].Value + '), yaw ' + $m1.Groups[4].Value + ', delta_angles ' + $m1.Groups[6].Value + ' ' + $m1.Groups[7].Value + ' ' + $m1.Groups[8].Value + ': ' + $m1.Groups[9].Value + ' units, ' + $m1.Groups[10].Value + ' deg off' })"
+    $ms3 = [regex]::Match($r3.Log, "bench: replay summary: moved, 1 loop\(s\), [^\r\n]*end pose ([\d.]+) units from the recorded end \(xy ([\d.]+)\), yaw diff ([\d.]+) deg")
+    Check ($ms3.Success -and [double]$ms3.Groups[2].Value -lt 1.0 -and [double]$ms3.Groups[3].Value -lt 0.05) "the whole replay plays at the moved pose: end pose $(if ($ms3.Success) { $ms3.Groups[1].Value + ' units (xy ' + $ms3.Groups[2].Value + '), yaw diff ' + $ms3.Groups[3].Value + ' deg' }) from the moved end"
+    Show-Log ($r3.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay starts|replay loop|loaded|fixed start)|error" })
+
+    Write-Host "== recordstart: replay of a version 2 copy (no start pose): the nominal fixed start"
+    $r4 = Invoke-Game "home-rs-v2" $replayBase @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "oldv2"; COD2O_BENCH_TAG = "oldv2-replay"; COD2O_BENCH_QUIT = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\oldv2.rec" = $v2Text }
+    Check ($r4.Result -eq "exit:0") "replay of 'oldv2' ran and quit by itself ($($r4.Result))"
+    Check ($r4.Log -match "bench: loaded recording .*oldv2\.rec \(version 2, \d+ frames\)" -and $r4.Log -match "bench: replay starts from the fixed start \(version 2 recording: no start pose\)" -and $r4.Log -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos 921 1646 216 yaw 0 \(" -and $r4.Log -notmatch "bench: replay loop 1 start pose") "version 2 recording: still loads and replays from the nominal fixed start (setviewpos 921 1646 216 yaw 0)"
+    $ms4 = [regex]::Match($r4.Log, "bench: replay summary: oldv2, 1 loop\(s\), [^\r\n]*end pose ([\d.]+) units from the recorded end \(xy ([\d.]+)\)")
+    Check ($ms4.Success -and [double]$ms4.Groups[2].Value -lt 1.0) "version 2 replay ends at the recorded end: $(if ($ms4.Success) { $ms4.Groups[1].Value + ' units (xy ' + $ms4.Groups[2].Value + ')' })"
+    Show-Log ($r4.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay starts|replay loop|loaded|fixed start)|error" })
 
     # Peter 2026-12-22 18:02: recordstart in his own (empty) Toujane match was refused, only in the console. Now: the same
     # state (a plain "+map mp_toujane" listen server, g_gametype dm, the player spawned through the join menus) restarts
@@ -1815,6 +1850,7 @@ elseif (Want "recordstart") {
     Check ($C -match "bench: fixed start check ok: vieworg \([-\d.]+ [-\d.]+ [-\d.]+\) near target \(921 1646 216\)" -and $C -match "bench: fixed start weapon ok: enfield_scope_mp") "fixed start ok on the restarted record server"
     $mp = [regex]::Match($C, "bench: recording start pose: [^\r\n]*; ([\d.]+) units from the fixed start \(921 1646\); player input held back during the fixed start: (\d+) usercmd\(s\)")
     Check ($mp.Success -and [double]$mp.Groups[1].Value -lt 1.0 -and [int]$mp.Groups[2].Value -gt 0) "held still: the recording starts $(if ($mp.Success) { $mp.Groups[1].Value }) units from the fixed start ($(if ($mp.Success) { $mp.Groups[2].Value }) usercmds with input dropped)"
+    Check ($C -match "bench: on screen: Get ready - recording wintest3 starts in a moment") "on screen at the teleport: 'Get ready - recording wintest3 starts in a moment'"
     Check ($steps.rec -and $C -match "bench: on screen: Recording wintest3 - type recordstop to finish") "on screen: 'Recording wintest3 - type recordstop to finish'"
     Check ($C -match "recordstart: client state 8, [^\r\n]*-> refused: busy" -and $C -match "bench: on screen: recordstart refused: already recording wintest3 - type recordstop first") "a second recordstart while recording: refused, on screen"
     $ms = [regex]::Match($C, "\] Saved wintest3 \((\d+) s, (\d+) frames\) to ")

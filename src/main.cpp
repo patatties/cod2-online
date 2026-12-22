@@ -74,6 +74,7 @@ static void modInit() {
     mod_framepacing::install();
     mod_testmenu::install();   // COD2O_TESTMENU=1 only
     mod_bench::install();      // recordstart / recordstop commands; COD2O_BENCH* environment runs (bench.cpp)
+    mod_ssecull::install();    // renderer culling tests in SSE instead of x87: Wine default, COD2O_SSECULL=0|1
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 
@@ -141,6 +142,7 @@ static void selfTest(HMODULE self) {
     mod_bench::selfTest();
     mod_msvcrt_memset::selfTest();
     mod_wine_dep::selfTest();
+    mod_ssecull::selfTest(paths::exeDir());
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();

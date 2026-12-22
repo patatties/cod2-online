@@ -22,6 +22,7 @@
 #include "../pak_format.h"   // Sha256, Hex, payload footer/index (read the mod version of CoD2Online.exe)
 #include "../cod2pack.h"     // VFS repack trailer (mod version in the trailer)
 #include "../json_ver.h"     // Json, JParse, ParseVer, VerNewer
+#include "../twoflysettings.h"   // TWOFLY_COD2_SETTINGS (settings TwoFly supplies for this start)
 #include "version.h"
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "ws2_32.lib")
@@ -191,9 +192,25 @@ static void IniSet(const wchar_t* key, const ws& val, const ws& file = ws(), con
 static void IniDel(const wchar_t* key, const ws& file = ws(), const wchar_t* sect = L"prelauncher") {
     ws f = file.empty() ? g_ini : file; if (FileExists(f)) WritePrivateProfileStringW(sect, key, nullptr, f.c_str());
 }
+// TwoFly's settings for this start (env TWOFLY_COD2_SETTINGS, parsed in prelauncher.cpp): empty without the variable,
+// so Windows behaviour is unchanged. The SETTINGS tab shows them read-only (gamesettings.h) and client starts no longer
+// force r_fullscreen 1 when TwoFly sets it.
+static twofly::Parsed g_twofly;
+static const twofly::Setting* TwoFlySetting(const char* name) { return twofly::Find(g_twofly.active, name); }
 // The game always starts in exclusive fullscreen (Peter, 2026-12-17). r_fullscreen is an ARCHIVE dvar in the mod, so a
 // config may have saved it as 0: every client start passes '+set r_fullscreen 1' (after the user's extra options).
-static void AppendFullscreenArgs(std::vector<ws>& a) { a.push_back(L"+set"); a.push_back(L"r_fullscreen"); a.push_back(L"1"); }
+// Exception: when TwoFly supplies r_fullscreen itself (macOS: 0 = borderless fullscreen), it is not forced here; the
+// launcher appends TwoFly's settings after every other game argument.
+static void AppendFullscreenArgs(std::vector<ws>& a) {
+    if (TwoFlySetting("r_fullscreen")) return;
+    a.push_back(L"+set"); a.push_back(L"r_fullscreen"); a.push_back(L"1");
+}
+// TwoFly's settings for a client start, after all other prelauncher arguments (StartSession). The launcher appends them
+// again at the very end of the game command line, so they also win over an older launcher's own '+set' or the user's
+// extra options. Never called for a dedicated server.
+static void AppendTwoFlyArgs(std::vector<ws>& a) {
+    for (auto& s : g_twofly.active) { a.push_back(L"+set"); a.push_back(W(s.name)); a.push_back(W(s.value)); }
+}
 // The old 'Borderless fullscreen' option is gone (it forced a monitor-covering borderless window, where Windows' direct-flip
 // path ignores vsync and 'Sync Every Frame' still tears, docs\FIXES.md row 24). Remove its stored keys from an existing ini.
 static void CleanupLegacyIni() { IniDel(L"borderless"); IniDel(L"borderless_applied"); }

@@ -639,6 +639,24 @@ if (Want "launcher") {
     $m = Start-Mode $fake "" @{ COD2O_TEST_MODE_INPUTS = $ok; DUMMY_DRM_FAIL = "1" }
     Check ($m.Res -eq "exit:7" -and $m.Log -match "ended before WinMain \(exit 7\): Steam start-up check failed") "steam: game ending before WinMain detected as a failed Steam DRM check"
 
+    # TwoFly game settings (env TWOFLY_COD2_SETTINGS, docs\ARCHITECTURE.md "TwoFly game settings"): only r_fullscreen and
+    # com_maxfps, parsed strictly and appended after every other argument (so they win over the config and over an older
+    # prelauncher's '+set r_fullscreen 1'); never for dedicated servers; nothing changes without the variable.
+    Write-Host "== launcher: TwoFly game settings (TWOFLY_COD2_SETTINGS)"
+    function CmdLine($argsText) { [regex]::Match($argsText, "(?m)^cmd=(.*)$").Groups[1].Value.Trim() }
+    $m = Start-Mode $fake "+set r_fullscreen 1 +connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok }
+    Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -match "\+set r_fullscreen 1 \+connect 127\.0\.0\.1:28960$" -and $m.Log -notmatch "twofly settings") "no TWOFLY_COD2_SETTINGS: command line and log unchanged"
+    $m = Start-Mode $fake "+set r_fullscreen 1 +connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
+    Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -match "\+set r_fullscreen 1 \+connect 127\.0\.0\.1:28960 \+set r_fullscreen 0 \+set com_maxfps 0$") "env set: settings appended after every other argument (after '+set r_fullscreen 1' too)"
+    Check ($m.Log -match "twofly settings: r_fullscreen=0 com_maxfps=0 appended to the game command line \(after all other arguments\)" -and $m.Log -match "start \(steam mode\): .*\+set r_fullscreen 0 \+set com_maxfps 0") "env set: the appended settings are in the launcher log"
+    $m = Start-Mode $fake "+set dedicated 1 +map mp_toujane" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
+    Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -notmatch "twofly|r_fullscreen 0|com_maxfps" -and $m.Log -notmatch "appended to the game command line") "dedicated server (+set dedicated 1): TwoFly settings never appended"
+    $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0;+quit r_gamma=2 r_fullscreen R_FULLSCREEN=0 r_fullscreen=0 com_maxfps=0" }
+    Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -match "\+connect 127\.0\.0\.1:28960 \+set r_fullscreen 0 \+set com_maxfps 0$" -and (CmdLine $m.Args) -notmatch ";|bogus|r_gamma|\+quit" -and (CmdLine $m.Args) -cnotmatch "R_FULLSCREEN") "malformed pairs and unknown names are ignored, never passed to the game"
+    Check ($m.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen=0;\+quit" -and
+           $m.Log -match "twofly settings: ignored unknown setting: r_gamma=2" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen" -and
+           $m.Log -match "twofly settings: ignored malformed pair: R_FULLSCREEN=0") "ignored pairs are logged with the reason"
+
     # inputs gathered from a fake Steam registry key, a fake running steam.exe and a fake Activision key (never the real ones)
     $regSteam = "Software\CoD2-Online-test\Steam"; $regAct = "Software\CoD2-Online-test\Activision"
     Remove-Item "HKCU:\Software\CoD2-Online-test" -Recurse -Force -ErrorAction SilentlyContinue
@@ -1080,6 +1098,10 @@ if (Want "prelauncher") {
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Runs[1] -match "\+map mp_toujane" -and $t.Exits -eq "$av,0") "host with client is retried with the same arguments"
         $t = Retry-Case "normal" "0" 300 "" @{}
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
+        # TwoFly settings (env TWOFLY_COD2_SETTINGS): logged at start, unknown names logged and ignored, no forced r_fullscreen 1
+        $t = Retry-Case "twofly" "0" 300 "" @{ TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0 com_maxfps=0" }
+        Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Runs[0] -notmatch "r_fullscreen 1" -and $t.Runs[0] -match "\+set r_fullscreen 0 \+set com_maxfps 0$" -and
+               $t.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $t.Log -match "twofly settings: r_fullscreen=0 com_maxfps=0 \(set by TwoFly for this start\)") "TwoFly settings: logged, unknown ignored, client start carries '+set r_fullscreen 0 +set com_maxfps 0' instead of the forced r_fullscreen 1"
         $t = Retry-Case "winecode" "C0000029,0" 300 "" @{ COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = "Software\CoD2OnlineSelftest\Wine" }
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Exits -eq "3221225513,0" -and $t.Log -match "retrying \(1/5\)") "under Wine another crash code in the start-up window (0xC0000029) is retried too"
         $t = Retry-Case "winecode-nowine" "C0000029" 300 "" @{}
@@ -1198,6 +1220,14 @@ if (Want "prelauncher") {
         $eh = Join-Path $pr "settingsempty"; New-Item -ItemType Directory -Force $eh | Out-Null
         Settings-Run "tab4-noconfig.bmp" @{ COD2O_TEST_SETTINGS_APPLY = "com_maxfps=120" } $eh
         Check (-not (Test-Path "$eh\main") -and (Settings-Log $eh) -match "settings: com_maxfps: not in this config") "no config yet: no crash, nothing written"
+        # TwoFly settings (env TWOFLY_COD2_SETTINGS): rows set by TwoFly are read-only, say so, refuse a new value; other rows still save
+        $beforeTf = [IO.File]::ReadAllText($cfg, $latin)
+        Settings-Run "tab4-twofly.bmp" @{ TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0"; COD2O_TEST_SETTINGS_FILTER = "maxfps" }
+        Check ((Settings-Log) -match "twofly settings: r_fullscreen=0 com_maxfps=0 \(set by TwoFly for this start\)") "TWOFLY_COD2_SETTINGS: prelauncher logs the settings TwoFly supplies"
+        Settings-Run "tab4-twofly-apply.bmp" @{ TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0"; COD2O_TEST_SETTINGS_APPLY = "com_maxfps=60;r_fullscreen=1" }
+        Check ([IO.File]::ReadAllText($cfg, $latin) -ceq $beforeTf -and (Settings-Log) -match "settings: com_maxfps: no frame-rate limit \(set by TwoFly on this Mac\)" -and (Settings-Log) -match "settings: r_fullscreen: borderless fullscreen \(set by TwoFly on this Mac\)") "TwoFly rows refuse a new value with the reason, nothing saved"
+        Settings-Run "tab4-twofly-other.bmp" @{ TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0"; COD2O_TEST_SETTINGS_APPLY = "sensitivity=7" }
+        Check ([IO.File]::ReadAllText($cfg, $latin) -ceq $beforeTf.Replace('sensitivity "5"', 'sensitivity "7"') -and (Settings-Log) -match "settings: saved 1 changed setting") "TWOFLY_COD2_SETTINGS: other settings still save"
 
         # CoD2Online.exe opens the prelauncher on a plain start (launcher\prelaunch.h). COD2O_TEST_PRELAUNCH_ONLY: the launcher
         # decides, opens and exits (0 opened, 5 not wanted, 6 none found), it never starts the game. The stand-in prelauncher

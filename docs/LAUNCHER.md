@@ -61,6 +61,7 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
 `COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes"),
 start-up guard test fakes `COD2O_TEST_WINE`, `COD2O_TEST_WINE_REG`, `COD2O_TEST_CRASH_WINDOW_MS`, `COD2O_TEST_STARTUP_MS`, `COD2O_TEST_GAMELOG` (see "Start-up guard under Wine").
+`TWOFLY_COD2_SETTINGS` (set by TwoFly on macOS): game settings for this start, e.g. `r_fullscreen=0 com_maxfps=0`; allow-list `r_fullscreen` and `com_maxfps`, appended as `+set <name> <value>` after every other game argument for client starts (never dedicated servers or `--sp`). Without it nothing changes. See `docs\ARCHITECTURE.md` "TwoFly game settings".
 
 ## Start-up guard under Wine (launcher 0.3.3+)
 On a Mac (Wine 11.23 on Apple Silicon through Rosetta 2) a direct start (TwoFly host/join, the command line; anything that does

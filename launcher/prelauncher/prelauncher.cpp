@@ -252,6 +252,7 @@ static bool StartSession(const Launch& L) {
     }
     const char* modes[] = {"auto", "steam", "lan"}; int m = ComboBox_GetCurSel(H(IDC_MODE));
     SessionStart st; st.kind = L.kind; st.args = L.args; st.debug = Checked(IDC_DEBUG); st.mode = modes[m < 0 || m > 2 ? 0 : m];
+    if (L.client) AppendTwoFlyArgs(st.args);   // TwoFly's settings last, also for an older launcher (common.h)
     st.pin = PinnedChoice(); st.expectedMod = ExpectedMod(); st.gameExe = g_gameExe; st.exe = g_exe;
     SessionProc sp; DWORD err = 0;
     if (!BeginSession(st, sp, err)) { Status(Fmt("Could not start CoD2Online.exe (error %lu).", err)); RefreshSessions(); return false; }
@@ -515,7 +516,7 @@ static std::vector<std::string> g_setChoices;                     // the values 
 static bool g_setBusy = false;
 static const wchar_t* const kNoConfig = L"Start the game once (PLAY) so it writes its settings.";
 
-static ws SettingHint(const std::string& name) { const gamesettings::Known* k = gamesettings::FindKnown(name); return k ? W(k->hint) : ws(); }
+static ws SettingHint(const std::string& name) { return W(gamesettings::Hint(name)); }
 static bool SettingsLocked() { return g_clientRunning || g_serverRunning; }
 static void SettingsButtons() {   // "N changed" and what can be pressed now
     if (!H(IDC_S_SAVE)) return;
@@ -1147,6 +1148,16 @@ static HFONT MakeFont(const wchar_t* face, int px, int weight) {
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     InitPaths(); RotateLog(); CleanupLegacyIni();
+    // TwoFly's settings for this start (env TWOFLY_COD2_SETTINGS, twoflysettings.h): parsed strictly, allow-listed
+    // names only. Without the variable nothing is parsed or logged (Windows behaviour is unchanged).
+    {
+        ws raw = EnvVar(L"TWOFLY_COD2_SETTINGS");
+        g_twofly = twofly::Parse(A(raw));
+        if (!raw.empty()) {
+            for (auto& ig : g_twofly.ignored) Log("twofly settings: ignored %s", ig.c_str());
+            if (!g_twofly.active.empty()) Log("twofly settings: %s (set by TwoFly for this start)", twofly::Describe(g_twofly.active).c_str());
+        }
+    }
     int argc = 0; LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool selftest = false, handedOver = false; ws selftestOut, gameExeArg;
     for (int i = 1; i < argc; i++) {

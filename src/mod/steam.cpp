@@ -437,7 +437,16 @@ static const char* lobbyTypeName(int t) { return t == 2 ? "invite only" : t == 1
 
 static void hostTick() {
     bool running = dvarInt("sv_running") != 0;
-    bool want = running && dvarInt("steam_host", 1) != 0 && cod2steam_active();
+    // recordstart's private record server (devmap, cheats on) is never offered to Steam friends as a lobby
+    static bool s_privateLogged = false;
+    bool privateServer = running && mod_bench::privateRecordServer();
+    if (privateServer && !s_privateLogged) {
+        log_info("steam: not advertising the private record server (recordstart)");
+        s_privateLogged = true;
+    } else if (!privateServer) {
+        s_privateLogged = false;
+    }
+    bool want = running && !privateServer && dvarInt("steam_host", 1) != 0 && cod2steam_active();
     if (!want) {
         if (g_hosting) {
             log_info("steam: local server stopped, leaving the lobby");

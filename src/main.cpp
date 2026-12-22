@@ -73,7 +73,7 @@ static void modInit() {
     mod_connlog::install();
     mod_framepacing::install();
     mod_testmenu::install();   // COD2O_TESTMENU=1 only
-    mod_bench::install();      // COD2O_BENCH / COD2O_BENCH_RECORD / COD2O_BENCH_REPLAY only (bench.cpp)
+    mod_bench::install();      // recordstart / recordstop commands; COD2O_BENCH* environment runs (bench.cpp)
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 

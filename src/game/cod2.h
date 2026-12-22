@@ -48,6 +48,24 @@ constexpr uintptr_t FN_COM_QUIT_F      = 0x004326C0;
 constexpr uintptr_t FN_COM_ERROR       = 0x004324C0;  // Com_Error(int code, const char* fmt, ...) cdecl, longjmps to 0x435276
 constexpr int       ERR_DROP           = 1;           // drop to the main menu, error popup (CL_Disconnect_f 0x40D5B0 uses 3)
 
+// ---------------------------------------------------------------- local server (listen / dedicated)
+// From SV_Status_f (0x00452520): svs.clients, the client_t stride and the fields it prints; NET_AdrToString
+// (0x004476E0) and SV_IsLocalClient-style check 0x00457A30: netadr type 0 = bot, 2 = loopback (the listen host),
+// 4 = IP. SV_Map_f (0x00451B60) handles "map" and "devmap": Dvar_SetBool(sv_cheats, Cmd_Argv(0) == "devmap") after
+// SV_SpawnServer, so devmap is the engine's own way to a cheats-on server.
+constexpr uintptr_t VAR_SV_RUNNING_DVAR  = 0x00C26108;  // dvar_t* "sv_running" (bool, ROM)
+constexpr uintptr_t VAR_SV_MAXCLIENTS_DVAR = 0x00D52810; // dvar_t* "sv_maxclients" (int)
+constexpr uintptr_t VAR_SV_CHEATS_DVAR   = 0x00D5284C;  // dvar_t* "sv_cheats" of the server (what devmap sets)
+constexpr uintptr_t VAR_GAME_CHEATS_DVAR = 0x01897DEC;  // dvar_t* "sv_cheats" as registered by the game (CheatsOk)
+constexpr uintptr_t VAR_SVS_CLIENTS      = 0x00D3570C;  // client_t* svs.clients (NULL before the first server)
+constexpr uintptr_t CLIENT_T_SIZE        = 0x000B1064;  // sizeof(client_t)
+constexpr uintptr_t CLIENT_T_STATE       = 0x0;         // int: 0 free, 1 zombie, 2 connected, 3 primed, 4 active
+constexpr uintptr_t CLIENT_T_ADR_TYPE    = 0x0006E6D4;  // netchan.remoteAddress.type
+constexpr int       NA_BOT = 0, NA_LOOPBACK = 2;
+constexpr uintptr_t FN_SV_SENDSERVERCOMMAND = 0x0045A670; // (client_t* cl @ eax (NULL = all), int type, fmt, ...) cdecl
+constexpr uintptr_t VAR_G_ENTITIES       = 0x01744380;  // gentity_t[], stride 0x230; +0x158 gclient_t*
+constexpr uintptr_t GENTITY_SIZE         = 0x230;
+
 // ---------------------------------------------------------------- globals
 constexpr uintptr_t VAR_MAIN_THREAD_ID   = 0x00D528D8;  // DWORD, 0 until Sys init
 constexpr uintptr_t VAR_DEDICATED        = 0x00C22F00;  // dvar_t*

@@ -7,4 +7,6 @@ void log_open(const char* path);   // may be called once the home folder is know
 void log_close();
 void log_info(const char* fmt, ...);
 void log_error(const char* fmt, ...);
+// Like log_info, but not echoed to the game console (for lines the caller prints to the player itself).
+void log_quiet(const char* fmt, ...);
 void log_setConsoleReady(bool ready);  // set by the hooks once Com_Printf is safe

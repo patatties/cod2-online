@@ -55,7 +55,7 @@ void log_close() {
 
 void log_setConsoleReady(bool ready) { g_console = ready; }
 
-static void logv(const char* level, const char* fmt, va_list ap) {
+static void logv(const char* level, const char* fmt, va_list ap, bool console = true) {
     ensureLock();
     char msg[2048];
     vsnprintf(msg, sizeof(msg), fmt, ap);
@@ -80,8 +80,12 @@ static void logv(const char* level, const char* fmt, va_list ap) {
     OutputDebugStringA(line);
 
     // The console is only safe to use from the main thread after Com_Init started.
-    if (g_console && cod2::isMainThread())
+    if (console && g_console && cod2::isMainThread())
         cod2::Com_Printf("^5CoD2Online^7: %s\n", msg);
+}
+
+void log_quiet(const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt); logv("info", fmt, ap, false); va_end(ap);
 }
 
 void log_info(const char* fmt, ...) {

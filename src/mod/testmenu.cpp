@@ -15,6 +15,10 @@
 // while a "wait" or a cfg is still running from that buffer, the response waits behind it.
 //
 // Log lines: "testmenu: ..." - enabled, one per answered menu, "in game (spawned)". After that the hook is done.
+//
+// recordstart (bench.cpp) uses the same answers through start(): once, for the record server it just started (allies,
+// on mp_toujane the Scoped Lee-Enfield of weapon_british). That run gives up after kStartLimitMs without a spawn, so a
+// team menu the player opens later himself is never answered for him.
 #include <windows.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -38,10 +42,13 @@ static const int   kRetryFrames = 20;
 static const DWORD kSpawnedMs = 1000;   // no join menu for this long after the weapon choice = in the game
 static const int   kMaxAttempts = 10;   // per menu
 static const int   kLoggedRetries = 3;
+static const DWORD kStartLimitMs = 120000;   // start(): give up without a spawn after this long
 
 enum Kind { NONE, SERVERINFO, TEAM, WEAPON };
 
 static bool  g_done = false;
+static bool  g_registered = false;   // frame callback attached
+static DWORD g_deadline = 0;         // start(): GetTickCount() limit, 0 = none (COD2O_TESTMENU=1)
 static bool  g_weaponAnswered = false;
 static char  g_menu[64] = "";    // the join menu being handled, "" = none open
 static int   g_attempts = 0;     // responses sent to g_menu
@@ -113,6 +120,12 @@ static void answer(Kind kind, DWORD now) {
 static void frame() {
     if (g_done || cod2::isDedicated()) return;
     DWORD now = GetTickCount();
+    if (g_deadline && (int)(now - g_deadline) > 0) {
+        log_info("testmenu: no spawn within %u s, stopped answering menus", (unsigned)(kStartLimitMs / 1000));
+        g_done = true;
+        g_deadline = 0;
+        return;
+    }
     if (*(volatile int*)cod2::VAR_CLIENT_STATE != cod2::CLIENT_STATE_ACTIVE) {   // not in a match (yet): start over
         g_weaponAnswered = false;
         track("", now);
@@ -130,6 +143,7 @@ static void frame() {
         if (g_weaponAnswered && elapsed >= kSpawnedMs && g_frames >= kSettleFrames) {
             log_info("testmenu: in game (spawned)");
             g_done = true;
+            g_deadline = 0;
         }
         return;
     }
@@ -144,12 +158,30 @@ static void frame() {
     answer(kind, now);
 }
 
+static void attach() {
+    if (g_registered) return;
+    hooks::onFrame(frame);
+    g_registered = true;
+}
+
 void install() {
     char env[8];
     if (GetEnvironmentVariableA("COD2O_TESTMENU", env, sizeof(env)) != 1 || env[0] != '1') return;
     if (patch::dryRun()) return;   // self-test: runs inside DllMain and exits
     log_info("testmenu: enabled (COD2O_TESTMENU=1)");
-    hooks::onFrame(frame);
+    attach();
+}
+
+// Called from the recordstart console command (inside the command buffer, never from a frame callback: the frame
+// callback list must not grow while it is being run).
+void start() {
+    if (patch::dryRun()) return;
+    g_done = false;
+    g_weaponAnswered = false;
+    track("", GetTickCount());
+    g_deadline = GetTickCount() + kStartLimitMs;
+    log_info("testmenu: answering the join menus for recordstart (allies, scoped sniper rifle)");
+    attach();
 }
 
 }  // namespace mod_testmenu

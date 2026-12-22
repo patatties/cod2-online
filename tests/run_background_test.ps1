@@ -57,9 +57,10 @@
     replayexact retail client offscreen: the movement script (COD2O_BENCH_SCRIPT=moves: walk, strafe, turn, jump, crouch,
                prone, zoom, shots, walls, mouse-like view changes) recorded at com_maxfps 60 and replayed at 30, 60, 125 (two loops), 250 and 0:
                every recorded usercmd run once by the server, same path, checkpoints and end pose; recorded at
-               com_maxfps 0 and replayed at 30; and the old time-based replay (COD2O_BENCH_REPLAY_TIMEBASED=1) as the
+               com_maxfps 0 and replayed at 30; a mounted machine gun (COD2O_BENCH_SCRIPT=turret) at 30, 125, 250 and 0,
+               and without the server-frame alignment as the counter-check; and the old time-based replay (COD2O_BENCH_REPLAY_TIMEBASED=1) as the
                counter-check: it must NOT follow the same path.
-    replayfile only with -ReplayRec <file.rec>: replays that recording at com_maxfps 60, 125 and 0, same path each time
+    replayfile only with -ReplayRec <file.rec>: replays that recording at com_maxfps 60, 125, 0, 30, 250 and 125 again, same path each time
                (and with the old time-based replay as the counter-check).
     recordstart retail client offscreen: '+recordstart wintest' from the main menu (own Toujane record server, menus,
                fixed start, record), recordstop by rcon, a second recording on the record server (wintest-2), a replay
@@ -472,13 +473,13 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: recordstart names ok \(letters/digits/-/_ only, max 40; peter1 taken twice -> peter1-3\)") "recordstart names: only letters/digits/-/_, an existing name gets -2, -3, ..."
     Check ($st.Log -match "self-test: recordstart rules ok \(main menu -> own server; own match with nobody else, any map \(Peter's Toujane match: client 8, server 1, local 1, own record server 0, other players 0\) -> restart as the record server; record server -> back to the start; remote server, other players -> refused; fixed start only on the own listen server with nobody else, on mp_toujane\)") "recordstart rules: main menu and the own match without other players (Peter's state) start; remote server and other players refused; the fixed start guard (no cheats on a remote server or with other players)"
     Check ($st.Log -match "self-test: bench time-based replay ok \(timeline 26 frames / 200 ms, a 0-delta frame dropped; attack presses 3 recorded -> 3 at 17 ms, 3 at 1 ms, 3 at 50 ms steps; double tap in one step -> press, release, press; ADS hold 88 ms -> 88 ms at 1 ms, \d+ ms at 17 ms steps; angles the short way round\)") "time-based replay: every press exactly once at any step size, holds keep their length, angles interpolate the short way round"
-    Check ($st.Log -match "self-test: bench record format ok \(frame line 16 fields, 16\.7 ms, serverTime delta 16, buttons 0x1001; version 2 header: duration, presses, shots, end pose; version 3: start pose \+ delta_angles; version 4: start state, ammo, frame line 19 fields with the server position\)") "recording format: frame line + version 2 header + version 3 start pose + version 4 start state and server positions"
-    Check ($st.Log -match "self-test: bench command-exact replay ok \(600 usercmds of a 60 fps recording once, in order, with their own time steps at 30/60/125/250/1000 fps and over 200 ms hitches; frames without a usercmd at 1000 fps \d+, most in one frame at 30 fps \d+; 3000 usercmds of a 1000 fps recording at 30 fps: most \d+; display between two usercmds interpolated\)") "command-exact replay: every recorded usercmd once, in order, with its own time step, at any frame rate"
+    Check ($st.Log -match "self-test: bench record format ok \(frame line 16 fields, 16\.7 ms, serverTime delta 16, buttons 0x1001; version 2 header: duration, presses, shots, end pose; version 3: start pose \+ delta_angles; version 4: start state, ammo, frame line 20 fields with the server position and server frame\)") "recording format: frame line + version 2 header + version 3 start pose + version 4 start state and server positions"
+    Check ($st.Log -match "self-test: bench command-exact replay ok \(600 usercmds of a 60 fps recording once, in order, with their own time steps and in their own server frames at 30/60/125/250/1000 fps and over 200 ms hitches; frames without a usercmd at 1000 fps \d+, most in one frame at 30 fps \d+; 3000 usercmds of a 1000 fps recording at 30 fps: most \d+; display between two usercmds interpolated\)") "command-exact replay: every recorded usercmd once, in order, with its own time step, at any frame rate"
     Check ($st.Log -match "self-test: bench movement script ok \(8 phases, \d+ ms\)") "movement script table"
-    Check ($st.Log -match "self-test: bench SV_ClientThink, CG_PredictPlayerState and MSG_WriteDeltaUsercmdKey call sites ok") "bench SV_ClientThink, CG_PredictPlayerState and MSG_WriteDeltaUsercmdKey call sites"
+    Check ($st.Log -match "self-test: bench SV_ClientThink, CG_PredictPlayerState, MSG_WriteDeltaUsercmdKey and G_RunFrame call sites ok") "bench SV_ClientThink, CG_PredictPlayerState, MSG_WriteDeltaUsercmdKey and G_RunFrame call sites"
     Check ($st.Log -match "self-test: bench usercmd wire ok \((\d+) packets through the engine's writer and reader: all exact with the first usercmd in full; the stock way changed (\d+)\)") "usercmds through the engine's own packet writer and reader: all exact with the first one in full ($($Matches[1]) packets; the stock way changed $($Matches[2]))"
     Check ($st.Log -match "self-test: bench fixed start hold ok \(movement, buttons and turning dropped, weapon kept; version 3 replay target: the recorded feet position and view yaw, hold angles from the recorded delta_angles\)") "fixed start hold: the player's movement, buttons and turning are dropped from the teleport to the run; a version 3 replay starts on the recorded pose"
-    Check ($st.Log -match "self-test: bench engine sites ok \(21 sites") "bench engine sites (server view, devmap/sv_cheats, centre line, ammo, poses, viewheight) have the expected bytes"
+    Check ($st.Log -match "self-test: bench engine sites ok \(24 sites") "bench engine sites (server view, devmap/sv_cheats, centre line, ammo, poses, viewheight) have the expected bytes"
     Check ($st.Log -match "self-test: bench CL_CreateCmd call site ok") "bench CL_CreateCmd call site"
     Check ($st.Log -notmatch "self-test: (bench|recordstart)[^\r\n]*wrong|self-test: bench engine sites: \d+ differ") "no bench/recordstart self-test failure"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
@@ -490,7 +491,7 @@ if (Want "selftest") {
         $st = Invoke-Game "home-selftest-retail" "" @{ COD2ONLINE_SELFTEST = "1"; COD2ONLINE_MODE = "steam" } -exeName "CoD2MP_s_retail.exe"
         Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "retail: all 364 Miles exports resolve"
         Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "retail: every patch site has the expected bytes"
-        Check ($st.Log -match "self-test: bench engine sites ok \(21 sites" -and $st.Log -match "self-test: bench command-exact replay ok" -and $st.Log -match "self-test: bench usercmd wire ok") "retail: bench engine sites, the command-exact replay and the usercmd wire self-tests"
+        Check ($st.Log -match "self-test: bench engine sites ok \(24 sites" -and $st.Log -match "self-test: bench command-exact replay ok" -and $st.Log -match "self-test: bench usercmd wire ok") "retail: bench engine sites, the command-exact replay and the usercmd wire self-tests"
         Check ($st.Log -match "mode: lan \(exe: retail 1\.3, COD2ONLINE_MODE=steam\)" -and $st.Log -match "COD2ONLINE_MODE=steam ignored") "retail exe is always lan (COD2ONLINE_MODE=steam ignored)"
         Check ($st.Log -match "self-test: ssefx code ok" -and $st.Log -match "self-test: ssefx equivalence ok" -and $st.Log -match "self-test: ssefx mutation test ok" -and $st.Log -notmatch "self-test: ssefx[^\r\n]*(wrong|differs)") "retail: the same 4 FX functions, SSE FX equivalence and mutation test"
         Show-Log $st.Log
@@ -1682,7 +1683,7 @@ elseif (Want "bench") {
     $recText = Get-Content (Join-Path $home1 "bench\rec1.rec") -Raw
     Check ($recText -match "(?m)^cod2o-bench-rec 4\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (4): map and fixed start"
     Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$" -and $recText -match "(?m)^startpose [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+ \d+ \d+\r?$") "rec1.rec header: duration, presses, shots, end pose + its server time, start pose + delta_angles"
-    Check ($recText -match "(?m)^startstate( [0-9a-f]{8}){25}\r?$" -and $recText -match "(?m)^ammo( \d+:\d+)+\r?$" -and $recText -match "(?m)^clip( \d+:\d+)+\r?$" -and $recText -match "(?m)^0 [\d.]+ [1-9]\d* ([-\d.]+ ){13}[-\d.]+ [-\d.]+ [-\d.]+\r?$") "rec1.rec version 4: start state, ammo and clips, first time step, server position on the frame lines"
+    Check ($recText -match "(?m)^startstate( [0-9a-f]{8}){25}\r?$" -and $recText -match "(?m)^ammo( \d+:\d+)+\r?$" -and $recText -match "(?m)^clip( \d+:\d+)+\r?$" -and $recText -match "(?m)^0 [\d.]+ [1-9]\d* ([-\d.]+ ){13}[-\d.]+ [-\d.]+ [-\d.]+ -?\d+\r?$") "rec1.rec version 4: start state, ammo and clips, first time step, server position and server frame on the frame lines"
     $recM = [regex]::Match($r.Log, "bench: recording rec1: ([\d.]+) s wall, (\d+) ms server time, (\d+) frames \((\d+) the server ran\), attack presses (\d+), shots (-?\d+), end server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view yaw ([-\d.]+) pitch ([-\d.]+)")
     $recShots = if ($recM.Success) { [int]$recM.Groups[6].Value } else { -1 }
     $recPresses = if ($recM.Success) { [int]$recM.Groups[5].Value } else { -1 }
@@ -1729,7 +1730,7 @@ elseif (Want "bench") {
             Check ($sh -eq $shRec -and $sh -eq $recShots -and $sh -ge 1) "$cn fired as many shots as the recording ($sh vs $shRec, ammo count)"
             Check ($dist -lt 0.5 -and $dyaw -lt 0.05 -and $dpitch -lt 0.05) "$cn ends where the recording ended (same server time): $dist units (limit 0.5), yaw diff $dyaw deg, pitch diff $dpitch deg"
         }
-        $ex = [regex]::Match($r2.Log, "bench: replay loop 1: the server ran (\d+) of (\d+) recorded usercmds: 0 different, 0 missing, 0 not recorded, [^\r\n]*largest distance from the recorded path ([\d.]+) units")
+        $ex = [regex]::Match($r2.Log, "bench: replay loop 1: the server ran (\d+) of (\d+) recorded usercmds: 0 different, 0 missing, 0 not recorded, 0 in another server frame, [^\r\n]*largest distance from the recorded path ([\d.]+) units")
         Check ($ex.Success -and $ex.Groups[1].Value -eq $ex.Groups[2].Value -and [double]$ex.Groups[3].Value -lt 0.5) "${cn}: the server ran exactly the recorded usercmds on the recorded path: $(if ($ex.Success) { $ex.Value.Substring(7) })"
         $ej = Get-Content (Join-Path $TestRoot "home-bench-$cn\bench\bench-win1-$cn.json") -Raw | ConvertFrom-Json
         Check ($ej.mode -eq "replay" -and $ej.phases.Count -eq 1 -and $ej.phases[0].name -eq "replay" -and $ej.total.frames -eq $ej.phases[0].frames) "$cn JSON: one 'replay' phase"
@@ -1743,7 +1744,7 @@ elseif (Want "bench") {
 function Get-ReplayRow($log, [string]$name, [string]$fps) {
     $sm = [regex]::Match($log, "bench: replay summary: [^,]+, \d+ loop\(s\), (command-exact|time-based), avg ([\d.]+) fps, [^\r\n]*attack presses (\d+) \(recorded (\d+)\), shots (-?\d+) \(recorded (-?\d+)\), end pose ([\d.]+) units")
     $end = [regex]::Match($log, "bench: replay loop 1 end pose at (\d+) ms \(the recording's end\): server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view yaw ([-\d.]+) pitch ([-\d.]+)")
-    $ran = [regex]::Match($log, "bench: replay loop 1: the server ran (\d+) of (\d+) recorded usercmds: (\d+) different, (\d+) missing, (\d+) not recorded, [^\r\n]*due (\d+) / (\d+), most in one frame (\d+); picture between two usercmds: a new position in (\d+) of (\d+) walking frames")
+    $ran = [regex]::Match($log, "bench: replay loop 1: the server ran (\d+) of (\d+) recorded usercmds: (\d+) different, (\d+) missing, (\d+) not recorded, [^\r\n]*due (\d+) / (\d+), most in one frame (\d+), run right before a server frame \d+; picture between two usercmds: a new position in (\d+) of (\d+) walking frames")
     $dev = [regex]::Match($log, "bench: replay loop 1[: ][^\r\n]*largest distance from the recorded path ([\d.]+) units")
     $cps = @([regex]::Matches($log, "bench: replay loop 1 checkpoint (\d+) s \(\d+ ms\): server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\)[^\r\n;]*(?:; recorded \([^)]*\): ([\d.]+) units)?"))
     return [pscustomobject]@{
@@ -1752,7 +1753,7 @@ function Get-ReplayRow($log, [string]$name, [string]$fps) {
         EndDist = if ($sm.Success) { [double]$sm.Groups[7].Value } else { 1e9 }
         Presses = $sm.Groups[3].Value; RecPresses = $sm.Groups[4].Value; Shots = $sm.Groups[5].Value; RecShots = $sm.Groups[6].Value
         Ran = $ran.Groups[1].Value; Recorded = $ran.Groups[2].Value
-        Exact = $ran.Success -and $ran.Groups[1].Value -eq $ran.Groups[2].Value -and ($ran.Groups[3].Value + $ran.Groups[4].Value + $ran.Groups[5].Value) -eq "000"
+        Exact = $ran.Success -and $ran.Groups[1].Value -eq $ran.Groups[2].Value -and ($ran.Groups[3].Value + $ran.Groups[4].Value + $ran.Groups[5].Value) -eq "000" -and $log -match "bench: replay loop 1: [^\r\n]*, 0 in another server frame, "
         Idle = $ran.Groups[6].Value; Busy = $ran.Groups[7].Value; Most = $ran.Groups[8].Value
         Moved = $ran.Groups[9].Value; Moving = $ran.Groups[10].Value
         PathMax = if ($dev.Success) { [double]$dev.Groups[1].Value } else { -1 }
@@ -1773,15 +1774,15 @@ if ((Want "replayexact") -and -not $script:haveRetail) { Skip "replayexact ($Ret
 elseif (Want "replayexact") {
     $savedTimeout = $TimeoutSec; $TimeoutSec = 240
     $rxBase = "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set cod2o_fpslog 0 +set net_port 28980 +set rcon_password cod2otest +map mp_toujane"
-    function Invoke-MovesRecord([string]$name, [int]$fps) {
-        Write-Host "== replayexact: movement script recorded at com_maxfps $fps ($name)"
-        $e = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH = "1"; COD2O_BENCH_SCRIPT = "moves"; COD2O_BENCH_TAG = $name; COD2O_BENCH_RECORD = $name; COD2O_BENCH_QUIT = "1" }
+    function Invoke-MovesRecord([string]$name, [int]$fps, [string]$script = "moves") {
+        Write-Host "== replayexact: $script script recorded at com_maxfps $fps ($name)"
+        $e = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH = "1"; COD2O_BENCH_SCRIPT = $script; COD2O_BENCH_TAG = $name; COD2O_BENCH_RECORD = $name; COD2O_BENCH_QUIT = "1" }
         $r = Invoke-Game "home-rx-$name" "$rxBase +set com_maxfps $fps" $e "cod2otest" -exeName "CoD2MP_s_retail.exe"
         Check ($r.Result -eq "exit:0") "$name recorded and quit by itself ($($r.Result))"
         $f = Join-Path $r.Home "bench\$name.rec"
         $t = if (Test-Path $f) { Get-Content $f -Raw } else { "" }
         Check ($r.Log -match "bench: recording ${name}: 0 of (\d+) usercmds reached the server changed") "${name}: the server got every usercmd as the client made it ($($Matches[1]))"
-        Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] bench: (recording|recorded|fixed start check|phase m_\w+ pose|moves|the player is not)|error" })
+        Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] bench: (recording|recorded|fixed start check|phase [mt]_\w+ pose|moves|turret|the player is not)|error" })
         return $t
     }
     function Invoke-Replay([string]$recName, [string]$recText, [string]$run, [int]$fps, $extraEnv) {
@@ -1800,7 +1801,7 @@ elseif (Want "replayexact") {
     $fwd = @($fr | ForEach-Object { [int]$_[10] } | Sort-Object -Unique); $rgt = @($fr | ForEach-Object { [int]$_[11] } | Sort-Object -Unique)
     $yaw = $fr | ForEach-Object { [double]$_[4] } | Measure-Object -Minimum -Maximum
     $pitch = $fr | ForEach-Object { [double]$_[3] } | Measure-Object -Minimum -Maximum
-    $zz = $fr | Where-Object { $_.Count -eq 19 } | ForEach-Object { [double]$_[18] } | Measure-Object -Minimum -Maximum
+    $zz = $fr | Where-Object { $_.Count -eq 20 } | ForEach-Object { [double]$_[18] } | Measure-Object -Minimum -Maximum
     Check ($fr.Count -gt 1500 -and $fwd.Count -ge 3 -and $rgt.Count -ge 3 -and ($orButtons -band 0x1001) -eq 0x1001 -and $pitch.Maximum - $pitch.Minimum -gt 10) "moves60: $($fr.Count) usercmds, forward $($fwd -join '/'), right $($rgt -join '/'), buttons used 0x$('{0:X}' -f $orButtons), view yaw $([math]::Round($yaw.Minimum)) .. $([math]::Round($yaw.Maximum)), pitch $([math]::Round($pitch.Minimum)) .. $([math]::Round($pitch.Maximum)), server height $($zz.Minimum) .. $($zz.Maximum)"
     $rows = @()
     foreach ($fps in 30, 60, 125, 250, 0) {
@@ -1813,7 +1814,7 @@ elseif (Want "replayexact") {
         Check ($w.Presses -eq $w.RecPresses -and $w.Shots -eq $w.RecShots -and [int]$w.Shots -ge 2) "com_maxfps ${fps}: attack presses $($w.Presses) (recorded $($w.RecPresses)), shots $($w.Shots) (recorded $($w.RecShots))"
         if ($fps -eq 250 -or $fps -eq 0) { Check ([int]$w.Moving -gt 1000 -and [int]$w.Moved -ge 0.99 * [int]$w.Moving) "com_maxfps ${fps}: the picture moves in the frames between two usercmds too ($($w.Moved) of $($w.Moving) walking frames have a new position)" }
         if ($fps -eq 125) {
-            $l2 = [regex]::Match($r.Log, "bench: replay loop 2: the server ran (\d+) of \1 recorded usercmds: 0 different, 0 missing, 0 not recorded, [^\r\n]*largest distance from the recorded path ([\d.]+) units")
+            $l2 = [regex]::Match($r.Log, "bench: replay loop 2: the server ran (\d+) of \1 recorded usercmds: 0 different, 0 missing, 0 not recorded, 0 in another server frame, [^\r\n]*largest distance from the recorded path ([\d.]+) units")
             Check ($l2.Success -and [double]$l2.Groups[2].Value -lt 0.5) "loop 2 follows the same path: $(if ($l2.Success) { $l2.Groups[2].Value + ' units at most' })"
         }
     }
@@ -1831,6 +1832,31 @@ elseif (Want "replayexact") {
     }
     $worst = ($mut | ForEach-Object { $_.PathMax } | Measure-Object -Minimum).Minimum
     Check ($worst -gt 0.5) "counter-check: without the command-exact replay every run leaves the recorded path (at least $worst units)"
+    # a mounted machine gun: there the server's game frames (20 per second) move the player, not only his usercmds. The
+    # same usercmds give the same path only between the same server frames
+    $gun = Invoke-MovesRecord "gun60" 60 "turret"
+    $gz = @($gun -split "`n" | Where-Object { $_ -match "^\d+ " } | ForEach-Object { , ($_.Trim() -split " ") } | Where-Object { $_.Count -eq 20 })
+    $jump = 0
+    for ($i = 1; $i -lt $gz.Count; $i++) {
+        $d = Get-Dist3 @([double]$gz[$i][16], [double]$gz[$i][17], [double]$gz[$i][18]) @([double]$gz[$i - 1][16], [double]$gz[$i - 1][17], [double]$gz[$i - 1][18])
+        if ([int]$gz[$i][10] -eq 0 -and [int]$gz[$i][11] -eq 0) { $jump = [math]::Max($jump, $d) }
+    }
+    Check ($gz.Count -gt 300 -and $jump -gt 2) "gun60: $($gz.Count) usercmds; the gun moved the player without movement input (up to $([math]::Round($jump, 1)) units in one usercmd)"
+    foreach ($fps in 30, 125, 250, 0) {
+        $x = if ($fps -eq 125) { @{ COD2O_BENCH_REPLAY_LOOPS = "4" } } else { @{} }
+        $r = Invoke-Replay "gun60" $gun "gun$fps" $fps $x
+        $w = Get-ReplayRow $r.Log "exact, mounted gun" "$fps"
+        $rows += $w
+        Check ($w.Ok -and $w.Exact -and $w.EndDist -lt 0.5 -and $w.PathMax -ge 0 -and $w.PathMax -lt 0.5 -and $w.Presses -eq $w.RecPresses) "mounted gun, com_maxfps ${fps}: $($w.Ran) of $($w.Recorded) usercmds, all in their own server frame, end pose $($w.EndDist) units, path at most $($w.PathMax) units"
+        if ($fps -eq 125) {
+            $dev = @([regex]::Matches($r.Log, "bench: replay loop [2-4]: the server ran (\d+) of \1 recorded usercmds: 0 different, 0 missing, 0 not recorded, 0 in another server frame, [^\r\n]*largest distance from the recorded path ([\d.]+) units") | ForEach-Object { [double]$_.Groups[2].Value })
+            Check ($dev.Count -eq 3 -and ($dev | Measure-Object -Maximum).Maximum -lt 0.5) "mounted gun, loops 2-4: the same path ($($dev -join ', ') units at most)"
+        }
+    }
+    $r = Invoke-Replay "gun60" $gun "gunfree125" 125 @{ COD2O_BENCH_REPLAY_FREE_FRAMES = "1"; COD2O_BENCH_REPLAY_LOOPS = "4" }
+    $fm = @([regex]::Matches($r.Log, "bench: replay loop \d: the server ran (\d+) of \1 recorded usercmds: 0 different, 0 missing, 0 not recorded, (\d+) in another server frame, [^\r\n]*largest distance from the recorded path ([\d.]+) units"))
+    $fo = @($fm | ForEach-Object { [int]$_.Groups[2].Value }); $fd = @($fm | ForEach-Object { [double]$_.Groups[3].Value })
+    Check ($fm.Count -eq 4 -and ($fo | Measure-Object -Minimum).Minimum -gt 0 -and ($fd | Measure-Object -Maximum).Maximum -gt 0.5) "counter-check: the same usercmds not held to their server frames (COD2O_BENCH_REPLAY_FREE_FRAMES=1) leave the path: $($fd -join ', ') units ($($fo -join ', ') usercmds in another server frame)"
     Show-ReplayRows $rows
     $TimeoutSec = $savedTimeout
 }
@@ -1841,11 +1867,11 @@ elseif ($Mode -eq "replayfile") {
     $savedTimeout = $TimeoutSec; $TimeoutSec = 300
     $rn = [IO.Path]::GetFileNameWithoutExtension($ReplayRec)
     $rt = [IO.File]::ReadAllText($ReplayRec)
-    function Invoke-FileReplay([int]$fps, [string]$kind) {
+    function Invoke-FileReplay([int]$fps, [string]$kind, [int]$n = 0) {
         Write-Host "== replayfile: $rn at com_maxfps $fps ($kind)"
         $e = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = $rn; COD2O_BENCH_TAG = "$rn-$kind-$fps"; COD2O_BENCH_QUIT = "1" }
         if ($kind -eq "timebased") { $e["COD2O_BENCH_REPLAY_TIMEBASED"] = "1" }
-        return Invoke-Game "home-rf-$kind$fps" "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set cod2o_fpslog 0 +set net_port 28981 +set rcon_password cod2otest +map mp_toujane +set com_maxfps $fps" $e "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\$rn.rec" = $rt }
+        return Invoke-Game "home-rf-$kind$fps-$n" "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set cod2o_fpslog 0 +set net_port 28981 +set rcon_password cod2otest +map mp_toujane +set com_maxfps $fps" $e "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\$rn.rec" = $rt }
     }
     # end poses and checkpoints of the runs, at most this far from the first run's
     function Get-Spread($rows) {
@@ -1858,22 +1884,24 @@ elseif ($Mode -eq "replayfile") {
         return @([math]::Round($e, 3), [math]::Round($c, 3))
     }
     $rows = @(); $old = @()
-    foreach ($fps in 60, 125, 0) {
-        $r = Invoke-FileReplay $fps "exact"
+    # 125 twice: how the server's frames fall between the usercmds differs per run, not only per frame rate
+    $n = 0
+    foreach ($fps in 60, 125, 0, 30, 250, 125) {
+        $r = Invoke-FileReplay $fps "exact" (++$n)
         Check ($r.Result -eq "exit:0") "$rn at com_maxfps $fps ran and quit by itself ($($r.Result))"
         $w = Get-ReplayRow $r.Log $rn "$fps"
         $rows += $w
         Check ($w.Ok -and $w.Exact -and $w.Presses -eq $w.RecPresses) "com_maxfps ${fps}: the server ran exactly the recorded usercmds ($($w.Ran) of $($w.Recorded)), attack presses $($w.Presses) (recorded $($w.RecPresses)), shots $($w.Shots) (recorded $($w.RecShots))"
         Show-Log ($r.Log -split "`n" | Where-Object { $_ -match $replayLogLines })
     }
-    foreach ($fps in 60, 125, 0) {
+    foreach ($fps in 60, 125) {
         $r = Invoke-FileReplay $fps "timebased"
         $w = Get-ReplayRow $r.Log $rn "$fps"
         $old += $w
         Check ($r.Result -eq "exit:0" -and $w.Ok) "counter-check: the old time-based replay of $rn at com_maxfps $fps ran"
     }
     $sp = Get-Spread $rows; $so = Get-Spread $old
-    Check ($sp[0] -lt 0.5 -and $sp[1] -lt 0.5) "$rn takes the same path at com_maxfps 60, 125 and 0: end poses at most $($sp[0]) units apart, $($rows[0].CpPos.Count) checkpoints at most $($sp[1]) units apart (limit 0.5)"
+    Check ($sp[0] -lt 0.5 -and $sp[1] -lt 0.5) "$rn takes the same path at com_maxfps 60, 125, 0, 30, 250 and 125 again: end poses at most $($sp[0]) units apart, $($rows[0].CpPos.Count) checkpoints at most $($sp[1]) units apart (limit 0.5)"
     Check ($so[0] -lt 1e8 -and ($so[0] -gt 0.5 -or $so[1] -gt 0.5)) "counter-check: the old replay does not: end poses up to $($so[0]) units apart, checkpoints up to $($so[1]) units apart"
     foreach ($w in $rows + $old) { Write-Host "  | $rn com_maxfps $($w.MaxFps) (avg $($w.AvgFps) fps): end pose ($($w.End -join ' ')), $($w.EndDist) units from the recorded end, presses $($w.Presses)/$($w.RecPresses), shots $($w.Shots)/$($w.RecShots), $(if ($w.Ran) { 'command-exact, usercmds ' + $w.Ran + '/' + $w.Recorded } else { 'time-based (opt-out)' })" }
     $TimeoutSec = $savedTimeout
@@ -1964,7 +1992,7 @@ elseif (Want "recordstart") {
     Check ($r2.Log -match "bench: replay: loop 1/2 played" -and $r2.Log -match "bench: replay: loop 2/2, fixed start re-applied" -and $r2.Log -match "bench: replay: loop 2/2 start" -and $r2.Log -match "bench: replay: loop 2/2 played" -and $r2.Log -match "bench: replay: input done \(2 loops\)") "two loops, the fixed start re-applied before the second"
     $rsum = [regex]::Match($r2.Log, "\] (bench: replay summary: wintest, 2 loop\(s\), command-exact, [^\r\n]+)")
     Check ($rsum.Success -and $rsum.Value -match "attack presses (\d+) \(recorded \1\)" -and $rsum.Value -match "\(at the recording's end time\)") "replay summary: $(if ($rsum.Success) { $rsum.Groups[1].Value })"
-    $lx = [regex]::Matches($r2.Log, "bench: replay loop (\d): the server ran (\d+) of \2 recorded usercmds: 0 different, 0 missing, 0 not recorded, [^\r\n]*largest distance from the recorded path ([\d.]+) units")
+    $lx = [regex]::Matches($r2.Log, "bench: replay loop (\d): the server ran (\d+) of \2 recorded usercmds: 0 different, 0 missing, 0 not recorded, 0 in another server frame, [^\r\n]*largest distance from the recorded path ([\d.]+) units")
     Check ($lx.Count -eq 2 -and [double]$lx[0].Groups[3].Value -lt 0.5 -and [double]$lx[1].Groups[3].Value -lt 0.5) "both loops: exactly the recorded usercmds on the recorded path ($(($lx | ForEach-Object { $_.Groups[3].Value }) -join ' and ') units at most)"
     Show-Log ($r2.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay start|replay starts|replay loop|replay: (input done|loop)|replay end pose|loaded|sv_cheats|fixed start)|error" })
 
@@ -1974,7 +2002,7 @@ elseif (Want "recordstart") {
     # usercmd yaw 0 + 2275 = 12.5 deg). A version 2 copy (no startpose line) still replays from the nominal fixed start.
     # What the older mod versions wrote: no start state, no ammo, no server positions, no first time step.
     $v3Text = [regex]::Replace($recText, "(?m)^(startstate|ammo|clip) [^\r\n]*\r?\n", "")
-    $v3Text = [regex]::Replace($v3Text, "(?m)^(\d+ (?:[-\d.]+ ){14}[-\d.]+) [-\d.]+ [-\d.]+ [-\d.]+(\r?)$", '$1$2')
+    $v3Text = [regex]::Replace($v3Text, "(?m)^(\d+ (?:[-\d.]+ ){14}[-\d.]+) [-\d.]+ [-\d.]+ [-\d.]+ -?\d+(\r?)$", '$1$2')
     $v3Text = [regex]::Replace($v3Text, "(?m)^0 ([\d.]+) \d+ ", '0 $1 0 ')
     $v3Text = [regex]::Replace($v3Text, "(?m)^cod2o-bench-rec 4", "cod2o-bench-rec 3")
     $movedText = [regex]::Replace($v3Text, "(?m)^startpose [^\r\n]*", "startpose 993.20 1630.20 156.00 0.00 12.50 0.00 0 2275 0")

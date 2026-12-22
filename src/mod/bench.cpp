@@ -42,10 +42,13 @@
 //                                  start is re-applied before every loop).
 //   COD2O_BENCH=1 + COD2O_BENCH_RECORD=tag records the scripted bench's own usercmd stream (the test does this and
 //   replays it). COD2O_BENCH_SCRIPT=moves runs the movement script (walk, strafe, jump, crouch, prone, zoom, shots,
-//   walls; kMoves) instead of the benchmark phases: input for the replay tests.
+//   walls; kMoves) and =turret a mounted machine gun (kTurret) instead of the benchmark phases: input for the replay
+//   tests.
 //   COD2O_BENCH_REPLAY_TIMEBASED=1 diagnosis only: the old replay (one command per render frame with the input in
 //                                  effect at that time, ReplayCursor), which does not follow the same path at every
 //                                  frame rate.
+//   COD2O_BENCH_REPLAY_FREE_FRAMES=1 diagnosis only: the recorded usercmds, but not held to the server frames of the
+//                                  recording.
 //
 // Optional: COD2O_BENCH_SETTLE_MS (default 3000), COD2O_BENCH_QUIT=1 quits the game when the run is done,
 // COD2O_BENCH_SHOTS=1 back-buffer screenshots per key phase (auto in COD2ONLINE_TESTMODE=1).
@@ -58,6 +61,7 @@
 // Nothing of this is enabled without the environment variables or a console command: no frame observer, no input
 // hook, no log lines, no files.
 #include <windows.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,6 +118,14 @@ constexpr uintptr_t VAR_CG_PREDICTED_PS = 0x01513C44; // playerState_t cg.predic
 // one" test. Every command a client gets run on the server goes through here.
 constexpr uintptr_t SITE_SV_CLIENTTHINK = 0x004562E2;
 constexpr uintptr_t FN_SV_CLIENTTHINK   = 0x00456010;
+// SV_Frame's loop (0x0045C860): sv.timeResidual -= 50, svs.time += 50, then this call (no arguments) runs one game frame:
+// G_RunFrame (0x004FD1B0) sets level.time to svs.time. Usercmds run between the frames, from the packets the server reads
+// at the start of every engine frame (before SV_Frame).
+constexpr uintptr_t SITE_SV_GAMEFRAME = 0x0045C884;
+constexpr uintptr_t FN_SV_GAMEFRAME   = 0x0045C1D0;
+constexpr uintptr_t VAR_SVS_TIME      = 0x00D35704;   // int
+constexpr uintptr_t VAR_LEVEL_TIME    = 0x0193A96C;   // int level.time: the last game frame that has run
+constexpr uintptr_t FN_BG_HASWEAPON   = 0x004F1EE0;   // eax = playerState_t*, edx = weapon index -> al
 
 // CG_BoldGameMessage (text in ecx): the centre line iprintlnbold shows ('g' server command -> CG_ServerCommand 0x4D1C90).
 // Called on the client, so it also works on someone else's server. It reads its duration dvar (registered with the
@@ -211,6 +223,18 @@ static const PhaseDef kMoves[] = {
      {{2000, "+gostand", ""}, {2100, "-gostand", ""}}, false},
 };
 constexpr int MOVES_COUNT = (int)(sizeof(kMoves) / sizeof(kMoves[0]));
+
+// COD2O_BENCH_SCRIPT=turret: mount the machine gun Peter used in `peter1`, turn and fire it, get off and walk
+// away (7 s). On a mounted gun the server's game frames place the player, not the usercmds.
+constexpr float TURRET_X = 2191.54f, TURRET_Y = 2438.09f, TURRET_Z = 64.50f, TURRET_YAW = -138.27f;   // feet
+static const PhaseDef kTurret[] = {
+    {"t_gun", 4000, {NULL}, {"-attack", NULL}, 0, 8,
+     {{50, "+lookdown", ""}, {260, "-lookdown", ""}, {500, "+activate", "bench: turret: on"}, {580, "-activate", ""},
+      {1200, "+attack", "bench: turret: burst"}, {2400, "-attack", ""}, {3400, "+activate", "bench: turret: off"},
+      {3500, "-activate", ""}}, true},
+    {"t_away", 3000, {"+moveleft", NULL}, {"-moveleft", "-forward", NULL}, 0, 1, {{250, "+forward", ""}}, false},
+};
+constexpr int TURRET_COUNT = (int)(sizeof(kTurret) / sizeof(kTurret[0]));
 
 // What a mouse adds to the view during the movement script: `ms` into the script, moving for 450 ms, still for 250 ms.
 static void mouseOffset(double ms, float* pitch, float* yaw) {
@@ -520,7 +544,8 @@ static void cbuf(const char* fmt, ...) {
 // own sv_cheats pointer, the dvar set routine Dvar_SetString runs (source 0: no latch, no console line; used for
 // g_gametype), getammocount's ammo/clip arrays, ps.origin and ps.viewheight in setviewpos, delta_angles/pers.cmd in
 // SetClientViewAngle, SV_UserMove's "only newer serverTimes run" test, the client's centre line
-// (CG_BoldGameMessage), and the usercmd ring and packet writer the replay sends through. Checked once on first use (and in the self-test); on any other exe build recordstart and the
+// (CG_BoldGameMessage), the usercmd ring and packet writer the replay sends through, and the
+// server's frame loop. Checked once on first use (and in the self-test); on any other exe build recordstart and the
 // fixed start refuse instead of guessing.
 struct EngineSite { const char* what; uintptr_t addr; const char* bytes; size_t len; };
 static const EngineSite kEngineSites[] = {
@@ -548,6 +573,9 @@ static const EngineSite kEngineSites[] = {
     {"CL_CreateNewCommands cl.cmds", 0x00408BE7, "\x8B\xFD\x6B\xFF\x1C\x81\xC7\x2C\xFE\x9C\x00", 11},
     {"CL_WritePacket", 0x00408E80, "\x83\xEC\x54\xA1\x78\x1B\x9A\x01", 8},
     {"CL_WritePacket cl.cmdNumber", 0x00408FE7, "\x8B\x1D\x2C\x0C\x9D\x00", 6},
+    {"SV_Frame svs.time", 0x0045C866, "\xA1\x04\x57\xD3\x00\x2B\xCE\x03\xC6", 9},
+    {"G_RunFrame level.time", 0x004FD1C7, "\x8B\xC8\xA3\x6C\xA9\x93\x01", 7},
+    {"SV_UserMove weapon test", 0x004561F9, "\x8B\xC6\xE8\xE0\xBC\x09\x00", 7},
 };
 constexpr int ENGINE_SITE_COUNT = (int)(sizeof(kEngineSites) / sizeof(kEngineSites[0]));
 
@@ -555,6 +583,7 @@ constexpr int ENGINE_SITE_COUNT = (int)(sizeof(kEngineSites) / sizeof(kEngineSit
 constexpr uintptr_t GC_PS_ORIGIN = 0x14;      // vec3 ps.origin (server position, feet)
 constexpr uintptr_t GC_DELTA_ANGLES = 0x54;   // int[3] ps.delta_angles
 constexpr uintptr_t GC_PS_WEAPON = 0xd4;      // int ps.weapon
+constexpr uintptr_t GC_PS_OFFHAND = 0xd0;     // int ps.offHandIndex
 constexpr uintptr_t GC_VIEWHEIGHT = 0xf8;     // float ps.viewheight (setviewpos puts the feet at z - viewheight)
 constexpr uintptr_t GC_AMMO = 0x144;          // int[128] ps.ammo (by ammo index)
 constexpr uintptr_t GC_AMMOCLIP = 0x344;      // int[128] ps.ammoclip (by clip index)
@@ -1030,8 +1059,9 @@ static bool sendFixedStart() {
 //   startstate <25 hex words>: the player state fields of kStartFields, raw 32 bits each, right before the server ran the
 //   first recorded usercmd;
 //   ammo / clip <index>:<count> ...: the non-zero ammo and clip counts at that moment;
-//   frame lines: serverTime_delta_ms of frame 0 = the time step of the first usercmd, and three more fields: the
-//   server's player position (feet) after it ran that usercmd (absent when it did not run it: a frame with delta 0).
+//   frame lines: serverTime_delta_ms of frame 0 = the time step of the first usercmd, and four more fields: the
+//   server's player position (feet) after it ran that usercmd, and the server frame it ran in (level.time then, in ms
+//   relative to the serverTime of the first usercmd). Absent when the server did not run it: a frame with delta 0.
 //   Frames the server had not run yet when the recording was stopped are not written; `end` is the state after the last
 //   frame.
 constexpr int REC_VERSION = 4;
@@ -1064,7 +1094,8 @@ struct RecFrame {
     int fwd, right;
     int b8, b9, b1a, b1b;
     float s[3];          // version 4: server position (feet) after the server ran this usercmd
-    bool haveS;
+    int lv;              // version 4: level.time when it ran, relative to the first usercmd's serverTime
+    bool haveS;          // s and lv are known
 };
 
 struct RecInfo {
@@ -1128,15 +1159,15 @@ static void formatRecFrame(char* out, size_t cap, int i, const RecFrame& r) {
     int n = _snprintf_s(out, cap, _TRUNCATE, "%d %.3f %d %.4f %.4f %.4f %d %d %d %d %d %d %d %d %d %d", i, r.dtMs, r.sdt,
                         r.vpitch, r.vyaw, r.vroll, r.a[0], r.a[1], r.a[2], r.buttons, r.fwd, r.right, r.b8, r.b9, r.b1a,
                         r.b1b);
-    if (r.haveS && n > 0) _snprintf_s(out + n, cap - n, _TRUNCATE, " %.4f %.4f %.4f", r.s[0], r.s[1], r.s[2]);
+    if (r.haveS && n > 0) _snprintf_s(out + n, cap - n, _TRUNCATE, " %.4f %.4f %.4f %d", r.s[0], r.s[1], r.s[2], r.lv);
 }
 static bool parseRecFrame(const char* line, RecFrame& r) {
     r = RecFrame{};
     int idx = 0;
-    int n = sscanf_s(line, "%d %f %d %f %f %f %d %d %d %d %d %d %d %d %d %d %f %f %f", &idx, &r.dtMs, &r.sdt, &r.vpitch,
+    int n = sscanf_s(line, "%d %f %d %f %f %f %d %d %d %d %d %d %d %d %d %d %f %f %f %d", &idx, &r.dtMs, &r.sdt, &r.vpitch,
                      &r.vyaw, &r.vroll, &r.a[0], &r.a[1], &r.a[2], &r.buttons, &r.fwd, &r.right, &r.b8, &r.b9, &r.b1a,
-                     &r.b1b, &r.s[0], &r.s[1], &r.s[2]);
-    r.haveS = n == 19;
+                     &r.b1b, &r.s[0], &r.s[1], &r.s[2], &r.lv);
+    r.haveS = n == 20;
     return n >= 16;
 }
 
@@ -1247,7 +1278,7 @@ static bool writeRec(const char* tag, const RecInfo& info) {
     }
     fprintf(f, "frames %d\n", (int)g_rec.size());
     fprintf(f, "# i dt_ms serverTime_delta_ms viewPitch viewYaw viewRoll cmdA0 cmdA1 cmdA2 buttons fwd right b8 b9 b1a b1b "
-               "serverX serverY serverZ\n");
+               "serverX serverY serverZ serverFrame\n");
     for (size_t i = 0; i < g_rec.size(); i++) {
         char fl[384];
         formatRecFrame(fl, sizeof(fl), (int)i, g_rec[i]);
@@ -1299,8 +1330,19 @@ static bool readRec(const char* tag, int* outCount) {
 // covers the server time (t[k-1], t[k]].
 struct PlayFrame {
     int t;
+    int lv;              // the server frame the server runs it in (level.time, relative like t)
     RecFrame f;
 };
+
+// The server frame of a usercmd in a recording that does not say (version 1 to 3): as on a listen server, where the
+// client's clock stays just behind the server's (SERVER_LEAD_MS), on a fixed grid, so it is the same in every replay.
+constexpr int SERVER_FRAME_MS = 50;   // sv_fps 20
+constexpr int SERVER_LEAD_MS = 5;
+static int assumedServerFrame(int t) {
+    int k = (t + SERVER_LEAD_MS) / SERVER_FRAME_MS;
+    if (k * SERVER_FRAME_MS < t + SERVER_LEAD_MS) k++;
+    return k * SERVER_FRAME_MS;
+}
 
 static void buildPlayback(const std::vector<RecFrame>& rec, std::vector<PlayFrame>& out) {
     out.clear();
@@ -1313,6 +1355,7 @@ static void buildPlayback(const std::vector<RecFrame>& rec, std::vector<PlayFram
         PlayFrame p;
         p.t = t;
         p.f = rec[i];
+        p.lv = p.f.haveS ? p.f.lv : assumedServerFrame(t);
         out.push_back(p);
     }
 }
@@ -1455,15 +1498,47 @@ struct ReplayCursor {
 //
 // A client frame sends all commands whose serverTime its own serverTime ("clock") has reached: none on a fast frame,
 // several on a slow one.
+//
+// The game frames of the server (every 50 ms: G_RunFrame) move the player too: a mounted machine gun puts the player behind it,
+// damage slows the player down. So the commands also have to fall between the same server frames as in the recording: a command
+// is only sent once its server frame (lv) has run, and right before the server runs its next frame (beforeServerFrame)
+// it first runs the ones that belong before it. base lies on the server's frame grid (pickBase).
 constexpr int EXACT_MAX_PER_FRAME = 96;   // the rest goes out on the next frame (a hitch: the engine limits a listen
                                           // server's frame to 200 ms); below the 128 slots of cl.cmds
 constexpr int EXACT_PER_PACKET = 16;      // with cl_packetdup 1 a packet repeats the previous one: 2 x 16 = the 32
                                           // commands CL_WritePacket sends at most
 
-static int dueCommands(const std::vector<PlayFrame>& play, int next, int base, int clock) {
+static int dueCommands(const std::vector<PlayFrame>& play, int next, int base, int clock, int level) {
     int n = 0;
-    while (next + n < (int)play.size() && n < EXACT_MAX_PER_FRAME && base + play[next + n].t <= clock) n++;
+    while (next + n < (int)play.size() && n < EXACT_MAX_PER_FRAME && base + play[next + n].t <= clock &&
+           base + play[next + n].lv <= level)
+        n++;
     return n;
+}
+
+// Length of a server frame in the recording: the smallest step between two server frames (0: only one).
+static int recordedFrameMs(const std::vector<PlayFrame>& play) {
+    int ms = 0;
+    for (size_t i = 1; i < play.size(); i++) {
+        int d = play[i].lv - play[i - 1].lv;
+        if (d > 0 && (!ms || d < ms)) ms = d;
+    }
+    return ms;
+}
+
+// The commands from `next` on that the server must run before its frame `level`.
+static int dueBeforeFrame(const std::vector<PlayFrame>& play, int next, int base, int level) {
+    int n = 0;
+    while (next + n < (int)play.size() && base + play[next + n].lv < level) n++;
+    return n;
+}
+
+// serverTime of recorded command 0: newer than the last command sent, with its server frame on the server's grid, and not
+// before the frame that has run last (`level`).
+static int pickBase(int lastSent, int level, int lv0, int frameMs) {
+    int g = level;
+    while (g - lv0 <= lastSent) g += frameMs;
+    return g - lv0;
 }
 
 static UserCmd recordedCommand(const RecFrame& f, int serverTime) {
@@ -1484,7 +1559,7 @@ static UserCmd recordedCommand(const RecFrame& f, int serverTime) {
 // render frame's own time, with the view between the two recorded views. Only for the client prediction, never sent.
 static UserCmd displayCommand(const std::vector<PlayFrame>& play, int next, int base, int clock, float view[3]) {
     const RecFrame& f = play[next].f;
-    UserCmd c = recordedCommand(f, clock);
+    UserCmd c = recordedCommand(f, (std::min)(clock, base + play[next].t));
     view[0] = f.vpitch; view[1] = f.vyaw; view[2] = f.vroll;
     if (next > 0) {
         const RecFrame& p = play[next - 1].f;
@@ -1499,6 +1574,19 @@ static UserCmd displayCommand(const std::vector<PlayFrame>& play, int next, int 
     return c;
 }
 
+// Everything the picture needs beyond the commands sent: the ones whose time has come but that wait for their server
+// frame, and the one that covers this moment, cut off. Returns the number of commands. The limit leaves most of the 128
+// slots of cl.cmds to the commands the prediction starts from; only a 1000 fps recording could reach it.
+constexpr int DISPLAY_MAX = 32;
+static int displayCommands(const std::vector<PlayFrame>& play, int next, int base, int clock, UserCmd out[DISPLAY_MAX],
+                           float view[3]) {
+    int n = 0;
+    for (; next + 1 < (int)play.size() && n + 1 < DISPLAY_MAX && base + play[next].t < clock; next++)
+        out[n++] = recordedCommand(play[next].f, base + play[next].t);
+    out[n++] = displayCommand(play, next, base, clock, view);
+    return n;
+}
+
 // The same command as far as the network carries it (MSG_WriteDeltaUsercmdKey 0x444B10: 19 button bits, 16-bit angles,
 // movement as -127 / 0 / 127). `ownWeapon`: SV_UserMove puts the current weapon in when the player does not have the one
 // in the command.
@@ -1509,6 +1597,18 @@ static bool sameCommand(const UserCmd& got, const RecFrame& f, int ownWeapon) {
     return (got.buttons & 0x7ffff) == (f.buttons & 0x7ffff) && wireMove(got.forwardmove) == wireMove(f.fwd) &&
            wireMove(got.rightmove) == wireMove(f.right) &&
            ((got.b8 & 0x7f) == (f.b8 & 0x7f) || got.b8 == ownWeapon);
+}
+
+// What the server gets when `c` has gone over the network.
+static UserCmd receivedCommand(UserCmd c) {
+    c.buttons &= 0x7ffff;
+    c.b8 &= 0x7f;
+    c.b9 &= 0x7f;
+    c.b10 = c.b11 = c.b1a = c.b1b = 0;
+    for (int i = 0; i < 3; i++) c.angles[i] &= 0xffff;
+    c.forwardmove = (int8_t)wireMove(c.forwardmove);
+    c.rightmove = (int8_t)wireMove(c.rightmove);
+    return c;
 }
 
 // A delta base for `to` with which every field goes over the wire in full, so the reader's own base does not matter
@@ -1664,13 +1764,16 @@ static double g_loopWallStartMs = 0;
 static double g_loopBaseMs = 0;          // server ms of the finished loops (per-second lines)
 // command-exact replay
 static bool g_exact = true;              // false: COD2O_BENCH_REPLAY_TIMEBASED=1 (diagnosis)
+static bool g_exServerFrames = true;     // false: COD2O_BENCH_REPLAY_FREE_FRAMES=1 (diagnosis)
 static int g_exBase = 0;                 // serverTime of recorded command 0 in this loop
 static int g_exNext = 0;                 // the next command to send
+static int g_serverFrameMs = SERVER_FRAME_MS;   // 1000 / sv_fps of the running server
+static int g_exBeforeFrame = 0;          // commands run right before a server frame (beforeServerFrame)
 static double g_exAllSentMs = 0;         // QPC ms when the last one was sent
 static int g_exIdleFrames = 0, g_exBusyFrames = 0, g_exMaxPerFrame = 0;   // client frames with 0 / 1+ commands due
 static UserCmd g_exOut = {};             // what CL_CreateNewCommands copies into the ring
-static bool g_dispValid = false;         // a display-only command for this frame's prediction
-static UserCmd g_dispCmd = {};
+static UserCmd g_dispCmds[DISPLAY_MAX] = {};   // the commands for the next prediction only (displayCommands)
+static int g_dispCount = 0;
 static int g_dispMoving = 0, g_dispMoved = 0;   // drawn between two usercmds while walking / with a new position
 static float g_dispLastPos[3] = {};
 static ReplayOut g_lastOut = {};
@@ -1743,6 +1846,7 @@ struct RunCheck {            // one replay loop, seen by the server
     int loop, base;          // base: serverTime of the recording's time 0
     int next;                // command-exact: the recorded command expected next
     int ran, different, missing, foreign, presses;
+    int otherFrame;          // ran in another server frame than in the recording
     bool prevAttack, haveLast;
     int lastAt;
     ServerPose last;
@@ -1862,10 +1966,11 @@ static void logRun(const RunCheck& r) {
                     r.maxDev, r.maxDevAt);
     if (g_exact)
         log_info("bench: replay loop %d: the server ran %d of %d recorded usercmds: %d different, %d missing, %d not "
-                 "recorded, %d attack presses; client frames with 0 / 1+ usercmds due %d / %d, most in one frame %d; "
-                 "picture between two usercmds: a new position in %d of %d walking frames%s",
-                 r.loop, r.ran, (int)g_play.size(), r.different, r.missing, r.foreign, r.presses, g_exIdleFrames,
-                 g_exBusyFrames, g_exMaxPerFrame, g_dispMoved, g_dispMoving, path);
+                 "recorded, %d in another server frame, %d attack presses; client frames with 0 / 1+ usercmds due %d / %d, "
+                 "most in one frame %d, run right before a server frame %d; picture between two usercmds: a new position "
+                 "in %d of %d walking frames%s",
+                 r.loop, r.ran, (int)g_play.size(), r.different, r.missing, r.foreign, r.otherFrame, r.presses,
+                 g_exIdleFrames, g_exBusyFrames, g_exMaxPerFrame, g_exBeforeFrame, g_dispMoved, g_dispMoving, path);
     else
         log_info("bench: replay loop %d (time-based): the server ran %d usercmds, recorded %d%s", r.loop, r.ran,
                  (int)g_play.size(), path);
@@ -1888,6 +1993,10 @@ static void replayServerRan(const char* gc, const UserCmd& c, int ownWeapon, con
                               c.rightmove, c.b8, *(const int*)gc - r.base, f.buttons, f.a[0] & 0xffff, f.a[1] & 0xffff,
                               f.a[2] & 0xffff, f.fwd, f.right, f.b8);
             }
+            const int lv = *(const int*)VAR_LEVEL_TIME - r.base;
+            if (lv != g_play[r.next].lv && ++r.otherFrame <= 5 && g_exServerFrames)
+                log_error("bench: replay: usercmd %d at %d ms ran in server frame %d ms, recorded %d ms", r.next, at, lv,
+                          g_play[r.next].lv);
             r.next++;
         } else if (++r.foreign <= 5) {
             log_error("bench: replay: the server ran a usercmd at %d ms that is not in the recording", at);
@@ -2006,6 +2115,7 @@ static void __cdecl serverAfterCmd() {
         f.b8 = g_svCmd.b8;
     }
     memcpy(f.s, p.origin, sizeof(f.s));
+    f.lv = *(const int*)VAR_LEVEL_TIME - g_recTimes[0];
     f.haveS = true;
     g_recLastPose = p;
     g_recLastPoseHave = true;
@@ -2053,6 +2163,27 @@ static void engineReadCmd(WireMsg* m, int key, const UserCmd* from, UserCmd* to)
     }
 }
 
+// The server runs `cmd` for `client` (SV_ClientThink with our hook around it).
+static uintptr_t g_origGameFrame = 0;
+static void runServerCommand(const char* client, const UserCmd* cmd) {
+    __asm {
+        mov eax, cmd
+        mov ecx, client
+        call svClientThinkThunk
+    }
+}
+static bool hasWeapon(const char* ps, int weapon) {   // BG_... 0x004F1EE0
+    const uintptr_t fn = FN_BG_HASWEAPON;
+    uint8_t has = 0;
+    __asm {
+        mov eax, ps
+        mov edx, weapon
+        call dword ptr [fn]
+        mov has, al
+    }
+    return has != 0;
+}
+
 // ---- the packet: the first command in full (CL_WritePacket call-site hook)
 static uintptr_t g_origWriteCmd = 0;
 static int g_wireFull = 0;               // recording, or a command-exact replay (set by onUserCmd before the packet)
@@ -2082,18 +2213,19 @@ __declspec(naked) static void writeCmdThunk() {
 }
 
 // ---- the client's prediction: the picture at the render frame's own time (CG_DrawActiveFrame call-site hook)
-// The packet of this frame is already written when the prediction runs, so the display-only command is only in the ring
-// for the prediction: the slot gets its old command back (the engine reads it for its "connection interrupted" test).
+// The packet of this frame is already written when the prediction runs, so the display-only commands are only in the ring
+// for the prediction: the slots get their old commands back (the engine reads it for its "connection interrupted" test).
 static uintptr_t g_origCgPredict = 0;
-static bool g_dispPushed = false;
-static UserCmd g_dispSaved = {};
+static int g_dispPushed = 0;
+static UserCmd g_dispSaved[DISPLAY_MAX] = {};
 static void __cdecl predictBefore() {
-    g_dispPushed = g_dispValid;
-    if (!g_dispValid) return;
-    g_dispValid = false;
-    UserCmd& slot = ((UserCmd*)VAR_CL_CMDS)[++*(int*)VAR_CL_CMDNUMBER & (CMD_RING - 1)];
-    g_dispSaved = slot;
-    slot = g_dispCmd;
+    g_dispPushed = g_dispCount;
+    g_dispCount = 0;
+    for (int i = 0; i < g_dispPushed; i++) {
+        UserCmd& slot = ((UserCmd*)VAR_CL_CMDS)[++*(int*)VAR_CL_CMDNUMBER & (CMD_RING - 1)];
+        g_dispSaved[i] = slot;
+        slot = g_dispCmds[i];
+    }
 }
 static void __cdecl predictAfter() {
     const char* ps = (const char*)VAR_CG_PREDICTED_PS;
@@ -2102,14 +2234,13 @@ static void __cdecl predictAfter() {
     bool moved = memcmp(pos, g_dispLastPos, sizeof(g_dispLastPos)) != 0;
     memcpy(g_dispLastPos, pos, sizeof(g_dispLastPos));
     if (!g_dispPushed) return;
-    g_dispPushed = false;
     if (hypotf(vel[0], vel[1]) > 20.0f) {
         g_dispMoving++;
         if (moved) g_dispMoved++;
     }
     int& number = *(int*)VAR_CL_CMDNUMBER;
-    ((UserCmd*)VAR_CL_CMDS)[number & (CMD_RING - 1)] = g_dispSaved;
-    number--;
+    for (; g_dispPushed > 0; g_dispPushed--, number--)
+        ((UserCmd*)VAR_CL_CMDS)[number & (CMD_RING - 1)] = g_dispSaved[g_dispPushed - 1];
 }
 __declspec(naked) static void cgPredictThunk() {
     __asm {
@@ -2154,6 +2285,61 @@ static void finishReplayLoop(double wallMs, int gameMs, int presses) {
     log_info("bench: replay: loop %d/%d, fixed start re-applied", g_replayLoop + 1, g_replayLoops);
 }
 
+// The next recorded command, about to go out.
+static UserCmd takeRecorded() {
+    const PlayFrame& pf = g_play[g_exNext];
+    UserCmd c = recordedCommand(pf.f, g_exBase + pf.t);
+    g_lastSentTime = c.serverTime;
+    ReplayOut o = {};
+    o.buttons = pf.f.buttons; o.fwd = pf.f.fwd; o.right = pf.f.right;
+    o.view[0] = pf.f.vpitch; o.view[1] = pf.f.vyaw; o.view[2] = pf.f.vroll;
+    logReplayOut(o, g_exNext == 0, pf.t / 1000.0);
+    if ((o.buttons & 1) && !(g_haveLastOut && (g_lastOut.buttons & 1)))
+        log_info("bench: replay: fire press %d at %.2f s", ++g_loopPresses, pf.t / 1000.0);
+    g_lastOut = o;
+    g_haveLastOut = true;
+    if (++g_exNext == (int)g_play.size()) g_exAllSentMs = lastQpcMs();
+    return c;
+}
+
+// Right before the server runs its next game frame (svs.time is already the new time, level.time still the last one):
+// the recorded commands that ran before this frame and have not been sent yet. They go into the client's ring like the
+// others (the client predicts from it, and the next packet repeats them: the server skips what it has run), and the
+// server runs them here the way SV_UserMove does.
+static void __cdecl beforeServerFrame() {
+    int& svsTime = *(int*)VAR_SVS_TIME;
+    const int level = *(const int*)VAR_LEVEL_TIME, frame = svsTime;
+    if (frame - level > 0 && frame - level <= 1000) g_serverFrameMs = frame - level;
+    if (g_mode != M_REPLAY || g_state != ST_RUN || !g_exact || !g_exServerFrames || !g_tickStarted ||
+        g_replayPaused || g_replayInputDone)
+        return;
+    int due = dueBeforeFrame(g_play, g_exNext, g_exBase, frame);
+    if (!due) return;
+    char* gc = (char*)hostGclient();
+    const char* client = *(const char* const*)VAR_SVS_CLIENTS + (size_t)g_hostClient * CLIENT_T_SIZE;
+    if (!gc) return;
+    svsTime = level;
+    for (; due > 0; due--) {
+        UserCmd c = takeRecorded();
+        ((UserCmd*)VAR_CL_CMDS)[++*(int*)VAR_CL_CMDNUMBER & (CMD_RING - 1)] = c;
+        c = receivedCommand(c);
+        if (!hasWeapon(gc, c.b8)) c.b8 = (uint8_t)*(const int*)(gc + GC_PS_WEAPON);
+        if (!hasWeapon(gc, c.b9)) c.b9 = (uint8_t)*(const int*)(gc + GC_PS_OFFHAND);
+        runServerCommand(client, &c);
+        g_exBeforeFrame++;
+    }
+    svsTime = frame;
+}
+// Naked call-site hook on SV_Frame's call that runs a game frame (0x0045C884, no arguments).
+__declspec(naked) static void gameFrameThunk() {
+    __asm {
+        pushad
+        call beforeServerFrame
+        popad
+        jmp dword ptr [g_origGameFrame]
+    }
+}
+
 // One client frame of the command-exact replay: CL_CreateNewCommands has taken the next slot of cl.cmds
 // (cl.cmdNumber++) and made a command at the frame's serverTime; it copies what we return into that slot.
 static void exactApply(UserCmd* cmd) {
@@ -2162,15 +2348,21 @@ static void exactApply(UserCmd* cmd) {
     UserCmd* ring = (UserCmd*)VAR_CL_CMDS;
     if (!g_tickStarted) {
         g_tickStarted = true;
-        g_exBase = g_lastSentTime + firstStepMs(g_play, g_recInfo.version);
+        g_exBase = g_exServerFrames ? pickBase(g_lastSentTime, *(const int*)VAR_LEVEL_TIME, g_play[0].lv, g_serverFrameMs)
+                                    : g_lastSentTime + firstStepMs(g_play, g_recInfo.version);
         g_exNext = 0;
-        g_exIdleFrames = g_exBusyFrames = g_exMaxPerFrame = 0;
+        g_exIdleFrames = g_exBusyFrames = g_exMaxPerFrame = g_exBeforeFrame = 0;
         g_dispMoving = g_dispMoved = 0;
         g_loopPresses = 0;
         g_loopWallStartMs = lastQpcMs();
         armRun(g_exBase);
+        const int frameMs = recordedFrameMs(g_play);
+        if (frameMs && frameMs != g_serverFrameMs)
+            log_error("bench: replay: this server runs a frame every %d ms, the recording's every %d ms (sv_fps differs): "
+                      "the path will not be the recorded one", g_serverFrameMs, frameMs);
     }
-    const int due = dueCommands(g_play, g_exNext, g_exBase, clock);
+    const int due = dueCommands(g_play, g_exNext, g_exBase, clock,
+                                g_exServerFrames ? *(const int*)VAR_LEVEL_TIME : INT_MAX);
     if (due == 0) {
         // nothing to send: the slot keeps its old command and the number goes back, so the packet of this frame only
         // repeats commands the server has already run
@@ -2180,31 +2372,22 @@ static void exactApply(UserCmd* cmd) {
     } else {
         g_exBusyFrames++;
         g_exMaxPerFrame = (std::max)(g_exMaxPerFrame, due);
-        for (int i = 0; i < due; i++, g_exNext++) {
-            const PlayFrame& pf = g_play[g_exNext];
-            UserCmd c = recordedCommand(pf.f, g_exBase + pf.t);
+        for (int i = 0; i < due; i++) {
+            UserCmd c = takeRecorded();
             if (i == 0) g_exOut = c;
             else number++;
             ring[number & (CMD_RING - 1)] = c;
-            g_lastSentTime = c.serverTime;
-            ReplayOut o = {};
-            o.buttons = pf.f.buttons; o.fwd = pf.f.fwd; o.right = pf.f.right;
-            o.view[0] = pf.f.vpitch; o.view[1] = pf.f.vyaw; o.view[2] = pf.f.vroll;
-            logReplayOut(o, g_exNext == 0, pf.t / 1000.0);
-            if ((o.buttons & 1) && !(g_haveLastOut && (g_lastOut.buttons & 1)))
-                log_info("bench: replay: fire press %d at %.2f s", ++g_loopPresses, pf.t / 1000.0);
-            g_lastOut = o;
-            g_haveLastOut = true;
             if ((i + 1) % EXACT_PER_PACKET == 0 && i + 1 < due) ((void(__cdecl*)())FN_CL_WRITEPACKET)();
         }
-        if (g_exNext == total) g_exAllSentMs = lastQpcMs();
     }
     g_thunkCmd = &g_exOut;
     g_replayClockMs = g_loopBaseMs + (std::min)((std::max)(clock - g_exBase, 0), g_play.back().t);
     if (g_exNext < total) {
         float view[3];
-        g_dispCmd = displayCommand(g_play, g_exNext, g_exBase, clock, view);
-        g_dispValid = clock > g_lastSentTime;
+        g_dispCount = 0;
+        if (clock > g_lastSentTime && (g_exNext > 0 || clock > g_exBase - firstStepMs(g_play, g_recInfo.version)))
+            g_dispCount = displayCommands(g_play, g_exNext, g_exBase, clock, g_dispCmds, view);
+        else displayCommand(g_play, g_exNext, g_exBase, clock, view);
         setViewAngles(view[0], view[1], view[2]);
         return;
     }
@@ -2264,7 +2447,7 @@ static bool holdActive() {
 
 static void onUserCmd(UserCmd* cmd) {
     if (!cmd) return;
-    g_dispValid = false;
+    g_dispCount = 0;
     g_wireFull = (g_state == ST_SETTLE || g_state == ST_RUN) && (g_recordEnabled || (g_mode == M_REPLAY && g_exact));
     if (holdActive()) {
         if (g_testSettleInput) {   // tests only: what a player walking, firing and turning would put into the usercmd
@@ -2323,10 +2506,12 @@ static bool ensureInputHook() {
                    patch::call("CG_PredictPlayerState (bench replay view)", SITE_CG_PREDICT, (void*)cgPredictThunk,
                                FN_CG_PREDICT, &g_origCgPredict) &&
                    patch::call("MSG_WriteDeltaUsercmdKey (bench full usercmds)", SITE_CL_WRITECMD, (void*)writeCmdThunk,
-                               FN_MSG_WRITECMD, &g_origWriteCmd);
+                               FN_MSG_WRITECMD, &g_origWriteCmd) &&
+                   patch::call("G_RunFrame (bench server frames)", SITE_SV_GAMEFRAME, (void*)gameFrameThunk,
+                               FN_SV_GAMEFRAME, &g_origGameFrame);
     if (!g_exactHooks)
-        log_error("bench: SV_ClientThink / CG_PredictPlayerState / MSG_WriteDeltaUsercmdKey call sites not patched; "
-                  "replays are not command-exact");
+        log_error("bench: SV_ClientThink / CG_PredictPlayerState / MSG_WriteDeltaUsercmdKey / G_RunFrame call sites not "
+                  "patched; replays are not command-exact");
     return true;
 }
 
@@ -2477,10 +2662,11 @@ static bool writeJson(double settleMs, int swap, unsigned reqI, unsigned effI, i
                 c.haveDist ? c.yawDiff : -1.0, c.haveDist ? c.pitchDiff : -1.0);
         const RunCheck& r = g_run1;
         fprintf(f, "\"method\": \"%s\", \"recorded_usercmds\": %d, \"server_usercmds\": %d, \"usercmds_different\": %d, "
-                   "\"usercmds_missing\": %d, \"usercmds_not_recorded\": %d, \"max_path_distance\": %.3f, "
+                   "\"usercmds_missing\": %d, \"usercmds_not_recorded\": %d, \"usercmds_other_server_frame\": %d, "
+                   "\"max_path_distance\": %.3f, "
                    "\"end_ms\": %d, \"end_origin\": [%.3f, %.3f, %.3f], \"checkpoints\": [",
                 g_exact ? "command-exact" : "time-based", (int)g_play.size(), r.ran, g_exact ? r.different : -1,
-                g_exact ? r.missing : -1, g_exact ? r.foreign : -1, r.haveDev ? r.maxDev : -1.0, endAtMs(),
+                g_exact ? r.missing : -1, g_exact ? r.foreign : -1, g_exact ? r.otherFrame : -1, r.haveDev ? r.maxDev : -1.0, endAtMs(),
                 g_replayEndPose.origin[0], g_replayEndPose.origin[1], g_replayEndPose.origin[2]);
         bool firstCp = true;
         for (const Checkpoint& cp : g_checkpoints) {
@@ -2881,7 +3067,7 @@ static void benchFrame() {
         const PhaseDef& p = g_script[g_curPhase];
         g_phaseElapsedMs += dt;
         g_phaseFrameCount++;
-        if (g_script == kMoves) {
+        if (g_script != kPhases) {
             float p0, y0, p1, y1;
             mouseOffset(g_mouseMs, &p0, &y0);
             g_mouseMs += dt;
@@ -3009,7 +3195,7 @@ static void resetMeasurement() {
     g_run = RunCheck{};
     g_run1 = RunCheck{};
     g_ammoSnapHave = false;
-    g_dispValid = false;
+    g_dispCount = 0;
 }
 
 static void clearRecording() {
@@ -3193,6 +3379,11 @@ static bool activate(BenchMode mode, const std::string& tag, const std::string& 
     g_recStartHave = false;
     g_testSettleInput = envOne("COD2O_BENCH_TEST_SETTLE_INPUT");
     nominalTarget(g_target);
+    if (mode == M_SCRIPT && g_script == kTurret) {
+        RecInfo at = {};
+        at.start[0] = TURRET_X; at.start[1] = TURRET_Y; at.start[2] = TURRET_Z; at.start[4] = TURRET_YAW;
+        targetFromRecording(at, g_target);
+    }
     if (mode == M_REPLAY) {
         int n = 0;
         if (!readRec(recTag.c_str(), &n)) {
@@ -3215,6 +3406,10 @@ static bool activate(BenchMode mode, const std::string& tag, const std::string& 
     // the input hook also holds the player still during every fixed start
     if (!ensureInputHook()) { /* scripted bench still runs; no hold, record/replay input stays empty */ }
     g_exact = g_exactHooks && !envOne("COD2O_BENCH_REPLAY_TIMEBASED");
+    g_exServerFrames = !envOne("COD2O_BENCH_REPLAY_FREE_FRAMES");
+    if (mode == M_REPLAY && g_exact && !g_exServerFrames)
+        log_info("bench: this replay does not hold the usercmds to their server frames (COD2O_BENCH_REPLAY_FREE_FRAMES=1, "
+                 "diagnosis only): not the same path every time once the server moves the player (mounted gun, damage)");
     if (mode == M_REPLAY && !g_exact)
         log_info("bench: this replay is time-based (COD2O_BENCH_REPLAY_TIMEBASED=1, diagnosis only): not the same path at "
                  "every frame rate");
@@ -3393,9 +3588,13 @@ void install() {
     std::string rec;
     if (bench) {
         char script[16];
-        if (envStr("COD2O_BENCH_SCRIPT", script, sizeof(script)) && strcmp(script, "moves") == 0) {
+        if (!envStr("COD2O_BENCH_SCRIPT", script, sizeof(script))) script[0] = 0;
+        if (strcmp(script, "moves") == 0) {
             g_script = kMoves;
             g_scriptCount = MOVES_COUNT;
+        } else if (strcmp(script, "turret") == 0) {
+            g_script = kTurret;
+            g_scriptCount = TURRET_COUNT;
         }
         if (haveRec) sanitizeTag(recEnv, rec);
         activate(M_SCRIPT, tag, rec, false);
@@ -3454,42 +3653,60 @@ static void stPlay(const std::vector<PlayFrame>& play, int stepMs, int* presses,
     }
 }
 
-// Command-exact replay of a recording on a client with the given frame times (repeated): every recorded usercmd must come
-// out once, in order, with its own time step, never before its time and at most one client frame late (unless the
-// per-frame cap spreads a hitch). Returns "" or what is wrong.
-static std::string stExact(const std::vector<PlayFrame>& play, const std::vector<int>& frameMs, int* idle, int* most) {
-    const int start = 5000, step1 = firstStepMs(play, 4), base = start + step1;
-    int clock = start, next = 0, last = start;
-    *idle = 0;
-    *most = 0;
-    char err[128];
-    for (int i = 0; next < (int)play.size(); i++) {
+// Command-exact replay of a recording on a listen server with the given engine frame times (repeated), as the engine does
+// it: every frame the server reads the packet of the last one, runs its game frames (beforeServerFrame before each), then
+// the client makes its commands. `clockAhead`: the client's clock against the server's. Every recorded usercmd must be run
+// once, in order, with its own time step, in its own server frame. Returns "" or what is wrong.
+static std::string stExact(const std::vector<PlayFrame>& play, const std::vector<int>& frameMs, int clockAhead, int* idle,
+                           int* most, int* early) {
+    const int step1 = firstStepMs(play, 4);
+    int level = 5000, residual = 0, clock = level + clockAhead, next = 0, ran = 0, last = 0;
+    const int base = pickBase(clock, level, play[0].lv, SERVER_FRAME_MS);
+    if (base <= clock || base > clock + SERVER_FRAME_MS + 1) return "base not right after the last command of the hold";
+    std::vector<UserCmd> packet;
+    std::string err;
+    *idle = *most = *early = 0;
+    auto run = [&](const UserCmd& c) {
+        int want = ran ? play[ran].t - play[ran - 1].t : step1;
+        if (!ran) last = c.serverTime - step1;
+        if (c.serverTime - last != want || c.serverTime != base + play[ran].t || !sameCommand(c, play[ran].f, -1) ||
+            level != base + play[ran].lv) {
+            char b[160];
+            _snprintf_s(b, sizeof(b), _TRUNCATE, "usercmd %d: step %d (recorded %d), server frame %d (recorded %d)", ran,
+                        c.serverTime - last, want, level - base, play[ran].lv);
+            err = b;
+        }
+        last = c.serverTime;
+        ran++;
+    };
+    for (int i = 0; ran < (int)play.size(); i++) {
         if (i > 200000) return "does not end";
-        int prevClock = clock;
-        clock += frameMs[i % frameMs.size()];
-        int n = dueCommands(play, next, base, clock);
+        for (const UserCmd& c : packet) run(c);
+        packet.clear();
+        const int ms = frameMs[i % frameMs.size()];
+        for (residual += ms; residual >= SERVER_FRAME_MS; residual -= SERVER_FRAME_MS) {
+            for (int n = dueBeforeFrame(play, next, base, level + SERVER_FRAME_MS); n > 0; n--, next++, (*early)++)
+                run(recordedCommand(play[next].f, base + play[next].t));
+            level += SERVER_FRAME_MS;
+        }
+        if (!err.empty()) return err;
+        clock += ms;
+        int n = dueCommands(play, next, base, clock, level);
         if (!n) (*idle)++;
         *most = (std::max)(*most, n);
-        if (n < EXACT_MAX_PER_FRAME && next + n < (int)play.size() && base + play[next + n].t <= clock) return "due but not sent";
-        for (int k = 0; k < n; k++, next++) {
-            UserCmd c = recordedCommand(play[next].f, base + play[next].t);
-            int want = next ? play[next].t - play[next - 1].t : step1;
-            if (c.serverTime - last != want || c.serverTime > clock || !sameCommand(c, play[next].f, -1) ||
-                (c.serverTime <= prevClock && *most < EXACT_MAX_PER_FRAME)) {
-                _snprintf_s(err, sizeof(err), _TRUNCATE, "usercmd %d: step %d (recorded %d), %d ms before the clock", next,
-                            c.serverTime - last, want, clock - c.serverTime);
-                return err;
-            }
-            last = c.serverTime;
-        }
-        if (next < (int)play.size() && clock > last) {   // the picture: at the frame's own time, between two commands
+        for (; n > 0; n--, next++) packet.push_back(recordedCommand(play[next].f, base + play[next].t));
+        if (next < (int)play.size() && clock > base) {   // the picture: at the frame's own time, between two commands
             float view[3];
-            UserCmd d = displayCommand(play, next, base, clock, view);
-            if (d.serverTime != clock || d.buttons != play[next].f.buttons || d.forwardmove != (int8_t)play[next].f.fwd)
-                return "display command wrong";
+            UserCmd d[DISPLAY_MAX];
+            int k = displayCommands(play, next, base, clock, d, view), at = next + k - 1;
+            for (int j = 0; j < k; j++)
+                if (d[j].serverTime != (std::min)(clock, base + play[next + j].t) ||
+                    d[j].buttons != play[next + j].f.buttons || d[j].forwardmove != (int8_t)play[next + j].f.fwd)
+                    return "display command wrong";
+            if (d[k - 1].serverTime != clock && at + 1 < (int)play.size() && k < DISPLAY_MAX) return "the picture lags";
         }
     }
-    return "";
+    return err;
 }
 
 // Pure checks run in COD2ONLINE_SELFTEST=1 (inside DllMain, dry run): phase table, stats math, formatting, record
@@ -3590,6 +3807,7 @@ void selfTest() {
     RecFrame rs = r, back, back16;
     rs.haveS = true;
     rs.s[0] = 921.0f; rs.s[1] = -1646.5f; rs.s[2] = 156.125f;
+    rs.lv = -37;
     char rl4[384];
     formatRecFrame(rl4, sizeof(rl4), 7, rs);
     int ammoIn[AMMO_SLOTS] = {}, ammoOut[AMMO_SLOTS];
@@ -3602,12 +3820,12 @@ void selfTest() {
                 parseRecHeaderLine("ammo 3:50 9:6\n", &ver, &frames, h4) && parseRecHeaderLine("clip 3:5\n", &ver, &frames, h4) &&
                 h4.haveAmmo && h4.ammo[3] == 50 && h4.ammo[9] == 6 && h4.clip[3] == 5 && h4.clip[9] == 0 &&
                 memcmp(ammoIn, ammoOut, sizeof(ammoIn)) == 0 && parseRecFrame(rl4, back) && back.haveS &&
-                back.s[1] == -1646.5f && back.s[2] == 156.125f && back.buttons == 0x1001 && parseRecFrame(rl, back16) &&
+                back.s[1] == -1646.5f && back.s[2] == 156.125f && back.lv == -37 && back.buttons == 0x1001 && parseRecFrame(rl, back16) &&
                 !back16.haveS && back16.right == -127;
     if (recFmt && hdr && hdr3 && hdr4)
         log_info("self-test: bench record format ok (frame line 16 fields, %.1f ms, serverTime delta %d, buttons 0x%X; "
                  "version 2 header: duration, presses, shots, end pose; version 3: start pose + delta_angles; version 4: "
-                 "start state, ammo, frame line 19 fields with the server position)", dt, sdt, btn);
+                 "start state, ammo, frame line 20 fields with the server position and server frame)", dt, sdt, btn);
     else
         log_error("self-test: bench record format wrong: %s (header %d, version 3 %d, version 4 %d)", rl, hdr ? 1 : 0,
                   hdr3 ? 1 : 0, hdr4 ? 1 : 0);
@@ -3757,17 +3975,22 @@ void selfTest() {
     std::vector<PlayFrame> p60, p1000;
     buildPlayback(rec60, p60);
     buildPlayback(rec1000, p1000);
-    struct { const char* what; const std::vector<PlayFrame>* play; std::vector<int> frames; int idle, most; } cases[] = {
-        {"60 at 30 fps", &p60, {33, 34}, 0, 0},    {"60 at 60 fps", &p60, {17, 16, 17}, 0, 0},
-        {"60 at 125 fps", &p60, {8}, 0, 0},        {"60 at 250 fps", &p60, {4}, 0, 0},
-        {"60 at 1000 fps", &p60, {1}, 0, 0},       {"60 with 200 ms hitches", &p60, {8, 9, 200, 8}, 0, 0},
-        {"1000 at 30 fps", &p1000, {33, 34}, 0, 0}, {"1000 with 200 ms hitches", &p1000, {5, 200, 5, 5}, 0, 0},
+    struct { const char* what; const std::vector<PlayFrame>* play; std::vector<int> frames; int idle, most, early; } cases[] = {
+        {"60 at 30 fps", &p60, {33, 34}, 0, 0, 0},     {"60 at 60 fps", &p60, {17, 16, 17}, 0, 0, 0},
+        {"60 at 125 fps", &p60, {8}, 0, 0, 0},         {"60 at 250 fps", &p60, {4}, 0, 0, 0},
+        {"60 at 1000 fps", &p60, {1}, 0, 0, 0},        {"60 with 200 ms hitches", &p60, {8, 9, 200, 8}, 0, 0, 0},
+        {"1000 at 30 fps", &p1000, {33, 34}, 0, 0, 0}, {"1000 with 200 ms hitches", &p1000, {5, 200, 5, 5}, 0, 0, 0},
     };
     std::string exactWrong;
-    for (auto& c : cases) {
-        std::string e = stExact(*c.play, c.frames, &c.idle, &c.most);
-        if (!e.empty()) exactWrong += std::string(" ") + c.what + ": " + e + ";";
-    }
+    for (auto& c : cases)
+        // the client's clock against the server's; the counts are those of the last one, the usual difference
+        for (int ahead : {-90, -70, -60, -50, -30, -10, 0, 10, -(SERVER_FRAME_MS + SERVER_LEAD_MS)}) {
+            std::string e = stExact(*c.play, c.frames, ahead, &c.idle, &c.most, &c.early);
+            if (!e.empty()) {
+                exactWrong += std::string(" ") + c.what + ": " + e + ";";
+                break;
+            }
+        }
     float mv[3];
     UserCmd half = displayCommand(play, 2, 1000, 1012, mv);   // between the frames at 8 ms (yaw 4) and 16 ms (yaw 8)
     UserCmd wire = recordedCommand(play[5].f, 1);
@@ -3777,19 +4000,22 @@ void selfTest() {
     wire.angles[1]--;
     wire.b8 = 4;
     bool weaponSeen = !sameCommand(wire, play[5].f, -1) && sameCommand(wire, play[5].f, 4);
-    bool exactOk = exactWrong.empty() && p60.size() == 600 && cases[0].most >= 2 && cases[0].idle == 0 && cases[4].idle > 9000 &&
-                   cases[4].most == 1 && cases[6].most > 2 * EXACT_PER_PACKET && cases[7].most == EXACT_MAX_PER_FRAME &&
+    bool exactOk = exactWrong.empty() && p60.size() == 600 && cases[0].most >= 2 && cases[4].idle > 9000 &&
+                   cases[4].most == 1 && cases[6].most > EXACT_PER_PACKET && cases[5].early > 0 && cases[7].early > 0 &&
+                   assumedServerFrame(0) == 50 && assumedServerFrame(45) == 50 && assumedServerFrame(46) == 100 &&
+                   pickBase(4990, 5000, 13, 50) == 5037 && pickBase(4950, 5000, 13, 50) == 4987 &&
+                   recordedFrameMs(p60) == SERVER_FRAME_MS &&
                    half.serverTime == 1012 && half.angles[1] == 768 && fabs(mv[1] - 6.0f) < 1e-3f && same && angleSeen &&
                    weaponSeen && firstStepMs(p60, 3) == 17 && firstStepMs(p60, 4) == 16;
     if (exactOk)
         log_info("self-test: bench command-exact replay ok (600 usercmds of a 60 fps recording once, in order, with their own "
-                 "time steps at 30/60/125/250/1000 fps and over 200 ms hitches; frames without a usercmd at 1000 fps %d, most "
+                 "time steps and in their own server frames at 30/60/125/250/1000 fps and over 200 ms hitches; frames without a usercmd at 1000 fps %d, most "
                  "in one frame at 30 fps %d; 3000 usercmds of a 1000 fps recording at 30 fps: most %d; display between two "
                  "usercmds interpolated)", cases[4].idle, cases[0].most, cases[6].most);
     else
-        log_error("self-test: bench command-exact replay wrong (%d usercmds, 1000 fps idle %d most %d, 30 fps idle %d most %d, "
-                  "display %d %d %.3f, same %d %d %d)%s", (int)p60.size(), cases[4].idle, cases[4].most, cases[0].idle,
-                  cases[0].most, half.serverTime, half.angles[1], mv[1], same ? 1 : 0, angleSeen ? 1 : 0, weaponSeen ? 1 : 0,
+        log_error("self-test: bench command-exact replay wrong (%d usercmds, 1000 fps idle %d most %d, 30 fps most %d, hitch early %d, "
+                  "display %d %d %.3f, same %d %d %d)%s", (int)p60.size(), cases[4].idle, cases[4].most, cases[0].most,
+                  cases[5].early, half.serverTime, half.angles[1], mv[1], same ? 1 : 0, angleSeen ? 1 : 0, weaponSeen ? 1 : 0,
                   exactWrong.c_str());
 
     // the wire: the engine's own writer and reader (MSG_WriteDeltaUsercmdKey / MSG_ReadDeltaUsercmdKey) with another
@@ -3854,6 +4080,11 @@ void selfTest() {
                 (e && kMoves[i].events[e].atMs <= kMoves[i].events[e - 1].atMs))
                 movesOk = false;
     }
+    for (int i = 0; i < TURRET_COUNT; i++)
+        for (int e = 0; e < kTurret[i].eventCount; e++)
+            if (!kTurret[i].events[e].cmd || kTurret[i].events[e].atMs >= kTurret[i].durationMs ||
+                (e && kTurret[i].events[e].atMs <= kTurret[i].events[e - 1].atMs))
+                movesOk = false;
     if (movesOk) log_info("self-test: bench movement script ok (%d phases, %d ms)", MOVES_COUNT, movesMs);
     else log_error("self-test: bench movement script wrong");
 
@@ -3875,13 +4106,15 @@ void selfTest() {
                           FN_CG_PREDICT, &orig);
     bool wr = patch::call("MSG_WriteDeltaUsercmdKey (bench full usercmds)", SITE_CL_WRITECMD, (void*)writeCmdThunk,
                           FN_MSG_WRITECMD, &orig);
-    if (sv && pr && wr)
-        log_info("self-test: bench SV_ClientThink, CG_PredictPlayerState and MSG_WriteDeltaUsercmdKey call sites ok "
-                 "(0x%08X, 0x%08X, 0x%08X)", (unsigned)SITE_SV_CLIENTTHINK, (unsigned)SITE_CG_PREDICT,
-                 (unsigned)SITE_CL_WRITECMD);
+    bool gf = patch::call("G_RunFrame (bench server frames)", SITE_SV_GAMEFRAME, (void*)gameFrameThunk, FN_SV_GAMEFRAME,
+                          &orig);
+    if (sv && pr && wr && gf)
+        log_info("self-test: bench SV_ClientThink, CG_PredictPlayerState, MSG_WriteDeltaUsercmdKey and G_RunFrame call sites "
+                 "ok (0x%08X, 0x%08X, 0x%08X, 0x%08X)", (unsigned)SITE_SV_CLIENTTHINK, (unsigned)SITE_CG_PREDICT,
+                 (unsigned)SITE_CL_WRITECMD, (unsigned)SITE_SV_GAMEFRAME);
     else
-        log_error("self-test: bench SV_ClientThink / CG_PredictPlayerState / MSG_WriteDeltaUsercmdKey call sites unexpected "
-                  "(%d, %d, %d)", sv ? 1 : 0, pr ? 1 : 0, wr ? 1 : 0);
+        log_error("self-test: bench SV_ClientThink / CG_PredictPlayerState / MSG_WriteDeltaUsercmdKey / G_RunFrame call sites "
+                  "unexpected (%d, %d, %d, %d)", sv ? 1 : 0, pr ? 1 : 0, wr ? 1 : 0, gf ? 1 : 0);
 }
 
 }  // namespace mod_bench

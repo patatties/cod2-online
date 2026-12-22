@@ -226,7 +226,7 @@ variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2O_TESTMENU=1` (test hook: joins a team and spawns without input after `+map`, `testmenu:` lines in the log; src/mod/testmenu.cpp),
 `COD2O_MSVCRT_MEMSET=1|2|3` (opt-in workaround for Wine on macOS: patch the loaded `msvcrt.dll!memset` export to our own fill, 1 = rep stos / 2 = 4-byte stores / 3 = SSE2 16-byte `movdqa` stores; with counters and a `memset: <N> s, <calls> calls, <MB> MB zeroed, <ms> ms inside; top: <size> B x<count>, ...` line every 10 s while it is called, plus `; in progress: <n> call(s) (<size> B at <ptr>, <ms> ms)` (destination pointer and elapsed ms of the most recently started in-progress call) while a call is stuck inside a fill, and a one-time `memset: slow call, <size> B at <ptr>, still running after <ms> ms` line after 2 s; see docs/FIXES.md "Wine msvcrt memset redirect"; src/mod/msvcrt_memset.cpp),
 `COD2O_DEP_KEEP=0` (Wine only, default on: test/diagnostic opt-out that skips keeping DEP on under Wine, so DEP stays off and the old slow start-up comes back; logs `dep: skipped (COD2O_DEP_KEEP=0); DEP stays off under Wine`; on Windows nothing is called or logged, see docs/FIXES.md "Wine DEP kept on"; src/mod/wine_dep.cpp),
-`COD2O_BENCH=1` (scripted mp_toujane benchmark, tag `COD2O_BENCH_TAG` or timestamp, optional `COD2O_BENCH_QUIT=1`, `COD2O_BENCH_SETTLE_MS`, `COD2O_BENCH_SHOTS=1`), `COD2O_BENCH_RECORD=<tag>` (record the real usercmd stream until `recordstop` or `COD2O_BENCH_RECORD_SECONDS`), `COD2O_BENCH_REPLAY=<tag>` (+ optional `COD2O_BENCH_REPLAY_LOOPS`), test/diagnosis only: `COD2O_BENCH_SCRIPT=moves` (movement script instead of the phases) and `COD2O_BENCH_REPLAY_TIMEBASED=1` (the old time-based replay); the player's console commands are only `recordstart [name]` and `recordstop`; off without these (no frame hook attached). Files in `<home>\bench\`; see docs/BENCH.md and FIXES row 37; src/mod/bench.cpp)
+`COD2O_BENCH=1` (scripted mp_toujane benchmark, tag `COD2O_BENCH_TAG` or timestamp, optional `COD2O_BENCH_QUIT=1`, `COD2O_BENCH_SETTLE_MS`, `COD2O_BENCH_SHOTS=1`), `COD2O_BENCH_RECORD=<tag>` (record the real usercmd stream until `recordstop` or `COD2O_BENCH_RECORD_SECONDS`), `COD2O_BENCH_REPLAY=<tag>` (+ optional `COD2O_BENCH_REPLAY_LOOPS`), test/diagnosis only: `COD2O_BENCH_SCRIPT=moves` (movement script instead of the phases) or `=turret` (a mounted gun), `COD2O_BENCH_REPLAY_TIMEBASED=1` (the old time-based replay) and `COD2O_BENCH_REPLAY_FREE_FRAMES=1` (usercmds not held to their server frames); the player's console commands are only `recordstart [name]` and `recordstop`; off without these (no frame hook attached). Files in `<home>\bench\`; see docs/BENCH.md and FIXES row 37; src/mod/bench.cpp)
 
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
@@ -380,12 +380,18 @@ one it ran and calls `SV_ClientThink` (0x00456010, `eax` = usercmd, `ecx` = clie
 from `ps.commandTime` to it in steps of at most 66 ms, velocity rounded at the end of every step. There is no
 `pmove_fixed`. On the wire a usercmd is `serverTime`, 19 button bits, three 16-bit angles, forward/right as
 -127/0/127, weapon and offhand (0x00444B10): all of it is in the `.rec` since version 1.
+Between the packets `SV_Frame` (loop at 0x0045C860) runs the game frames: `svs.time` (0x00D35704) += 50, then `call
+0x0045C1D0` -> `G_RunFrame` (0x004FD1B0), which sets `level.time` (0x0193A96C). These move the player too (mounted
+turret, damage slowdown), so what a usercmd does also depends on the frame it runs in: on a listen server
+`level.time` is 6 to 57 ms ahead of the usercmd's `serverTime`, differently in every run.
 `exactApply` (from the `CL_CreateCmd` hook) sends the timeline of `buildPlayback` (frame 0 and every frame with a
-`serverTime` step > 0): `dueCommands` counts the commands whose time (`base + t`) the frame's `serverTime` has reached.
+`serverTime` step > 0): `dueCommands` counts the commands whose time (`base + t`) the frame's `serverTime` has reached and
+whose server frame (`base + lv`) has run.
 0 due: `cmdNumber--` and the slot keeps its old command. N due: the first one is returned, the others go into the next
 slots (`cmdNumber++` each), with a `CL_WritePacket` after every 16 so none falls outside the 32 of a packet (the
-engine limits a listen server's frame to 200 ms, so even a hitch stays inside the 1000 ms clamp). `base` = the
-`serverTime` of the last command of the hold + the first recorded step. Call-site hook 2, `SV_UserMove`'s call at
+engine limits a listen server's frame to 200 ms, so even a hitch stays inside the 1000 ms clamp). `base`
+(`pickBase`) = the first `serverTime` after the last command of the hold for which the recorded server frames lie on this
+server's 50 ms grid. Call-site hook 2, `SV_UserMove`'s call at
 0x004562E2 (`serverBeforeCmd` / `serverAfterCmd`): before a loop's first command `applyReplayStart` writes the start
 state (`kStartFields`, `ps.commandTime`, ammo/clips); after every command `replayServerRan` compares it with the
 recording and takes path distance, checkpoints and end pose; while recording it stores the server origin per command.
@@ -397,14 +403,18 @@ from `cl.snap.ps` (0x0096B684), but `SV_UserMove` (0x004561BE) builds its base f
 field equal to the client's base goes as one "unchanged" bit and the server keeps its own, different value (angles,
 the ADS button 0x1000), and the next usercmd inherits it. `fullSendBase` gives the writer a base that differs in every
 field, so all fields go in full and the server's base no longer matters; reader and protocol are unchanged. Normal play
-keeps the stock coding. `COD2O_BENCH_REPLAY_TIMEBASED=1` (diagnosis) uses the old `ReplayCursor` instead: one command per frame with the
+keeps the stock coding. Call-site hook 5, `SV_Frame`'s call at 0x0045C884 (`beforeServerFrame`): commands with
+`base + lv` before the new frame that were not sent yet go into the ring and are run right there through
+`SV_ClientThink` (as `SV_UserMove` would: wire precision, own weapon if the player lacks the one asked for, `svs.time`
+still the old one); the next packet repeats them and the server skips them. Version 1 to 3 files have no `lv`:
+`assumedServerFrame` (more than 5 ms ahead, fixed grid). `COD2O_BENCH_REPLAY_FREE_FRAMES=1` (diagnosis) leaves this out. `COD2O_BENCH_REPLAY_TIMEBASED=1` (diagnosis) uses the old `ReplayCursor` instead: one command per frame with the
 engine's `serverTime` and the input in effect then. The run is measured as one
 `replay` phase plus per-second lines and ends with `bench: replay summary: ...` (duration, server time, attack
 presses, shots, end pose distance and yaw/pitch difference vs the recording). Self-test
 (`mod_bench::selfTest`): phase table, stats math, formatting, record line + v2/v3/v4 header, the hold and the
 v3 replay target, the command release (every recorded usercmd once, in order, with its own step at 30-1000 fps and
-over 200 ms hitches), recording names, recordstart/fixed start rules (Peter's own-match state starts), the replay cursor (presses at 1/17/50 ms steps, double tap, hold length, angle
-wrap), the usercmd wire (engine writer and reader with different bases), the engine sites and the four hook sites. Tests: `-Mode bench`, `recordstart`, `replayexact`, `replayfile` in
+over 200 ms hitches, in its own server frame), recording names, recordstart/fixed start rules (Peter's own-match state starts), the replay cursor (presses at 1/17/50 ms steps, double tap, hold length, angle
+wrap), the usercmd wire (engine writer and reader with different bases), the engine sites and the five hook sites. Tests: `-Mode bench`, `recordstart`, `replayexact`, `replayfile` in
 `tests/run_background_test.ps1`. Full text: `docs/BENCH.md`.
 
 ## Log files (what to collect)

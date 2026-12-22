@@ -78,8 +78,9 @@ menus answer themselves.
 | `COD2O_BENCH_REPLAY_LOOPS=<n>` | repeat the replay n times (fixed start before every loop, default 1) |
 | `COD2O_BENCH_RECORD=<name>` | with `COD2O_BENCH=1`: also record the scripted run's input; alone: record from the fixed start until `recordstop` |
 | `COD2O_BENCH_RECORD_SECONDS=<n>` | stop such a recording after n seconds |
-| `COD2O_BENCH_SCRIPT=moves` | with `COD2O_BENCH=1`: the 31 s movement script instead of the phases (walk, strafe, turn, jump, crouch, prone, zoom, shots, walls, with mouse-like view changes): input for the replay tests, not a benchmark |
+| `COD2O_BENCH_SCRIPT=moves` | with `COD2O_BENCH=1`: the 31 s movement script instead of the phases (walk, strafe, turn, jump, crouch, prone, zoom, shots, walls, with mouse-like view changes): input for the replay tests, not a benchmark. `=turret`: 7 s on the machine gun `peter1` uses |
 | `COD2O_BENCH_REPLAY_TIMEBASED=1` | diagnosis only: the old time-based replay (below); never use it to compare performance |
+| `COD2O_BENCH_REPLAY_FREE_FRAMES=1` | diagnosis only: the recorded usercmds, not held to their server frames |
 
 ### Windows (offscreen test, background)
 
@@ -133,10 +134,16 @@ movement and weapon, whatever the frame rate:
   now and then runs a usercmd with an old view angle or button. In `peter1` that hit 5 to 10 of 5142 usercmds,
   different ones at every frame rate: enough to end 1612 units apart. Recording does the same, so a version 4 file
   holds what the server ran;
+* the usercmds fall between the same server frames as in the recording. The server also moves the player in its own
+  frames (every 50 ms): a mounted machine gun puts the player behind it, damage slows the player down. A usercmd is only sent once its
+  server frame has run, and right before the server runs its next frame it first runs the usercmds that belong before it.
+  The start of the replay waits up to 50 ms for the right point between two server frames. `sv_fps` must be the one of
+  the recording (20, the default; the log says so if it is not);
 * the server's first step starts from the recorded player state (below), so the first usercmd does what it did in the
   recording;
-* the picture stays smooth: for the client's own prediction only, a display command at the frame's own time is added
-  (the next recorded usercmd cut off at that moment, view angles interpolated). It is never sent.
+* the picture stays smooth: for the client's own prediction only, the usercmds that still wait for their server frame
+  and a display command at the frame's own time are added (the next recorded usercmd cut off at that moment, view angles
+  interpolated). They are never sent from there.
 
 Nothing the client computes gets into the usercmds: mouse, keys, gun kick and weapon choice are overwritten by the
 recorded values (the recorded angles already hold the recoil).
@@ -146,15 +153,15 @@ compares each one with the recording and follows the player:
 
 ```
 bench: replay loop 1 starts from the recorded player state: server origin (921.0000 1646.0000 156.1250), was (921.0000 1646.0000 156.1466), first step 16 ms
-bench: replay loop 1 checkpoint 5 s (5006 ms): server origin (1094.875 1676.395 156.125) view yaw -12.23 pitch -9.10; recorded (1094.875 1676.395 156.125): 0.000 units
-bench: replay loop 1 end pose at 31112 ms (the recording's end): server origin (271.125 2100.875 35.743) view yaw -140.15 pitch -5.39: 0.000 units from the recorded end
-bench: replay loop 1: the server ran 1942 of 1942 recorded usercmds: 0 different, 0 missing, 0 not recorded, 3 attack presses; client frames with 0 / 1+ usercmds due 48 / 1891, most in one frame 2; picture between two usercmds: a new position in 960 of 960 walking frames; largest distance from the recorded path 0.000 units (at 27478 ms)
-bench: replay summary: moves60, 1 loop(s), command-exact, avg 62.3 fps, com_maxfps 60: duration 31.13 s (recorded 31.11 s, +0.04%), server time 31112 ms (recorded 31112 ms), attack presses 3 (recorded 3), shots 3 (recorded 3), end pose 0.000 units from the recorded end (xy 0.000), yaw diff 0.00 deg, pitch diff 0.00 deg (at the recording's end time)
+bench: replay loop 1 checkpoint 5 s (5007 ms): server origin (1094.875 1676.395 156.125) view yaw -12.23 pitch -9.09; recorded (1094.875 1676.395 156.125): 0.000 units
+bench: replay loop 1 end pose at 31153 ms (the recording's end): server origin (271.125 2100.875 35.743) view yaw -140.45 pitch -6.19: 0.000 units from the recorded end
+bench: replay loop 1: the server ran 1945 of 1945 recorded usercmds: 0 different, 0 missing, 0 not recorded, 0 in another server frame, 3 attack presses; client frames with 0 / 1+ usercmds due 246 / 1700, most in one frame 2, run right before a server frame 240; picture between two usercmds: a new position in 1040 of 1040 walking frames; largest distance from the recorded path 0.000 units (at 14055 ms)
+bench: replay summary: moves60, 1 loop(s), command-exact, avg 62.4 fps, com_maxfps 60: duration 31.16 s (recorded 31.15 s, +0.02%), server time 31153 ms (recorded 31153 ms), attack presses 3 (recorded 3), shots 3 (recorded 3), end pose 0.000 units from the recorded end (xy 0.000), yaw diff 0.00 deg, pitch diff 0.00 deg (at the recording's end time)
 ```
 
-**Only compare performance between replays that say `0 different, 0 missing, 0 not recorded`.** (Shots = ammo +
+**Only compare performance between replays that say `0 different, 0 missing, 0 not recorded, 0 in another server frame`.** (Shots = ammo +
 clip used. The JSON has the same numbers in `replay_check`: `method`, `usercmds_different`, `usercmds_missing`,
-`usercmds_not_recorded`, `max_path_distance`, `end_origin`, `checkpoints`.)
+`usercmds_not_recorded`, `usercmds_other_server_frame`, `max_path_distance`, `end_origin`, `checkpoints`.)
 
 What is not the same as playing live at that frame rate: the server runs as many usercmds per second as the
 recording has (62 for one made at 60 fps), not one per rendered frame.
@@ -166,7 +173,7 @@ cannot be exact against the *recording*:
 | file | start of the replay | not known, so possibly different from the recording |
 |---|---|---|
 | version 4 | the recorded player state | - |
-| version 3 | recorded position (rounded to 0.01) and view, standing still | time step of the first usercmd (the second one's is used), height below 0.01, clip contents, speed if the player was still moving, the rare usercmds the recording's server ran with an old angle or button |
+| version 3 | recorded position (rounded to 0.01) and view, standing still | which server frame each usercmd ran in (a fixed pattern is used: matters on a mounted gun and after damage), time step of the first usercmd (the second one's is used), height below 0.01, clip contents, speed if the player was still moving, the rare usercmds the recording's server ran with an old angle or button |
 | version 1, 2 | the nominal fixed start, standing still | as version 3, and where the recording really started: a recording that began elsewhere (0.2.27 let the player walk before the `Recording` line, `peter1` started about 72 units away) takes its own, repeatable route |
 
 **The old, time-based replay** (0.2.27 and before; `COD2O_BENCH_REPLAY_TIMEBASED=1`) sent one usercmd per rendered
@@ -197,8 +204,9 @@ frames <n>
 ```
 
 then one line per frame: `i dt_ms serverTime_delta_ms viewPitch viewYaw viewRoll cmdA0 cmdA1 cmdA2 buttons
-fwd right b8 b9 b1a b1b`, the same line as version 1, and since version 4 `serverX serverY serverZ`: the server's
-player position (feet) after it ran that usercmd. A frame with a time step of 0 has no position: the server never runs
+fwd right b8 b9 b1a b1b`, the same line as version 1, and since version 4 `serverX serverY serverZ serverFrame`: the
+server's player position (feet) after it ran that usercmd, and the server frame it ran in (`level.time` then, in ms
+relative to the `serverTime` of the first usercmd). A frame with a time step of 0 has none of these: the server never runs
 a usercmd that is not newer than the last one. In version 4 the time step of frame 0 is the first usercmd's own step
 (older files: 0), and frames the server had not run yet when the recording stopped are left out, so `end`, `shots`,
 `presses` and the last frame belong together.
@@ -359,64 +367,80 @@ improvement only if the phase(s) it targets improve without a worse `hitches`/`>
 (`enfield_scope_mp`), `fixed start ... (sv_cheats already on: devmap; local listen server, host client 0, no other
 players)`, `fixed start check ok`. With `COD2O_BENCH_TEST_SETTLE_INPUT=1` (walking, firing and turning fed into
 every held usercmd) the recording still starts on the fixed start: `bench: recording start pose: server origin
-(921.00 1646.00 156.12) view pitch 0.00 yaw 0.00 roll 0.00, delta_angles 0 0 0; 0.00 units from the fixed start
+(921.00 1646.00 156.19) view pitch 0.00 yaw 0.00 roll 0.00, delta_angles 0 0 0; 0.00 units from the fixed start
 (921 1646); player input held back during the fixed start: 245 usercmd(s)`. On screen (console + centre line,
 back-buffer screenshots): `Get ready - recording wintest starts in a moment`, `Recording wintest - type recordstop to
-finish`; `recordstop` (rcon) -> `Saved wintest (7 s, 433 frames) to ...\bench`, `wintest.rec` version 4 with
-`startpose 921.00 1646.00 156.12 0.00 0.00 0.00 0 0 0`. `recordstart wintest` again on the record server ->
+finish`; `recordstop` (rcon) -> `Saved wintest (7 s, 434 frames) to ...\bench`, `wintest.rec` version 4 with
+`startpose 921.00 1646.00 156.19 0.00 0.00 0.00 0 0 0`. `recordstart wintest` again on the record server ->
 `record on the own record server`, `recordstart: back to the start for wintest-2 ...`, `Saved wintest-2`;
 `recordstop` without a recording -> `recordstop: no recording running`. Replays (`+map mp_toujane`, 125 fps):
-`wintest` twice -> `replay loop 1 start pose: ... 0.04 units, yaw 0.00 deg off -> the recording's start pose`
-(loop 2 0.20), `sv_cheats restored to 0 after the fixed start`, path and end pose 0.000 units in both loops; a version 3
+`wintest` twice -> `replay loop 1 start pose: ... 0.00 units, yaw 0.00 deg off -> the recording's start pose`
+(loop 2 0.14), `sv_cheats restored to 0 after the fixed start`, path and end pose 0.000 units in both loops; a version 3
 copy moved to where
 Peter's 0.2.27 recording began (`startpose 993.20 1630.20 156.00 0.00 12.50 0.00 0 2275 0`) -> `setviewpos 993.20
-1630.20 216.00 yaw 12.50`, loop start `server origin (993.20 1630.20 156.16) view yaw 12.50 ..., delta_angles 0 2275
-0: 0.16 units`, end pose 0.0 units horizontally from the moved end; a version 2 copy -> `replay starts from the fixed start
-(version 2 recording: no start pose)`, end pose 0.000 units. In the player's own match (`+map mp_toujane`,
+1630.20 216.00 yaw 12.50`, loop start `server origin (993.20 1630.20 156.15) view yaw 12.50 ..., delta_angles 0 2275
+0: 0.15 units`, end pose 0.000 units horizontally from the moved end (0.187 in height: the copy starts that much lower); a version 2 copy -> `replay starts from the fixed start
+(version 2 recording: no start pose)`, end pose 0.062 units (height only: this recording started 0.062 above the ground,
+which version 2 does not hold). In the player's own match (`+map mp_toujane`,
 `g_gametype dm`, spawned, then `recordstart wintest3`): `... other players 0 -> restart as the own record server
 (own listen server, nobody else on it)`, on screen `recordstart: restarting as your Toujane record server for
 wintest3 ...`, the record server comes up as a new server (`sv_serverid 16 -> 32`), the player's `g_gametype dm` is
 back, recording start 0.00 units from the fixed start, `Recording wintest3 ...`; a second `recordstart` -> on
-screen `recordstart refused: already recording wintest3 - type recordstop first`; `Saved wintest3 (11 s, 666
+screen `recordstart refused: already recording wintest3 - type recordstop first`; `Saved wintest3 (11 s, 660
 frames)`.
 
-`-Mode replayexact`: the movement script (31.1 s: walk, strafe, turn while walking, two jumps, crouch, prone, zoom,
+`-Mode replayexact`: the movement script (31.2 s: walk, strafe, turn while walking, two jumps, crouch, prone, zoom,
 three shots, a run against walls, mouse-like pitch and yaw changes all the way) recorded at `com_maxfps 60` (`moves60`,
-1942 usercmds, 0 reached the server changed). Distances in units from the recording:
+1945 usercmds, 0 reached the server changed). Distances in units from the recording:
 
 | replay of `moves60` | avg fps | usercmds the server ran / recorded | client frames with 0 / 1+ due | end pose | whole path, at most | checkpoints 5, 10, .. 30 s | presses | shots |
 |---|---|---|---|---|---|---|---|---|
-| `com_maxfps 30` | 30.2 | 1942 / 1942 | 0 / 942 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
-| `com_maxfps 60` | 62.3 | 1942 / 1942 | 48 / 1891 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
-| `com_maxfps 125` (two loops) | 124.6 | 1942 / 1942 | 1935 / 1942 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
-| `com_maxfps 250` | 248.0 | 1942 / 1942 | 5777 / 1942 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
-| `com_maxfps 0` | 722.4 | 1942 / 1942 | 20544 / 1942 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
-| recorded at `com_maxfps 0`, replayed at 30 | 30.3 | 21153 / 21153 (up to 34 a frame) | 0 / 942 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
-| old time-based replay, 30 | 30.3 | - | - | 0.009 | 72.640 | 0.497 6.661 10.956 15.569 11.762 12.620 | 3/3 | 3/3 |
-| old time-based replay, 125 | 124.5 | - | - | 0.000 | 40.917 | 0.054 7.268 15.441 23.492 23.553 6.592 | 3/3 | 3/3 |
-| old time-based replay, 250 | 248.0 | - | - | 0.000 | 52.089 | 12.961 2.656 15.083 32.574 27.864 17.674 | 3/3 | 3/3 |
+| `com_maxfps 30` | 30.3 | 1945 / 1945 | 342 / 602 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
+| `com_maxfps 60` | 62.4 | 1945 / 1945 | 246 / 1700 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
+| `com_maxfps 125` (two loops) | 124.6 | 1945 / 1945 | 2028 / 1856 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
+| `com_maxfps 250` | 248.6 | 1945 / 1945 | 5810 / 1934 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
+| `com_maxfps 0` | 825.8 | 1945 / 1945 | 23819 / 1945 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
+| recorded at `com_maxfps 0`, replayed at 30 | 30.2 | 24468 / 24468 (up to 33 a frame) | 305 / 637 | 0.000 | 0.000 | all 0.000 | 3/3 | 3/3 |
+| old time-based replay, 30 | 30.2 | - | - | 0.008 | 71.735 | 0.524 10.262 33.649 9.683 6.302 16.477 | 3/3 | 3/3 |
+| old time-based replay, 125 | 124.3 | - | - | 0.000 | 34.819 | 0.042 5.129 10.580 20.178 20.606 2.127 | 3/3 | 3/3 |
+| old time-based replay, 250 | 247.9 | - | - | 0.000 | 31.955 | 12.700 9.960 0.249 16.765 12.769 17.741 | 3/3 | 3/3 |
 
 The script ends in a corner between walls, which pulls every path to the same end point: for the old replay look at the
-path and the checkpoints, not at the end pose. Between two usercmds the picture keeps moving: at 250 fps 3897 of 3897
-walking frames had a new position, at 722 fps 10735 of 10764.
+path and the checkpoints, not at the end pose. Between two usercmds the picture keeps moving: at 250 fps 3898 of 3898
+walking frames had a new position, at 826 fps 12785 of 12803. That 342 frames had nothing to send at 30 fps is
+right: their usercmds had already run right before a server frame (1017 of the 1945 did).
+
+The same mode also records a run on the mounted machine gun where Peter used it (`gun60`, 7 s at 60 fps, 436
+usercmds), because the server's own frames move the player there:
+
+| replay of `gun60` | avg fps | usercmds | in another server frame | end pose | whole path, at most | presses |
+|---|---|---|---|---|---|---|
+| `com_maxfps 30` | 30.3 | 436 / 436 | 0 | 0.000 | 0.000 | 1/1 |
+| `com_maxfps 125` (four loops) | 124.6 | 436 / 436 | 0 | 0.000 | 0.000 | 1/1 |
+| `com_maxfps 250` | 246.6 | 436 / 436 | 0 | 0.000 | 0.000 | 1/1 |
+| `com_maxfps 0` | 836.7 | 436 / 436 | 0 | 0.000 | 0.000 | 1/1 |
+| not held to the server frames (`COD2O_BENCH_REPLAY_FREE_FRAMES=1`), 125, four loops | 124.2 | 436 / 436 | 436 | 0.000 | 11.757 in each loop | 1/1 |
 
 `-Mode replayfile` with Peter's `peter1.rec` (version 2, recorded at 60 fps with vsync, 85.7 s):
 
 | replay of `peter1` | avg fps | usercmds | end pose (server origin) | from the recorded end | presses | shots |
 |---|---|---|---|---|---|---|
 | `com_maxfps 60` | 62.4 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
-| `com_maxfps 125` | 124.6 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
-| `com_maxfps 0` | 658.5 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
-| old time-based replay, 60 | 62.2 | - | 1561.048 878.965 4.265 | 1600.930 | 23/23 | 10/10 |
-| old time-based replay, 125 | 124.6 | - | 1272.875 894.875 -1.875 | 1326.319 | 23/23 | 10/10 |
-| old time-based replay, 0 | 619.5 | - | 849.508 1524.863 -2.542 | 806.149 | 23/23 | 11/10 |
+| `com_maxfps 125` | 124.4 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
+| `com_maxfps 0` | 757.3 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
+| `com_maxfps 30` | 30.2 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
+| `com_maxfps 250` | 244.6 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
+| `com_maxfps 125` again | 124.4 | 5142 / 5142 | 52.548 1409.891 -7.493 | 2.084 | 23/23 | 10/10 |
+| old time-based replay, 60 | 62.0 | - | 2387.570 825.840 58.003 | 2409.408 | 23/23 | 9/10 |
+| old time-based replay, 125 | 124.4 | - | 1551.477 878.997 5.361 | 1591.906 | 23/23 | 10/10 |
 
-Command-exact: end poses 0.000 and all 17 checkpoints 0.000 units apart between the three frame rates. The old replay:
-end poses up to 961, checkpoints up to 1563 units apart. The distance to the recorded end (2.084) cannot be guaranteed:
-the file does not hold where the recording started.
+Command-exact: end poses 0.000 and all 17 checkpoints 0.000 units apart between the six runs. The old replay: end poses
+839, checkpoints up to 1028 units apart, and another result in every test run (an earlier one the same day ended 42.6 and
+42.4 units from the recorded end). The distance to the recorded end (2.084) cannot be guaranteed: the file does not hold
+where the recording started.
 
-`-Mode bench`: the scripted 41 s run recorded at 60 fps (`rec1.rec`, 2562 usercmds), replayed at `com_maxfps 0` (659 fps) and
-125: 2562 of 2562 usercmds, path and end pose 0.000 units, 4/4 presses, 2/2 shots.
+`-Mode bench`: the scripted 41 s run recorded at 60 fps (`rec1.rec`, 2561 usercmds), replayed at `com_maxfps 0` (689 fps) and
+125: 2561 of 2561 usercmds, path and end pose 0.000 units, 4/4 presses, 2/2 shots.
 
 Not verified: a Mac/Wine run of this version, a version 4 recording of a real player (the tests record console-command
 movement and simulated view changes; the only real player's recording is `peter1`, version 2), a live refusal on someone else's server

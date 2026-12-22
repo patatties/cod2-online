@@ -237,6 +237,13 @@ whose current value equals the expected kernel32 export. Before 0.2.3 the walk d
 name RVA and crashed with 0xC0000005 right after `vfs active` in Steam mode (the retail-exe LAN test passed). Log:
 `vfs: 9 IAT hooks installed on the main module`, optional `vfs: IAT slot fallback for ... at +0x...`.
 
+## TwoFly game settings (launcher + prelauncher, fix 35)
+
+* `TWOFLY_COD2_SETTINGS` (env; TwoFly's macOS side, `twofly/macos/TwoFly.sh`, exports it for `CoD2Online.exe`): space-separated `dvar=value` pairs, first set `r_fullscreen=0 com_maxfps=0`. Parsed by `launcher/twoflysettings.h` in `launcher.cpp` and `prelauncher.cpp`: names `[a-z0-9_]+`, values `[A-Za-z0-9._]+` (no quotes, `+`, `;` or spaces); allow-list `r_fullscreen` and `com_maxfps`; unknown names and malformed pairs are logged (`twofly settings: ignored ...`) and ignored; a duplicate name keeps the last value. The text is never treated as a command line.
+* Launcher argument building (`run()` in `launcher.cpp`): `Quote(exe)` + payload args + `extra` (`+set fs_cdpath`) + user/prelauncher args (`pass`) +, for client starts only (`!sp`, not `IsDedicatedCmd`), `+set <name> <value>` for every accepted TwoFly setting, so they come last and win (CoD2 executes `+set` commands left to right). Dedicated servers and `--sp` never get them. Works for direct starts (TwoFly JOIN/HOST) and prelauncher sessions alike.
+* Prelauncher (`common.h`, `prelauncher.cpp`, `gamesettings.h`): `AppendFullscreenArgs` omits its `+set r_fullscreen 1` when TwoFly sets `r_fullscreen`; `StartSession` appends TwoFly's settings after all other prelauncher arguments of a client session (`AppendTwoFlyArgs`; dedicated starts excluded; the launcher appends them once more at the very end, so a new prelauncher also works with an older launcher); the SETTINGS tab shows overridden rows read-only with TwoFly's hint (`Borderless fullscreen (set by TwoFly on this Mac)`, `No frame-rate limit (set by TwoFly on this Mac)`) and refuses a new value. Without the variable nothing changes (same command line, same UI, no log lines).
+* Log: launcher `twofly settings: r_fullscreen=0 com_maxfps=0 appended to the game command line (after all other arguments)` and the `start (<mode> mode): ...` line with the settings at the end; prelauncher `twofly settings: r_fullscreen=0 com_maxfps=0 (set by TwoFly for this start)` and `twofly settings: ignored ...`.
+
 ## Log files (what to collect)
 
 All in the home folder (`%USERPROFILE%\Documents\My Games\CoD2-Online`, or `COD2ONLINE_HOME`):

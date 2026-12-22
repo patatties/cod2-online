@@ -90,6 +90,21 @@ static const Known kKnown[] = {
 };
 static const Known* FindKnown(const std::string& name) { for (auto& k : kKnown) if (_stricmp(k.name, name.c_str()) == 0) return &k; return nullptr; }
 
+// Settings TwoFly supplies for this start (env TWOFLY_COD2_SETTINGS, g_twofly in common.h): those rows are read-only
+// in the SETTINGS tab and say so, and a typed value is refused, because the launcher passes TwoFly's value on the
+// game command line at every start (a saved value would never count). Empty without the variable.
+static const twofly::Setting* TwoFlyOverride(const std::string& name) { return twofly::Find(g_twofly.active, name); }
+static std::string TwoFlyHint(const twofly::Setting& s) {
+    if (s.name == "r_fullscreen" && s.value == "0") return "Borderless fullscreen (set by TwoFly on this Mac)";
+    if (s.name == "com_maxfps" && s.value == "0") return "No frame-rate limit (set by TwoFly on this Mac)";
+    return "Set by TwoFly (" + s.name + " " + s.value + ")";
+}
+// The description shown in the list and the editor: TwoFly's hint for an overridden setting, else the known hint.
+static std::string Hint(const std::string& name) {
+    if (const twofly::Setting* s = TwoFlyOverride(name)) return TwoFlyHint(*s);
+    const Known* k = FindKnown(name); return k ? std::string(k->hint) : std::string();
+}
+
 // Other settings that the engine / the mod registers as on/off. They get a check box; any other setting without a row above is
 // edited as plain text, also when its value happens to be 0 or 1 (cg_hudCompassSize 1, ui_netSource 1: other numbers are valid too).
 static bool IsOtherBool(const std::string& name) {
@@ -103,6 +118,7 @@ static bool IsOtherBool(const std::string& name) {
     return false;
 }
 static Type TypeOf(const std::string& name, const std::string& value) {
+    if (TwoFlyOverride(name)) return Type::ReadOnly;
     if (const Known* k = FindKnown(name)) return k->type;
     return IsOtherBool(name) && (value == "0" || value == "1") ? Type::Bool : Type::Text;
 }
@@ -163,6 +179,7 @@ static bool Check(const std::string& name, const std::string& cur, const std::st
     if (!out.empty() && out.back() == '\\') { why = "a value cannot end with a backslash"; return false; }
     if (out.find('"') != std::string::npos && out.find(';') != std::string::npos) { why = "a value cannot contain both a quote and a ';'"; return false; }
     const Known* k = FindKnown(name); Type t = TypeOf(name, cur);
+    if (const twofly::Setting* s = TwoFlyOverride(name)) { why = LowerA(TwoFlyHint(*s)); return false; }
     if (t == Type::Text) {
         if (k && _stricmp(name.c_str(), "name") == 0 && (Trim(out).empty() || out.find_first_of("\\;\"") != std::string::npos)) {   // user info separators
             why = "a player name cannot be empty or contain \\ ; or a quote"; return false;

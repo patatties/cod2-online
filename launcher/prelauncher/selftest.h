@@ -12,6 +12,9 @@
 
 static int SelfTest(const ws& outFile, const ws& gameExe) {
     std::string out; int fails = 0;
+    // wWinMain parsed TWOFLY_COD2_SETTINGS before this; the self-test checks the TwoFly rules itself (with and without
+    // overrides), so start from no overrides whatever the environment of this run is.
+    g_twofly = twofly::Parsed();
     auto check = [&](const char* name, bool ok, const std::string& why = std::string()) {
         out += ok ? Fmt("PASS %s\r\n", name) : Fmt("FAIL %s: %s\r\n", name, why.c_str()); if (!ok) fails++;
         WriteWhole(outFile, out.data(), out.size());   // keep partial results if a later step crashes
@@ -86,6 +89,55 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         check("old borderless ini keys removed", IniGet(L"borderless", L"").empty() && IniGet(L"borderless_applied", L"").empty() && IniGet(L"debug", L"") == L"1",
               A(IniGet(L"borderless", L"")) + "/" + A(IniGet(L"borderless_applied", L"")));
         if (hadIni) WriteWhole(g_ini, old.data(), old.size()); else DeleteFileW(g_ini.c_str());
+    }
+    // TwoFly settings (env TWOFLY_COD2_SETTINGS, twoflysettings.h): strict dvar=value parsing, allow-list only, last wins
+    {
+        twofly::Parsed p = twofly::Parse("r_fullscreen=0 com_maxfps=0");
+        check("twofly settings: valid pairs", p.active.size() == 2 && p.ignored.empty() && p.active[0].name == "r_fullscreen" && p.active[0].value == "0" &&
+              p.active[1].name == "com_maxfps" && p.active[1].value == "0" && twofly::Describe(p.active) == "r_fullscreen=0 com_maxfps=0",
+              twofly::Describe(p.active) + Fmt(" active=%zu ignored=%zu", p.active.size(), p.ignored.size()));
+        p = twofly::Parse("r_fullscreen=0 r_fullscreen=1");
+        check("twofly settings: the last pair wins", p.active.size() == 1 && p.active[0].value == "1" && p.ignored.empty(), twofly::Describe(p.active));
+        p = twofly::Parse(" r_gamma=2\tbogus=1  r_fullscreen=0 ");
+        check("twofly settings: unknown names are ignored", p.active.size() == 1 && p.active[0].name == "r_fullscreen" && p.ignored.size() == 2 &&
+              p.ignored[0] == "unknown setting: r_gamma=2" && p.ignored[1] == "unknown setting: bogus=1", twofly::Describe(p.active) + Fmt(" ignored=%zu", p.ignored.size()));
+        p = twofly::Parse("r_fullscreen com_maxfps=0;+quit r_fullscreen=0=1 =5 R_FULLSCREEN=0 r_fullscreen=\"0\" com_maxfps=abc! r_fullscreen=0");
+        check("twofly settings: malformed pairs are ignored, never a command line", p.active.size() == 1 && p.active[0].name == "r_fullscreen" && p.active[0].value == "0" && p.ignored.size() == 7 &&
+              p.ignored[0] == "malformed pair: r_fullscreen" && p.ignored[1] == "malformed pair: com_maxfps=0;+quit" && p.ignored[2] == "malformed pair: r_fullscreen=0=1" &&
+              p.ignored[3] == "malformed pair: =5" && p.ignored[4] == "malformed pair: R_FULLSCREEN=0" && p.ignored[5] == "malformed pair: r_fullscreen=\"0\"" &&
+              p.ignored[6] == "malformed pair: com_maxfps=abc!", twofly::Describe(p.active) + Fmt(" ignored=%zu", p.ignored.size()));
+        p = twofly::Parse("");
+        check("twofly settings: empty env is nothing", p.active.empty() && p.ignored.empty());
+    }
+    // TwoFly settings for this start: the prelauncher stops forcing r_fullscreen 1, the SETTINGS rows are read-only with
+    // TwoFly's hint and refuse a new value; without the variable everything is as before
+    {
+        twofly::Parsed saved = g_twofly;
+        g_twofly = twofly::Parsed();
+        std::vector<ws> plain = {L"+connect", L"127.0.0.1:28960"}; AppendFullscreenArgs(plain);
+        check("twofly settings: without the variable the rows are as before", gamesettings::TypeOf("com_maxfps", "85") == gamesettings::Type::Int &&
+              gamesettings::TypeOf("r_fullscreen", "1") == gamesettings::Type::ReadOnly && gamesettings::Hint("com_maxfps") == "Frame rate limit, 0 = no limit" &&
+              gamesettings::Hint("r_fullscreen") == "Always fullscreen (set by the prelauncher)", gamesettings::Hint("com_maxfps"));
+        g_twofly = twofly::Parse("r_fullscreen=0 com_maxfps=0");
+        std::vector<ws> tf = {L"+connect", L"127.0.0.1:28960"}; AppendFullscreenArgs(tf);
+        check("twofly settings: no forced r_fullscreen 1 when TwoFly sets r_fullscreen", plain.size() == 5 && plain[2] == L"+set" && plain[3] == L"r_fullscreen" && plain[4] == L"1" &&
+              tf.size() == 2 && tf[0] == L"+connect" && tf[1] == L"127.0.0.1:28960", A(tf.empty() ? ws() : tf.back()));
+        AppendTwoFlyArgs(tf);
+        check("twofly settings: client starts carry TwoFly's settings after their other arguments", tf.size() == 8 && tf[0] == L"+connect" && tf[1] == L"127.0.0.1:28960" &&
+              tf[2] == L"+set" && tf[3] == L"r_fullscreen" && tf[4] == L"0" && tf[5] == L"+set" && tf[6] == L"com_maxfps" && tf[7] == L"0",
+              tf.size() == 8 ? A(tf.back()) : Fmt("%zu args", tf.size()));
+        check("twofly settings: SETTINGS rows are read-only with TwoFly's hint",
+              gamesettings::Hint("r_fullscreen") == "Borderless fullscreen (set by TwoFly on this Mac)" && gamesettings::Hint("com_maxfps") == "No frame-rate limit (set by TwoFly on this Mac)" &&
+              gamesettings::TypeOf("r_fullscreen", "0") == gamesettings::Type::ReadOnly && gamesettings::TypeOf("com_maxfps", "85") == gamesettings::Type::ReadOnly &&
+              gamesettings::Hint("sensitivity") == "Mouse speed" && gamesettings::TypeOf("sensitivity", "5") == gamesettings::Type::Float,
+              gamesettings::Hint("r_fullscreen") + " | " + gamesettings::Hint("com_maxfps"));
+        gamesettings::Config c; c.Parse("seta com_maxfps \"85\"\r\nseta r_fullscreen \"1\"\r\nseta sensitivity \"5\"\r\n"); std::string why;
+        bool ok1 = c.SetValue("com_maxfps", "120", why); std::string why1 = why;
+        bool ok2 = c.SetValue("r_fullscreen", "0", why); std::string why2 = why;
+        bool ok3 = c.SetValue("sensitivity", "3", why);
+        check("twofly settings: an overridden row refuses a new value, others still work", !ok1 && !ok2 && ok3 && c.Changed() == 1 && c.Find("sensitivity")->value == "3" &&
+              why1 == "no frame-rate limit (set by twofly on this mac)" && why2 == "borderless fullscreen (set by twofly on this mac)", why1 + " | " + why2);
+        g_twofly = saved;
     }
     // game settings (SETTINGS tab): parse, change, check and save a config_mp.cfg like the game writes it
     {

@@ -8,6 +8,7 @@
 #include "version.h"
 #include "menupatch.h"
 #include "mode.h"
+#include "twoflysettings.h"
 #include <compressapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -903,6 +904,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else if (a == L"--version") { Log("CoD2 Online launcher %s", LAUNCHER_VERSION); return 0; }
         else { if (!pass.empty()) pass += L' '; pass += Quote(a); }
     }
+    // TwoFly's game settings (env TWOFLY_COD2_SETTINGS, twoflysettings.h): parsed strictly, allow-listed names only.
+    // Without the variable nothing is logged. Applied in run() below, after every other game argument.
+    twofly::Parsed twoflySettings = twofly::Parse(A(EnvVar(L"TWOFLY_COD2_SETTINGS")));
+    for (auto& ig : twoflySettings.ignored) Log("twofly settings: ignored %s", ig.c_str());
     if (verifyOnly || noUi) wantUi = false;
     Payload p; bool hasPayload = OpenPayload(p);
     ws cacheRoot = cacheOverride;
@@ -1057,8 +1062,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (hasPayload && !p.ix.args.empty()) cmd += L" " + W(p.ix.args);
         if (!extra.empty() && hasPayload) cmd += L" " + extra;
         if (!pass.empty()) cmd += L" " + pass;
+        // TwoFly's settings go after every other argument (also after the prelauncher's), so they win over the config
+        // and over any earlier '+set' (CoD2 runs +set commands left to right, last wins). Never for singleplayer or a
+        // dedicated server. Only validated name/value tokens are appended, never text from the environment as commands.
+        bool dedicated = !sp && IsDedicatedCmd(cmd);
+        if (!sp && !dedicated && !twoflySettings.active.empty()) {
+            for (auto& s : twoflySettings.active) cmd += L" +set " + W(s.name) + L" " + W(s.value);
+            Log("twofly settings: %s appended to the game command line (after all other arguments)", twofly::Describe(twoflySettings.active).c_str());
+        }
         Log("start (%s mode): %s", lanMode ? "lan" : "steam", A(cmd).c_str());
-        bool guard = UnderWine() && !sp && EnvVar(L"COD2O_FROM_PRELAUNCHER").empty() && !IsDedicatedCmd(cmd);
+        bool guard = UnderWine() && !sp && EnvVar(L"COD2O_FROM_PRELAUNCHER").empty() && !dedicated;
         if (guard) {
             DisableWineCrashDialog();
             Log("start-up guard: on (Wine): crash retry within %llu s and first-frame watchdog %llu s, up to %d restarts",

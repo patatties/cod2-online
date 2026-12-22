@@ -1628,8 +1628,8 @@ elseif (Want "bench") {
     Check (($csv.Count - 1) -eq $sumFrames) "CSV rows equal JSON total frames ($($csv.Count - 1))"
     Check ($csv[1] -match "^\d+\.\d+,idle,\d+\.\d+,\d+\.\d+,\d+\.\d+,\d+\.\d+$" -and $csv[-1] -match ",walkturn2,") "CSV rows: cumulative t_ms, phase name, frame_ms, present_ms, game_ms, pace_ms; starts idle and ends walkturn2"
     $gameRows = @($csv | Select-Object -Skip 1 | Where-Object { ($_ -split ",")[4] -ne "0.000" }).Count
-    Check ($gameRows -gt 0.9 * ($csv.Count - 1)) "CSV game_ms (main-thread frame-start interval) filled in for most rows ($gameRows of $($csv.Count - 1))"
-    Check ($j -and $null -ne $j.total.within10_period_pct -and $j.total.within10_period_pct -ge 0 -and $j.total.display_period_ms -gt 0 -and $j.game_frame_starts.frames -gt 500 -and $j.pacing -match "^off \(Windows\)$") "JSON: share within 10% of the display period, game frame starts, pacing off on Windows"
+    Check ($gameRows -gt 0.9 * ($csv.Count - 1)) "CSV game_ms (interval between the game's time reads) filled in for most rows ($gameRows of $($csv.Count - 1))"
+    Check ($j -and $null -ne $j.total.within10_period_pct -and $j.total.within10_period_pct -ge 0 -and $j.total.display_period_ms -gt 0 -and $j.game_frame_starts.frames -gt 500 -and $j.pacing -match "^off \(Windows\)$") "JSON: share within 10% of the display period, game-time steps (game_frame_starts), pacing off on Windows"
     $recText = Get-Content (Join-Path $home1 "bench\rec1.rec") -Raw
     Check ($recText -match "(?m)^cod2o-bench-rec 2\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (2): map and fixed start"
     Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$") "rec1.rec version 2 header: duration, presses, shots, end pose + its server time"

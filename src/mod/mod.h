@@ -17,17 +17,21 @@ namespace mod_steam      { void install(); }
 namespace mod_mode       { void init(); bool lan(); bool retailExe(); }  // COD2ONLINE_MODE + retail exe detection (mode.cpp)
 namespace mod_sensitivity { void install(); }
 namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
-namespace mod_menucursor  { void install(); }
+namespace mod_menucursor  { void install(); void selfTest(); }  // menu cursor; macOS: in-game mouse without a warp per frame
 namespace mod_testmenu    { void install(); void start(); }  // COD2O_TESTMENU=1: joins a team and spawns by itself; start(): once for recordstart (testmenu.cpp)
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
 struct IDirect3D9;
 namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */
     // Bench hook (src/mod/bench.cpp): called by the Present hooks once per presented frame, after Present returned.
-    // frameMs = interval since the previous Present, presentMs = wall time inside this Present. No callback registered = no overhead.
-    void setFrameObserver(void (*fn)(double frameMs, double presentMs));
+    // frameMs = interval since the previous Present, presentMs = wall time inside this Present, gameMs = main-thread
+    // frame-start interval completed since the previous Present (0 if none), paceMs = Wine vsync pacing wait before
+    // this Present (0 when not pacing). No callback registered = no overhead.
+    void setFrameObserver(void (*fn)(double frameMs, double presentMs, double gameMs, double paceMs));
     // Present/vsync state from the last device create/reset (bench JSON): r_swapInterval at that moment, requested and
     // driver-reported PresentationInterval (0x80000000 IMMEDIATE, 1 ONE, ...), display refresh in Hz.
     void presentInfo(int* swapInterval, unsigned* requested, unsigned* effective, int* displayHz);
+    // Wine vsync pacing state for the bench JSON ("every vblank, slot 16.667 ms", "off (Windows)", ...).
+    void pacingInfo(char* out, size_t cap);
 }
 // Toujane benchmark (COD2O_BENCH* environment) + the player's recordstart / recordstop console commands (bench.cpp).
 // privateRecordServer(): the local server is the private record server recordstart started (steam.cpp does not

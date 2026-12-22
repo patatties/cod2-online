@@ -154,6 +154,9 @@ struct PhaseStats {
     double presentMedianMs, presentP95Ms, presentMaxMs;
     double jitterStdMs;
     int dev10, hitches;
+    double periodMs;          // display period (1000 / display Hz), 0 = unknown
+    double withinPeriodPct;   // share of the frame intervals within 10% of the display period, -1 = unknown
+    bool hasPresent;          // present times given (not for the main-thread frame starts)
 };
 
 // Linear interpolation between the closest ranks (p = 0.5 on an even count = the mean of the two middle values).
@@ -169,10 +172,19 @@ static double percentile(const std::vector<float>& sorted, double p) {
     return sorted[lo] + (sorted[lo + 1] - sorted[lo]) * frac;
 }
 
-static PhaseStats computeStats(const std::vector<float>& frameMs, const std::vector<float>& presentMs) {
+static PhaseStats computeStats(const std::vector<float>& frameMs, const std::vector<float>& presentMs,
+                               double periodMs = 0) {
     PhaseStats s = {};
+    s.periodMs = periodMs;
+    s.withinPeriodPct = -1;
     s.frames = (int)frameMs.size();
     if (s.frames <= 0) return s;
+    if (periodMs > 0) {
+        int in = 0;
+        for (float f : frameMs)
+            if (fabs((double)f - periodMs) <= 0.10 * periodMs) in++;
+        s.withinPeriodPct = 100.0 * in / s.frames;
+    }
     std::vector<float> sorted(frameMs);
     std::sort(sorted.begin(), sorted.end());
     double sum = 0;
@@ -212,6 +224,7 @@ static PhaseStats computeStats(const std::vector<float>& frameMs, const std::vec
     }
     s.dev10 = dev;
     s.hitches = hit;
+    s.hasPresent = !presentMs.empty();
     if (!presentMs.empty()) {
         std::vector<float> psorted(presentMs);
         std::sort(psorted.begin(), psorted.end());
@@ -223,13 +236,18 @@ static PhaseStats computeStats(const std::vector<float>& frameMs, const std::vec
 }
 
 static void formatStats(char* out, size_t cap, const PhaseStats& s) {
-    _snprintf_s(out, cap, _TRUNCATE,
+    char present[96] = "";
+    if (s.hasPresent)
+        _snprintf_s(present, sizeof(present), _TRUNCATE, "present median %.2f p95 %.2f max %.2f ms, ", s.presentMedianMs,
+                    s.presentP95Ms, s.presentMaxMs);
+    int n = _snprintf_s(out, cap, _TRUNCATE,
                 "%.2f s, %d frames: avg %.1f fps (%.2f ms), 1%% low %.1f fps (%.2f ms), median %.2f p95 %.2f p99 %.2f "
-                "max %.2f ms, >33ms %d >50ms %d >100ms %d, present median %.2f p95 %.2f max %.2f ms, jitter stddev "
-                "%.2f ms, >10%% %d, hitches %d",
+                "max %.2f ms, >33ms %d >50ms %d >100ms %d, %sjitter stddev %.2f ms, >10%% %d, hitches %d",
                 s.durationMs / 1000.0, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.medianMs, s.p95Ms,
-                s.p99Ms, s.maxMs, s.over33, s.over50, s.over100, s.presentMedianMs, s.presentP95Ms, s.presentMaxMs,
-                s.jitterStdMs, s.dev10, s.hitches);
+                s.p99Ms, s.maxMs, s.over33, s.over50, s.over100, present, s.jitterStdMs, s.dev10, s.hitches);
+    if (n > 0 && s.periodMs > 0 && s.withinPeriodPct >= 0)
+        _snprintf_s(out + n, cap - n, _TRUNCATE, ", within 10%% of the %.2f ms display period %.1f%%", s.periodMs,
+                    s.withinPeriodPct);
 }
 
 static std::string jsonStatsFields(const PhaseStats& s) {
@@ -239,10 +257,10 @@ static std::string jsonStatsFields(const PhaseStats& s) {
                 "\"low1_ms\": %.3f, \"median_ms\": %.3f, \"p95_ms\": %.3f, \"p99_ms\": %.3f, \"max_ms\": %.3f, "
                 "\"over33\": %d, \"over50\": %d, \"over100\": %d, \"present_median_ms\": %.3f, "
                 "\"present_p95_ms\": %.3f, \"present_max_ms\": %.3f, \"jitter_stddev_ms\": %.3f, "
-                "\"jitter_over10pct\": %d, \"hitches\": %d",
+                "\"jitter_over10pct\": %d, \"hitches\": %d, \"display_period_ms\": %.3f, \"within10_period_pct\": %.2f",
                 s.durationMs / 1000.0, s.frames, s.avgFps, s.avgMs, s.lowFps, s.lowMs, s.medianMs, s.p95Ms,
                 s.p99Ms, s.maxMs, s.over33, s.over50, s.over100, s.presentMedianMs, s.presentP95Ms,
-                s.presentMaxMs, s.jitterStdMs, s.dev10, s.hitches);
+                s.presentMaxMs, s.jitterStdMs, s.dev10, s.hitches, s.periodMs, s.withinPeriodPct);
     return std::string(buf);
 }
 
@@ -324,7 +342,8 @@ static float g_phaseMinYaw = 1e9f, g_phaseMaxYaw = -1e9f;
 static std::vector<std::vector<float>> g_phaseFrames;
 static std::vector<std::vector<float>> g_phasePresent;
 static std::vector<PhaseStats> g_phaseStats;
-struct FrameRec { float tMs; uint8_t phase; float frameMs; float presentMs; };
+struct FrameRec { float tMs; uint8_t phase; float frameMs; float presentMs; float gameMs; float paceMs; };
+static std::vector<float> g_gameAll;  // main-thread frame-start intervals of the run (game_ms > 0)
 static std::vector<FrameRec> g_frames;
 static double g_timeMs = 0;
 
@@ -1154,7 +1173,9 @@ struct ReplayCursor {
 };
 
 // ---------------------------------------------------------------- frame observer (Present, any thread)
-static void frameObserver(double frameMs, double presentMs) {
+// frameMs: interval between Present calls (render thread); presentMs: inside the real Present; gameMs: main-thread
+// frame-start interval completed since the previous Present (0 if none); paceMs: Wine vsync pacing wait (0 otherwise).
+static void frameObserver(double frameMs, double presentMs, double gameMs, double paceMs) {
     if (frameMs <= 0 || frameMs >= 5000 || presentMs < 0) return;
     benchLock();
     if (g_state == ST_RUN && g_curPhase >= 0 && g_curPhase < (int)g_phaseFrames.size()) {
@@ -1166,7 +1187,10 @@ static void frameObserver(double frameMs, double presentMs) {
         r.phase = (uint8_t)g_curPhase;
         r.frameMs = (float)frameMs;
         r.presentMs = (float)presentMs;
+        r.gameMs = (float)gameMs;
+        r.paceMs = (float)paceMs;
         g_frames.push_back(r);
+        if (gameMs > 0 && gameMs < 5000) g_gameAll.push_back((float)gameMs);
         g_secFrames.push_back((float)frameMs);
         g_secPresent.push_back((float)presentMs);
     }
@@ -1368,6 +1392,14 @@ static bool ensureInputHook() {
 // ---------------------------------------------------------------- output (log lines, JSON, CSV)
 static std::vector<std::string> g_phaseNames;
 
+// Display period for the "within 10%" share (display Hz from the last device create/reset).
+static double benchPeriodMs() {
+    int swap = 0, hz = 0;
+    unsigned reqI = 0, effI = 0;
+    mod_framepacing::presentInfo(&swap, &reqI, &effI, &hz);
+    return hz > 0 ? 1000.0 / hz : 0.0;
+}
+
 static void logPhaseStats(const char* name, const PhaseStats& s) {
     char buf[1024];
     formatStats(buf, sizeof(buf), s);
@@ -1470,7 +1502,14 @@ static bool writeJson(double settleMs, int swap, unsigned reqI, unsigned effI, i
         allF.insert(allF.end(), g_phaseFrames[p].begin(), g_phaseFrames[p].end());
         allP.insert(allP.end(), g_phasePresent[p].begin(), g_phasePresent[p].end());
     }
-    PhaseStats total = computeStats(allF, allP);
+    PhaseStats total = computeStats(allF, allP, hz > 0 ? 1000.0 / hz : 0.0);
+    std::vector<float> gameAll;
+    benchLock();
+    gameAll = g_gameAll;
+    benchUnlock();
+    PhaseStats game = computeStats(gameAll, std::vector<float>(), hz > 0 ? 1000.0 / hz : 0.0);
+    char pacing[128] = "";
+    mod_framepacing::pacingInfo(pacing, sizeof(pacing));
 
     FILE* f = NULL;
     if (fopen_s(&f, path, "w") || !f) {
@@ -1519,7 +1558,9 @@ static bool writeJson(double settleMs, int swap, unsigned reqI, unsigned effI, i
                 jsonStatsFields(g_phaseStats[p]).c_str(), p + 1 < g_phaseNames.size() ? "," : "");
     }
     fprintf(f, "  ],\n");
-    fprintf(f, "  \"total\": {%s}\n", jsonStatsFields(total).c_str());
+    fprintf(f, "  \"total\": {%s},\n", jsonStatsFields(total).c_str());
+    fprintf(f, "  \"game_frame_starts\": {%s},\n", jsonStatsFields(game).c_str());
+    fprintf(f, "  \"pacing\": %s\n", jsonStr(pacing).c_str());
     fprintf(f, "}\n");
     fclose(f);
     log_info("bench: wrote %s", path);
@@ -1535,10 +1576,10 @@ static bool writeCsv() {
         log_error("bench: cannot write %s", path);
         return false;
     }
-    fprintf(f, "t_ms,phase,frame_ms,present_ms\n");
+    fprintf(f, "t_ms,phase,frame_ms,present_ms,game_ms,pace_ms\n");
     for (const FrameRec& r : g_frames) {
         const char* pn = r.phase < g_phaseNames.size() ? g_phaseNames[r.phase].c_str() : "?";
-        fprintf(f, "%.3f,%s,%.3f,%.3f\n", r.tMs, pn, r.frameMs, r.presentMs);
+        fprintf(f, "%.3f,%s,%.3f,%.3f,%.3f,%.3f\n", r.tMs, pn, r.frameMs, r.presentMs, r.gameMs, r.paceMs);
     }
     fclose(f);
     log_info("bench: wrote %s (%d frames)", path, (int)g_frames.size());
@@ -1595,7 +1636,7 @@ static void endPhase() {
     }
     g_curPhase = -1;
     benchUnlock();
-    PhaseStats s = computeStats(fm, pm);
+    PhaseStats s = computeStats(fm, pm, benchPeriodMs());
     if (idx < (int)g_phaseStats.size()) g_phaseStats[idx] = s;
     logPhaseStats(p.name, s);
     // pose + fov range at the end of the phase (for move/turn/zoom proof in the log)
@@ -1650,10 +1691,17 @@ static void finishSession() {
             allF.insert(allF.end(), g_phaseFrames[p].begin(), g_phaseFrames[p].end());
             allP.insert(allP.end(), g_phasePresent[p].begin(), g_phasePresent[p].end());
         }
-        total = computeStats(allF, allP);
+        total = computeStats(allF, allP, benchPeriodMs());
         char sbuf[1024];
         formatStats(sbuf, sizeof(sbuf), total);
         log_info("bench: summary: %s", sbuf);
+        std::vector<float> gameAll;
+        benchLock();
+        gameAll = g_gameAll;
+        benchUnlock();
+        PhaseStats game = computeStats(gameAll, std::vector<float>(), benchPeriodMs());
+        formatStats(sbuf, sizeof(sbuf), game);
+        log_info("bench: game-time steps (intervals between the game's time reads, main thread): %s", sbuf);
     }
     if (g_mode == M_REPLAY) {
         computeReplayCheck();
@@ -1956,7 +2004,7 @@ static void benchFrame() {
             pm.swap(g_secPresent);
             benchUnlock();
             if (!fm.empty()) {
-                PhaseStats s = computeStats(fm, pm);
+                PhaseStats s = computeStats(fm, pm, benchPeriodMs());
                 char buf[1024];
                 formatStats(buf, sizeof(buf), s);
                 log_info("bench: replay %d s: %s", (int)(g_replayNextSecMs / 1000.0), buf);
@@ -1977,7 +2025,7 @@ static void endReplayPhaseLike() {
     if (!g_phaseFrames.empty()) { fm = g_phaseFrames[0]; pm = g_phasePresent[0]; }
     g_curPhase = -1;
     benchUnlock();
-    PhaseStats s = computeStats(fm, pm);
+    PhaseStats s = computeStats(fm, pm, benchPeriodMs());
     if (!g_phaseStats.empty()) g_phaseStats[0] = s;
     logPhaseStats(g_phaseNames.empty() ? "run" : g_phaseNames[0].c_str(), s);
     finishSession();
@@ -1994,6 +2042,7 @@ static void resetMeasurement() {
     g_phaseNames.clear();
     g_secFrames.clear();
     g_secPresent.clear();
+    g_gameAll.clear();
     g_timeMs = 0;
     g_curPhase = -1;
     benchUnlock();

@@ -439,6 +439,9 @@ if (Want "selftest") {
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
+    Check ($st.Log -match "self-test: wine vsync pacing ok") "Wine vsync pacing: Wine on / Windows off / COD2O_PACING 0|1|2; simulated FIFO swap chain with the Mac's costs: 23/10 judder without, even steps with the pacer, 1/2 refresh when the cost does not fit, vsync off unchanged by default (COD2O_PACING=2: capped only when it fits)"
+    Check ($st.Log -match "self-test: wine vsync pacing simulation .*60 Hz before: game steps [\d.]+% within .*; paced: every vblank, [\d.]+% within") "pacing simulation line with before/after numbers"
+    Check ($st.Log -match "self-test: in-game mouse without per-frame warp ok") "macOS in-game mouse: motion relative to the previous position, re-centred only near the edge; model: stock warp per frame leaves every second frame without motion, the new path almost none"
     Check ($st.Log -match "self-test: DEP keep rule ok \(Wine: on by default, off with COD2O_DEP_KEEP=0; Windows: untouched\)") "DEP keep rule: on under Wine by default, skipped with COD2O_DEP_KEEP=0, untouched on Windows"
     Check ($st.Log -match "self-test: ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve \(DEP keep under Wine\)") "ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve with GetProcAddress (not imported)"
     Check ($st.Log -notmatch "\] dep:") "no dep: line on Windows (the DEP call and its log are Wine only)"
@@ -1451,6 +1454,7 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: per second: .*display \d+ Hz, vsync ") "frame-time line names the display refresh and the vsync verdict"
     Check ($r.Log -match "framepacing: vsync on \(r_swapInterval=1, PresentationInterval=0x00000001 \(ONE\), r_gpuSync=\d\)\s") "device creation: one line says vsync on, with the interval and r_gpuSync"
     Check ($r.Log -match "framepacing: per second: .*, vsync on \(r_swapInterval 1, interval ONE, r_gpuSync \d\), (NOT )?limiting \(fps " -and $r.Log -notmatch "vsync off") "frame-time line says vsync on and whether it limits"
+    Check ($r.Log -match "framepacing: vsync pacing off \(Windows; COD2O_PACING=1 forces it\)" -and $r.Log -notmatch "framepacing: pacing") "Windows: no vsync pacing, no pacing hooks or waits (Wine only)"
     Check ($r.Log -match "cod2o_fps: [\d.]+ s, \d+ frames: avg [\d.]+ fps") "cod2o_fps summary command"
     $cc = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
     $ct = if ($cc) { Get-Content $cc[0].FullName -Raw } else { "" }
@@ -1620,9 +1624,12 @@ elseif (Want "bench") {
     Check ($j -and $j.total.frames -eq $sumFrames -and $j.total.frames -gt 500) "JSON total frames equals the sum of the phases ($sumFrames)"
     $csvPath = Join-Path $home1 "bench\bench-win1.csv"
     $csv = @(Get-Content $csvPath)
-    Check ($csv.Count -ge 501 -and $csv[0] -eq "t_ms,phase,frame_ms,present_ms") "CSV header t_ms,phase,frame_ms,present_ms and data rows ($($csv.Count - 1))"
+    Check ($csv.Count -ge 501 -and $csv[0] -eq "t_ms,phase,frame_ms,present_ms,game_ms,pace_ms") "CSV header t_ms,phase,frame_ms,present_ms,game_ms,pace_ms and data rows ($($csv.Count - 1))"
     Check (($csv.Count - 1) -eq $sumFrames) "CSV rows equal JSON total frames ($($csv.Count - 1))"
-    Check ($csv[1] -match "^\d+\.\d+,idle,\d+\.\d+,\d+\.\d+$" -and $csv[-1] -match ",walkturn2,") "CSV rows: cumulative t_ms, phase name, frame_ms, present_ms; starts idle and ends walkturn2"
+    Check ($csv[1] -match "^\d+\.\d+,idle,\d+\.\d+,\d+\.\d+,\d+\.\d+,\d+\.\d+$" -and $csv[-1] -match ",walkturn2,") "CSV rows: cumulative t_ms, phase name, frame_ms, present_ms, game_ms, pace_ms; starts idle and ends walkturn2"
+    $gameRows = @($csv | Select-Object -Skip 1 | Where-Object { ($_ -split ",")[4] -ne "0.000" }).Count
+    Check ($gameRows -gt 0.9 * ($csv.Count - 1)) "CSV game_ms (main-thread frame-start interval) filled in for most rows ($gameRows of $($csv.Count - 1))"
+    Check ($j -and $null -ne $j.total.within10_period_pct -and $j.total.within10_period_pct -ge 0 -and $j.total.display_period_ms -gt 0 -and $j.game_frame_starts.frames -gt 500 -and $j.pacing -match "^off \(Windows\)$") "JSON: share within 10% of the display period, game frame starts, pacing off on Windows"
     $recText = Get-Content (Join-Path $home1 "bench\rec1.rec") -Raw
     Check ($recText -match "(?m)^cod2o-bench-rec 2\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (2): map and fixed start"
     Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$") "rec1.rec version 2 header: duration, presses, shots, end pose + its server time"

@@ -21,6 +21,18 @@
 // before the stock code reads it: the view does not jump. IN_DeactivateMouse (0x4648E0, alt-tab / focus loss)
 // releases the clip. In-game aiming is untouched (stock code path).
 //
+// In game on a macOS host (Wine on Darwin; FIXES 42, fault 2 of the vsync judder analysis): stock IN_MouseMove calls
+// SetCursorPos(centre) after every GetCursorPos, so every frame with motion warps the pointer. Wine's Mac driver then
+// drops the mouse events from before the warp and macOS sends about one mouse event per display refresh: the next frame
+// sees no motion, the one after it two frames' worth, and while turning the view moves only every second frame
+// (Peter's recording peter1.rec: after a turning frame the next one stands still in 72% of the cases, after a still
+// one the view moves in 89%, whatever the frame time). There the in-game branch takes the motion relative to the
+// previous pointer position, keeps the hidden pointer in the client area (ClipCursor) and re-centres it only when it has
+// drifted half way to an edge, or a little while the mouse rests (no motion to lose). SetCursorPos with the position
+// just read keeps Wine's cursor cache fresh without a warp (win32u calls the driver only when the position changes).
+// The motion reaches cl.mouseDx/Dy exactly like the stock code, so sensitivity, m_yaw etc. are unchanged. Windows and
+// Wine on Linux keep the stock code; COD2O_MOUSEWARP=1 restores it on the Mac (diagnosis).
+//
 // Test aids, test mode only (COD2ONLINE_TESTMODE=1, never moves the real cursor or sends real input):
 //   cod2o_testcursor <x> <y> [clientW clientH]   pretend the OS cursor is at client pixel x,y (client size defaults
 //                                                 to the window's) and run the menu-cursor update once
@@ -57,6 +69,9 @@ constexpr uintptr_t VAR_CENTER_X          = 0x00D52A5C;  // int, window centre (
 constexpr uintptr_t VAR_CENTER_Y          = 0x00D52A54;
 constexpr uintptr_t VAR_VIDCONFIG         = 0x00966D5C;  // cls.vidConfig: +0 width, +4 height, +0x14 pixelAspect
 constexpr uintptr_t IAT_SETCURSORPOS      = 0x005932D8;  // exe import slot (replaced by the test mode)
+constexpr uintptr_t VAR_MOUSE_INDEX       = 0x0098FDB8;  // int cl.mouseIndex (IN_MouseMove 0x464A32)
+constexpr uintptr_t VAR_MOUSE_DX          = 0x0098FDA8;  // int cl.mouseDx[2]
+constexpr uintptr_t VAR_MOUSE_DY          = 0x0098FDB0;  // int cl.mouseDy[2]
 constexpr int KEYCATCH_UI = 8;
 constexpr int DC_CURSORX = 0x0C, DC_CURSORY = 0x10;
 constexpr int ITEM_RECT = 0x00;  // windowDef rect (x, y, w, h floats, origin applied) at the start of itemDef
@@ -68,6 +83,10 @@ static bool g_menuMode = false;   // last IN_MouseMove ran the menu branch
 static bool g_needSync = true;    // put the OS cursor on the UI cursor before reading it
 static bool g_clipped = false;
 static RECT g_clipRect;
+static bool g_noWarp = false;     // in game without a warp per frame (Wine on Darwin, COD2O_MOUSEWARP != 1)
+static bool g_haveLast = false;   // g_last* valid (reset on (de)activation, menus, focus loss, a moved window)
+static int g_lastX = 0, g_lastY = 0, g_lastCx = 0, g_lastCy = 0;
+static unsigned g_recentres = 0;
 
 // The centred 4:3 area the menus are laid out in (ScrPlace 0x44BB70: width h * 4/3 / pixelAspect), in back-buffer
 // pixels. Only needed to find where a (centre-aligned) menu item is on the screen (test aid, info command).
@@ -181,15 +200,76 @@ static void menuFrame() {
 static void leaveMenuMode() {
     g_menuMode = false;
     g_needSync = true;
+    g_haveLast = false;
     releaseClip();
     // The stock code computes the view delta from the window centre: put the cursor there first.
     if (*(uint8_t*)VAR_MOUSE_ACTIVE) setCursorPos(*(int*)VAR_CENTER_X, *(int*)VAR_CENTER_Y);
 }
 
+// ---------------------------------------------------------------- in game without a warp per frame (macOS)
+struct NoWarpStep {
+    int dx, dy;     // motion since the previous frame
+    bool recentre;  // put the pointer back in the centre now
+};
+
+// Pure (self-test): pointer at p, at last after the previous frame, window centre c, client half sizes.
+static NoWarpStep noWarpStep(int px, int py, int lastX, int lastY, int cx, int cy, int halfW, int halfH) {
+    NoWarpStep s;
+    s.dx = px - lastX;
+    s.dy = py - lastY;
+    int ox = abs(px - cx), oy = abs(py - cy);
+    bool halfWay = 2 * ox > halfW || 2 * oy > halfH;                              // half way to an edge: now
+    bool resting = s.dx == 0 && s.dy == 0 && (8 * ox > halfW || 8 * oy > halfH);  // off centre and still: free
+    s.recentre = halfWay || resting;
+    return s;
+}
+
+// The stock UI delivery condition (IN_MouseMove 0x464A0D): the UI key catcher has the mouse.
+static bool uiHasMouse() {
+    if (!(*(int*)VAR_KEYCATCHERS & KEYCATCH_UI)) return false;
+    dvar_t* bypass = *(dvar_t**)VAR_BYPASSMOUSE;
+    return !(bypass && bypass->current.boolean);
+}
+
+static void inGameNoWarp() {
+    HWND hwnd = *(HWND*)VAR_HWND;
+    if (!hwnd || GetForegroundWindow() != hwnd) {  // stock: no mouse while another window has the focus
+        releaseClip();
+        g_haveLast = false;
+        return;
+    }
+    RECT rc;
+    POINT p;
+    if (!GetClientRect(hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0 || !GetCursorPos(&p)) return;
+    applyClip(hwnd, rc.right, rc.bottom);
+    int cx = *(int*)VAR_CENTER_X, cy = *(int*)VAR_CENTER_Y;
+    if (!g_haveLast || cx != g_lastCx || cy != g_lastCy) {  // (re)activated: the stock code put the pointer there
+        g_lastX = g_lastCx = cx;
+        g_lastY = g_lastCy = cy;
+        g_haveLast = true;
+    }
+    NoWarpStep st = noWarpStep(p.x, p.y, g_lastX, g_lastY, cx, cy, rc.right / 2, rc.bottom / 2);
+    if (st.recentre) {
+        g_lastX = cx;
+        g_lastY = cy;
+        g_recentres++;
+        setCursorPos(cx, cy);
+    } else {
+        g_lastX = p.x;
+        g_lastY = p.y;
+        setCursorPos(p.x, p.y);  // same position: no warp, only refreshes Wine's cursor cache
+    }
+    if (st.dx == 0 && st.dy == 0) return;
+    int idx = *(int*)VAR_MOUSE_INDEX & 1;  // as IN_MouseMove 0x464A32: cl.mouseDx/Dy[cl.mouseIndex] += delta
+    ((int*)VAR_MOUSE_DX)[idx] += st.dx;
+    ((int*)VAR_MOUSE_DY)[idx] += st.dy;
+}
+
 static void __cdecl hookMouseMove() {
     if (!wantMenuCursor()) {
         if (g_menuMode) leaveMenuMode();
-        ((void(__cdecl*)())g_origMouseMove)();
+        if (g_noWarp && !uiHasMouse()) inGameNoWarp();
+        else ((void(__cdecl*)())g_origMouseMove)();
         return;
     }
     if (!g_menuMode) {
@@ -202,6 +282,7 @@ static void __cdecl hookMouseMove() {
 static void __cdecl hookDeactivate() {
     releaseClip();
     g_needSync = true;
+    g_haveLast = false;
     ((void(__cdecl*)())g_origDeactivate)();
 }
 
@@ -210,6 +291,7 @@ static void frame() {
         releaseClip();
         g_needSync = true;
         g_menuMode = false;
+        g_haveLast = false;
     }
 }
 
@@ -221,9 +303,11 @@ static void cmdInfo() {
         Com_Printf("cod2o_menucursor: no video config\n");
         return;
     }
-    Com_Printf("cod2o_menucursor: %s, vid %dx%d (menus in x %.1f..%.1f, cursor space = whole window), cursor %d %d\n",
+    Com_Printf("cod2o_menucursor: %s, vid %dx%d (menus in x %.1f..%.1f, cursor space = whole window), cursor %d %d; "
+               "in-game mouse: %s (%u re-centres)\n",
                g_enabled && g_enabled->current.boolean ? "on" : "off", pl.vidW, pl.vidH, pl.offX, pl.offX + pl.width,
-               d ? *(int*)(d + DC_CURSORX) : -1, d ? *(int*)(d + DC_CURSORY) : -1);
+               d ? *(int*)(d + DC_CURSORX) : -1, d ? *(int*)(d + DC_CURSORY) : -1,
+               g_noWarp ? "no warp per frame (macOS)" : "stock warp per frame", g_recentres);
 }
 
 static bool findItemRect(const char* name, float* r) {
@@ -313,7 +397,86 @@ static void cmdTestChar() {
     log_info("cod2o_testchar: \"%s\" queued", Cmd_Argv(1));
 }
 
+// ---------------------------------------------------------------- host + self-test
+// Wine on a macOS host: ntdll exports wine_get_host_version (sysname "Darwin"); Windows has no such export.
+static bool wineOnDarwin() {
+    typedef void(__cdecl * HostFn)(const char**, const char**);
+    HostFn fn = (HostFn)GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_host_version");
+    if (!fn) return false;
+    const char *sys = NULL, *rel = NULL;
+    fn(&sys, &rel);
+    return sys && strcmp(sys, "Darwin") == 0;
+}
+
+// Steady turn of v pixels per frame in a w x h client area against a model of Wine on macOS: one mouse event per frame;
+// a real warp makes the driver drop the next event, whose motion shows up with the one after it (the pointer position
+// macOS keeps still has it). Returns the share of frames without motion; *total = the motion the game got.
+static double simTurn(bool noWarp, int frames, int v, int w, int h, int* total, unsigned* recentres) {
+    const int cx = w / 2, cy = h / 2;
+    int osX = cx, visX = cx;  // macOS pointer / what GetCursorPos returns (x only; y stays at the centre)
+    bool dropNext = false;
+    int lastX = cx, zero = 0, sum = 0;
+    unsigned rec = 0;
+    for (int f = 0; f < frames; f++) {
+        osX += v;  // this refresh's mouse event
+        if (osX > w - 1) osX = w - 1;  // ClipCursor
+        if (dropNext) dropNext = false;
+        else visX = osX;
+        int target, dx;
+        if (noWarp) {
+            NoWarpStep st = noWarpStep(visX, cy, lastX, cy, cx, cy, w / 2, h / 2);
+            dx = st.dx;
+            target = st.recentre ? cx : visX;
+            lastX = target;
+            if (st.recentre) rec++;
+        } else {
+            dx = visX - cx;
+            target = cx;
+        }
+        if (target != visX) {  // a real warp (win32u calls the driver only when the position changes)
+            osX = visX = target;
+            dropNext = true;
+        }
+        if (dx == 0) zero++;
+        sum += dx;
+    }
+    *total = sum;
+    if (recentres) *recentres = rec;
+    return 100.0 * zero / frames;
+}
+
+void selfTest() {
+    NoWarpStep a = noWarpStep(483, 300, 480, 300, 480, 300, 480, 300);   // small move near the centre
+    NoWarpStep b = noWarpStep(725, 300, 720, 300, 480, 300, 480, 300);   // more than half way to the right edge
+    NoWarpStep c = noWarpStep(545, 300, 545, 300, 480, 300, 480, 300);   // resting off centre (65 > 480/8)
+    NoWarpStep d = noWarpStep(500, 310, 500, 310, 480, 300, 480, 300);   // resting near the centre
+    NoWarpStep e = noWarpStep(480, 455, 480, 440, 480, 300, 480, 300);   // vertical: more than half way down
+    bool unit = a.dx == 3 && a.dy == 0 && !a.recentre && b.dx == 5 && b.recentre && c.recentre && c.dx == 0 &&
+                !d.recentre && e.recentre && e.dy == 15;
+    int totStock = 0, totNoWarp = 0;
+    unsigned rec = 0;
+    const int frames = 600, v = 3;
+    double zStock = simTurn(false, frames, v, 960, 600, &totStock, NULL);
+    double zNoWarp = simTurn(true, frames, v, 960, 600, &totNoWarp, &rec);
+    bool model = zStock >= 45.0 && zNoWarp <= 3.0 && abs(totNoWarp - frames * v) <= 2 * v && abs(totStock - frames * v) <= 2 * v;
+    log_info("self-test: in-game mouse on macOS, steady turn of %d px per frame for %d frames (model: a warp hides the "
+             "next mouse event): stock warp per frame %.1f%% of the frames without motion, no warp per frame %.1f%% "
+             "(%u re-centres); motion delivered %d / %d px of %d", v, frames, zStock, zNoWarp, rec, totStock, totNoWarp,
+             frames * v);
+    if (unit && model) log_info("self-test: in-game mouse without per-frame warp ok (macOS hosts only; Windows stock)");
+    else log_error("self-test: in-game mouse without per-frame warp wrong (step %d, model %d)", unit, model);
+}
+
 void install() {
+    char env[8] = "";
+    bool stockWarp = GetEnvironmentVariableA("COD2O_MOUSEWARP", env, sizeof(env)) > 0 && env[0] == '1';
+    bool darwin = wineOnDarwin();
+    g_noWarp = darwin && !stockWarp;
+    if (GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version"))  // Wine only: Windows log unchanged
+        log_info("menucursor: in-game mouse: %s", g_noWarp ? "macOS host: no pointer warp per frame (re-centred only "
+                                                             "near the window edge; COD2O_MOUSEWARP=1 = stock)"
+                                                           : darwin ? "stock warp per frame (COD2O_MOUSEWARP=1)"
+                                                                    : "stock (not a macOS host)");
     hooks::onClInit([] {
         g_enabled = Dvar_RegisterBool("cod2o_menuOsCursor", true, DVAR_ARCHIVE);
         Cmd_AddCommand("cod2o_menucursor", cmdInfo);

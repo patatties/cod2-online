@@ -218,13 +218,21 @@ bench: wrote ...\bench\bench-win1.csv (32397 frames)
 `replay`), `platform` (`windows` / `wine`, plus `wine_version`), `settle_ms`, `resolution`
 (`backbuffer_width/height`, `fullscreen`, `r_mode`, `r_customMode`), `dvars` (`r_swapInterval`,
 `presentation_interval_requested/effective` hex, `display_hz`, `com_maxfps`, `r_smp_backend`,
-`r_aaSamples`, `cl_yawspeed`), `start`/`end` pose, `total` stats and `phases[]` with all numbers below.
+`r_aaSamples`, `cl_yawspeed`), `start`/`end` pose, `total` stats and `phases[]` with all numbers below,
+`game_frame_starts` (the same numbers for the `game_ms` intervals) and `pacing` (Wine vsync pacing state at the
+end of the run, e.g. `every vblank, slot 16.667 ms`, or `off (Windows)`).
 Use the same tag for a baseline and a candidate and diff the JSON; the header records the resolution and
 vsync settings so runs with different settings are not mistaken for code differences.
 
-`bench/bench-<tag>.csv` - one row per measured frame, in order: `t_ms,phase,frame_ms,present_ms` (`t_ms` is
-cumulative from the start of the measurement). The frame hook is the same observer path as `framepacing`:
-frame time = wall-clock time between presents (QPC ms), present time = time spent inside `Present` (ms).
+`bench/bench-<tag>.csv` - one row per measured frame, in order: `t_ms,phase,frame_ms,present_ms,game_ms,pace_ms`
+(`t_ms` is cumulative from the start of the measurement). The frame hook is the same observer path as
+`framepacing`: `frame_ms` = wall-clock time between two Present calls (QPC ms, render thread), `present_ms` = time
+spent inside the real `Present`, `game_ms` = interval between the game's two latest time reads (the `Com_EventLoop`
+call in `Com_Frame` that sets `com_frameTime`, measured on every platform: the game-time steps the eye sees, while
+`frame_ms` only shows when frames reached `Present`; `0` when no new time read happened since the previous row),
+`pace_ms` = the Wine vsync pacer's wait before that Present (`0` on Windows or
+with `COD2O_PACING=0`; not included in `present_ms`). Readers that take the columns by name keep working; the
+first four columns are unchanged.
 
 ## Numbers
 
@@ -243,6 +251,11 @@ frame time = wall-clock time between presents (QPC ms), present time = time spen
   phase's `frames`).
 * **hitches** - frames whose interval is more than 2x the phase median (a frame that took twice as long as
   usual or more).
+* **within 10% of the display period** (`within10_period_pct`, with `display_period_ms` = 1000 / display Hz; -1
+  when the refresh is unknown) - share of the frame intervals within +-10% of one refresh period. With vsync on
+  this is the share of frames that arrived on the display's cadence; Peter's first visible Mac session
+  (`bench-peter1`, 60 Hz, vsync on, before the Wine vsync pacing) had 44.9% (23/10 ms alternation), the target
+  is > 90%. In the log it is appended to every stats line: `..., within 10% of the 16.67 ms display period 44.9%`.
 * **minfov / maxfov / yawrange** in `bench: phase ... pose` lines prove that the phase did what it should:
   `zoom` drops minfov below 45 deg (sniper scope, ~18 deg at 960x600), `turn`/`walkturn`/`walkturn2` show a
   yaw range of ~360 deg, `walk`/`strafe`/`walkback` move the vieworg.

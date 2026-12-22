@@ -53,6 +53,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 36 | Windowed play (`r_fullscreen 0`, e.g. TwoFly's settings on macOS) with a stale `r_mode` from the config: on Peter's MacBook Air M4 Retina (Wine desktop/adapter 1470x956 60 Hz) `config_mp.cfg` still had `r_mode "2560x1664"` (from fullscreen sessions on that display / an external 3440x1440 monitor). CoD2 created a 2560x1664 windowed window with a 2560x1664 back buffer; macOS shrank only the window to the 1470x956 desktop (title bar added), the 3D image was drawn in the top-left ~58% x 63% rectangle (a mini picture) and the rest was clear colour while the HUD was spread over the whole window. With the external 3440x1440 monitor it worked (r_mode matched the desktop). Also the game command line carried `+set r_fullscreen 0 +set com_maxfps 0` twice (prelauncher and launcher both appended them): `Com_Init command line: +set r_fullscreen 0 +set com_maxfps 0 +set r_fullscreen 0 +set com_maxfps 0` | `R_CreateWindow` (`src/mod/renderer.cpp`) clamps a windowed request that does not fit the monitor: a pure rule (`planWindowed`) compares the requested client size with the monitor rect of the monitor the window is on (`GetMonitorInfoA` of `MonitorFromPoint`, 1470x956 here). If the request is wider or taller than the monitor, `p->width`/`p->height` become the monitor size, `p->x`/`p->y` the monitor origin and the existing borderless `WS_POPUP` path is used; the same parms go on to `R_CreateDevice` / `R_BuildPresentParms` and `R_SetVidInfo`, so back buffer, client, window, viewport and aspect all use the clamped size. A windowed request that fits stays a normal window as before (borderless when equal to the monitor); fullscreen and the offscreen test mode (`game window created: ... offscreen ... (test mode)`) are untouched. Log: `game window created: 1470x956 borderless (requested 2560x1664 does not fit the display 1470x956)`, then `aspect ratio: 1470x956 -> 1.5377 (...)`. TwoFly settings are appended exactly once: `twofly::ArgsEndWithSettings` detects the pair sequence the prelauncher put at the end of its session arguments and the launcher then logs `twofly settings: ... already at the end of the game arguments (prelauncher); not appended again` instead of appending a second copy; direct starts and older prelaunchers still get them appended once by the launcher | `src/mod/renderer.cpp`, `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac log + screenshot 2026-12-22 (mod 0.2.24, TwoFly 0.4.24); own analysis |
 | 37 | Frame tears / low fps on higher resolutions and jitter while moving and turning could not be weighed against a repeatable measurement (Peter, 2026-12-22): a Toujane benchmark with recording of his own play; then (Peter, 2026-12-22) "recordstart peter1 en recordstop. Meer niet." and a replay that holds at any frame rate (he records at 60 Hz with vsync, replays run at 100-800 fps) | `src/mod/bench.cpp`: the only console commands are `recordstart [name]` and `recordstop`. `recordstart` in the main menu starts the player's own record server (g_gametype tdm through the dvar API, put back once the server runs; `devmap mp_toujane` = the engine's own cheats-on map command; not advertised as a Steam lobby), answers the join menus (allies, Scoped Lee-Enfield; `testmenu.cpp` start()), applies the fixed start and records the client's own usercmd stream (CL_CreateCmd call-site hook) with an on-screen line `Recording <name> - type recordstop to finish` (iprintlnbold path); on the record server again it records anew from the fixed start; on someone else's server, while hosting with other players or in a normal match it refuses and changes nothing. Names letters/digits/-/_ (default rec-YYYYMMDD-HHMMSS), an existing bench/<name>.rec gets -2, -3. `recordstop` writes bench/<name>.rec (version 2: duration, attack presses, shots from the ammo count, end pose) and prints `Saved <name> (N s, N frames) to Documents/My Games/CoD2-Online/bench`; the player stays in the game. The scripted 41 s loop (idle, walk, strafe, turn, walkturn, zoom, shoot, walkback, walkturn2; per-phase fps/1% low/percentiles/present/jitter/hitches in log, JSON, CSV) and replays run only from the environment (`COD2O_BENCH`, `COD2O_BENCH_TAG`, `COD2O_BENCH_QUIT`, `COD2O_BENCH_SETTLE_MS`, `COD2O_BENCH_SHOTS`, `COD2O_BENCH_REPLAY`, `COD2O_BENCH_REPLAY_LOOPS`, `COD2O_BENCH_RECORD`, `COD2O_BENCH_RECORD_SECONDS`). Replays are time-based: the engine's own `serverTime` is kept, the input in effect at that time of the recording is applied (movement/held buttons from the covering frame, view and usercmd angles interpolated the short way round, every recorded press exactly once, holds for their recorded length, frames with the same serverTime repeat the last input), and a summary compares duration, attack presses, shots and end pose with the recording. Fixed start (`give enfield_scope_mp`, `give ammo`, `setviewpos 921 1646 216 0`, view angles held at the start angles from before the teleport so delta_angles is the same in every run, `EF_TELEPORT_BIT` cleared) only on the listen server of this game with nobody else on it, on mp_toujane; on a plain `map` server sv_cheats is on for the fixed start only and restored right after. docs/BENCH.md; tests -Mode bench (record at 60 fps, replays at 0 and 125), -Mode recordstart, self-test | `src/mod/bench.cpp`, `src/mod/testmenu.cpp`, `src/mod/steam.cpp`, `src/core/log.cpp`, `src/game/cod2.h`, `src/mod/framepacing.cpp`, `src/mod/mod.h`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1`, `docs/BENCH.md` | own analysis (setviewpos 0x00503730 / 0x0051BAF0, SetClientViewAngle 0x004FDA90, CL_CreateCmd 0x00408BD5, give 0x00501970 / BG_GetWeaponIndexForName 0x00513B70, SV_Map_f devmap 0x00451B60, SV_Status_f 0x00452520, SV_UserMove 0x004562D6, SV_SendServerCommand 0x0045A670 / iprintlnbold 0x00504B30, getammocount 0x00505370) |
 | 38 | On a Mac (MacBook Air M4, Rosetta 2, Wine 11.23, DXVK 1.10.3) the Toujane bench runs about 105 fps with 36% of the frames over 10 ms (Peter's fixed 100 Hz panel), at any resolution; one thread, the game's main thread, is at ~100% CPU inside CoD2's own 32-bit code (CoD2MP_s_retail.exe ~50-70%, gfx_d3d_mp_x86_s.dll ~20-45% of its samples), and no Wine/DXVK/MoltenVK/dvar setting changes that (sweep of 2026-12-22). Rosetta 2 translates integer and SSE code to native code but emulates x87 floating point, and CoD2 (MSVC 7.1) does all its float math with x87 | `src/mod/ssecull.cpp`: the renderer's five box/polygon-vs-plane culling tests in gfx_d3d_mp_x86_s.dll (RVAs 0x6300, 0x64B0, 0x65C0, 0x7E10, 0x27930; frustum, portal/occluder and shadow planes; the hottest renderer functions in the Mac profiles) are replaced by SSE versions with exactly the same results (same single-precision operations in the same order at the game's 24-bit x87 precision; a self-test runs the original x87 code against them, `COD2O_SSECULL_VERIFY=1` compares every call in a running game). On by default under Wine, off on Windows (unchanged); `COD2O_SSECULL=0` turns it off, `=1` on. Diagnosis tools: `COD2O_PROFILE_MS` and `COD2O_PROFILE_DUMP=1` (per-sample CSV with return addresses and FPU control words for a function-level analysis), see "SSE culling under Wine" and "Main-thread profiler" | `src/mod/ssecull.cpp`, `src/mod/profiler.cpp` | own |
+| 39 | After fix 38 the Mac main thread (Rosetta 2) still spends much of its time in emulated x87 code; the next hottest x87 functions in the Windows profile dumps of the Toujane bench are the FX system's curve and transform helpers in CoD2MP_s.exe (key search in an FX curve 0x493750, vec3 curve sample 0x4937F0, blended scalar curve pair 0x4938C0, vector times 3x3 matrix 0x42A690): 3.3-4.0% of the busy main-thread samples on Windows, 38-100% of them at x87 instructions, predicted at about 15% of the Mac main thread | `src/mod/ssefx.cpp`: the four functions are replaced by SSE versions with exactly the same results (same single-precision operations in the same order, the same compares and index updates; an intermediate result that x87 would keep outside the float range (overflow, underflow, NaN) or an x87 control word / MXCSR other than 24-bit / round to nearest sends the call to the original x87 code). Client and visual only: the FX system is only reached from cgame and the renderer. On by default under Wine, off on Windows (unchanged); `COD2O_SSEFX=0` turns it off, `=1` on; `COD2O_SSEFX_VERIFY=1` compares every call with the original. The on/off rule, flags and self-test helpers are shared with fix 38 (`src/mod/sseport.h`). See "SSE FX curves under Wine" | `src/mod/ssefx.cpp`, `src/mod/sseport.h`, `src/mod/ssecull.cpp`, `src/mod/mod.h`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1`, `docs/ARCHITECTURE.md`, `docs/BENCH.md` | own |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -509,6 +510,77 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 * Test: `tests\run_background_test.ps1 -Mode selftest` (rule; equivalence of the five SSE functions with the
   original x87 code, the DLL mapped without running it, 20000 cases incl. exact-zero and few-ulp dots) and
   `-Mode fpslog` (verify in a real match, 0 differ; off by default on Windows).
+
+## SSE FX curves under Wine (fix 39)
+
+* Why: after fix 38 the Mac main thread is still saturated and still spends much of its time in emulated x87 code.
+  The next hottest x87 functions in the Windows per-sample profile of the Toujane bench (`COD2O_PROFILE_DUMP=1`,
+  3440x1440, 2 ms) are four small helpers of the FX system (smoke, dust, muzzle flashes, impacts): together 3.3-4.0%
+  of the busy main-thread samples, 38-100% of them at x87 instructions. Weighted with the x87 cost under Rosetta (the
+  model of fix 38: an x87 sample counts 37x, other code 1.3x) that is 14.5-15.0% of the Mac main thread.
+* What: the four functions of `CoD2MP_s.exe` 1.3 (the same code in the Steam and the retail exe) are replaced through a
+  5-byte `jmp` at their entry (the originals stay callable through trampolines):
+  * `0x493750` (18 call sites): key search in an FX curve (`esi` = iterator `{curve, index, scale}`, curve =
+    `{int dim; int keyCount; float keys[]}` with `dim + 1` floats per key): index := 0 when `t < key[index].time`, then
+    index + 1 while `t > key[index + 1].time`.
+  * `0x4937F0` (6 call sites): a vec3 curve at `t` (`eax` = iterator, `edi` = out):
+    `frac = (t - k0.time) / (k1.time - k0.time)`, `out[i] = (k1.v[i] - k0.v[i]) * frac + k0.v[i]`.
+  * `0x4938C0` (15 call sites): two scalar curves at `t` blended with `w` (`edi`, `ebx` = iterators, result in `st0`):
+    per curve `((k1.v - k0.v) * (t - k0.time)) / (k1.time - k0.time) + k0.v`, result
+    `((b - a) * w + a) * scale` (`a` stored as a float like the original).
+  * `0x42A690` (4 call sites): a vector times a 3x3 matrix (`eax` = matrix, `ecx` = out, vector on the stack), with the
+    original's sum order (`out0 = (v1*m3 + v2*m6) + v0*m0`, ...).
+  The verify run of the bench at 1920x1080 counts about 11 000 calls per frame (7 400 of them key searches).
+* Same results: the SSE versions do the same single-precision operations in the same order and the same compares,
+  index updates and stores. The main thread runs x87 at 24-bit precision, round to nearest (control word 0x007F, set
+  by Direct3D 9 at device creation; DXVK's d3d9 does the same); at 24-bit precision an x87 add/subtract/multiply/divide of floats rounds
+  exactly like the SSE instruction as long as the result stays a finite float above FLT_MIN (x87 registers keep a
+  15-bit exponent). Each SSE version therefore checks its intermediate results (multiply/divide: finite and above
+  FLT_MIN or an exact zero; add/subtract: finite) or, for the matrix, its 12 inputs, and hands the call to the original
+  x87 code when a check fails: identical results for every input, NaN, infinities and denormals included. The key
+  search only compares (a NaN compares false in both). A guard reads the x87 control word and MXCSR every 64th call
+  (24-bit precision, round to nearest, exceptions masked; no FTZ/DAZ): otherwise every later call runs the x87 code
+  and `ssefx: x87 control word 0x.... / MXCSR 0x........ at an FX call (...); the FX functions use the original x87
+  code from now on` is logged. The x87/SSE exception status flags are not reproduced (no game code reads them).
+* Client only: every call site is inside the FX system (0x493000-0x4A3000), and the FX system is only entered from
+  cgame code (CG_EntityEvent, CG_PlayFx, smoke grenade playback, `fxTest` and the other cgame callers) and through the
+  callback the renderer gets at renderer init. The server touches the FX system only to register/free effects (map load, shutdown), which
+  does not reach these functions. A listen or dedicated server never calls them; nothing here can change game state.
+* Default: on under Wine (`ntdll!wine_get_version` present), off on Windows (Windows behaviour unchanged).
+  `COD2O_SSEFX=0` = off (A/B baseline, opt-out), `COD2O_SSEFX=1` = on (also on Windows).
+  `COD2O_SSEFX_VERIFY=1` (tests; implies on): every call also runs the original x87 function on the same input (the
+  iterator indexes and the output saved and restored) and compares indexes, outputs and the 80-bit `st0` result; the
+  game keeps the original's result. Log every 10 s: `ssefx verify: <calls> calls (0x493750 <n>, 0x4937F0 <n>,
+  0x4938C0 <n>, 0x42A690 <n>), <n> differ, <n> x87 fallbacks, <n> at another x87 control word/MXCSR, <n> off the main
+  thread`; the first 10 differences each get an error line.
+* Safety: all 399 bytes of the four functions must match the 1.3 exe before anything is patched; otherwise
+  `ssefx: <n> of the 4 FX functions differ from the CoD2MP_s 1.3 code, FX left unchanged` is logged.
+* Log: `ssefx: on (4 FX curve/transform functions use SSE instead of x87; Wine default)` (or `COD2O_SSEFX=1` /
+  `COD2O_SSEFX_VERIFY=1`), `ssefx: off (Windows default, COD2O_SSEFX=1 turns it on; the FX curve and transform
+  functions stay x87)`, `ssefx: off (COD2O_SSEFX=0; ...)`.
+* Measured on Windows (RTX 4070 PC, offscreen Toujane bench): verify runs with 0 differences, 0 x87 fallbacks, every
+  call at control word 0x007F / MXCSR 0x1F80 and on the main thread: 261 million calls (bench, 1920x1080, together
+  with `COD2O_SSECULL_VERIFY=1`: 114 million culling calls, 0 differ), 811 million calls (bench, 3440x1440, a smoke
+  grenade effect started every second in front of the player with the stock `fxTest` command), 263 million calls
+  (standing in the smoke, 1920x1080). Profile A/B, two pairs at 3440x1440 (`COD2O_PROFILE_MS=2`,
+  `COD2O_PROFILE_DUMP=1`): the four functions go from 3.3-4.0% of the busy samples to 0.00-0.02% (the jmp); the SSE
+  code takes 4.4-5.3% on Windows, about 1.3x the native x87 time (the range checks; x87 is native there, so it stays
+  off on Windows). Bench fps unchanged within noise (A 564.5 / 549.0, B 563.8 / 549.5).
+* Expected on a Mac: the same profiles weighted with the x87 cost predict the main-thread time per frame at 0.85-0.87x
+  (the FX part from about 15% to 1.5%), so up to about 15% more frames per second when the main thread is the limit;
+  with fix 38 together 0.78x (about +28%). A/B: the same bench alternating A (`COD2O_SSEFX=0 COD2O_SSECULL=0`) and B
+  (defaults), three pairs (docs/BENCH.md); `COD2O_SSEFX=0` alone isolates the FX part. One run with
+  `COD2O_SSEFX_VERIFY=1` must log `0 differ` and no `ssefx: x87 control word` error.
+* Not ported: `0x4951D0` (0.1-0.25% predicted: little x87 of its own, its cost is in the four functions above) and
+  `0x495D80` (1.2-2.2%: three `_ftol` calls for the colour bytes, little gain for its size); with the other FX
+  functions that keep x87 code (`0x495B50`, `0x4953A0`, `0x494F20`, `0x495ED0`: 0.1-2.6% each) they are candidates for
+  a follow-up once the Mac A/B confirms the model.
+* Test: `tests\run_background_test.ps1 -Mode selftest` (rule; all code bytes; equivalence of the original x87
+  functions called in place with the SSE versions through their entry thunks on 80000 random and edge cases at 24-bit
+  precision: indexes, outputs, 80-bit `st0`, registers and x87 stack depth identical, NaN/inf/denormal/overflow cases
+  go to the x87 code; sensitivity at 53/64-bit precision; mutation test: 9 deliberate porting mistakes must each make
+  cases differ; the guard; the verify mode) and `-Mode fpslog` (verify in a real match with smoke grenade effects on
+  screen, 0 differ; off by default on Windows).
 
 ## Statelessness (home folder)
 

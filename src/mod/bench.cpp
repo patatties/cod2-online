@@ -13,25 +13,39 @@
 //                      Documents\My Games\CoD2-Online\bench\.
 //   COD2O_BENCH_TAG    name of the output files (default: local timestamp).
 //
-// Record / replay of a real player's input (no OS input is ever read, captured or injected):
+// Recording a player's own moves (Peter, 2026-12-22: "recordstart peter1 en recordstop. Meer niet."). The only console
+// commands of this module:
 //
-//   COD2O_BENCH_RECORD=demo1       (or console: cod2o_bench_record demo1) after the same fixed start, records the
-//                                  engine's own per-frame usercmd (angles, forward/right movement, buttons) and the
-//                                  client view angles to bench\demo1.rec until `cod2o_bench_record_stop` (console) or
-//                                  COD2O_BENCH_RECORD_SECONDS seconds. Peter plays his own round loop on his Mac and
-//                                  stops it; the file is tiny text.
-//   COD2O_BENCH_REPLAY=demo1       (or console: cod2o_bench_replay demo1) after the same fixed start, feeds each
-//                                  recorded usercmd back into the same client input path (the CL_CreateCmd output,
-//                                  hooked at exe 0x00408BD5) and sets the same view angles, so the run repeats with
-//                                  the same input; the bench measures it (one `replay` phase, per-second lines).
-//                                  COD2O_BENCH_REPLAY_LOOPS=n repeats the recording n times (fixed start re-applied
-//                                  at every loop). The replay clock is the accumulated recorded frame dt, so the
-//                                  timeline is the same at any frame rate.
+//   recordstart [name]   from the main menu: starts the player's own record server (g_gametype tdm for this server
+//                        only, "devmap mp_toujane" = the engine's own cheats-on map command, not advertised as a
+//                        Steam lobby), answers the join menus (allies, Scoped Lee-Enfield; testmenu.cpp), applies the
+//                        fixed start and records the engine's own per-frame usercmd (angles, forward/right movement,
+//                        buttons) and the client view angles; on that record server again: a new recording from the
+//                        fixed start. Anywhere else (someone else's server, a match with other players, the player's
+//                        own normal match) it refuses and changes nothing. Name: letters, digits, - and _ (default
+//                        rec-YYYYMMDD-HHMMSS); an existing bench\<name>.rec is never overwritten (-2, -3, ...).
+//   recordstop           ends the recording and writes bench\<name>.rec (the player stays in the game).
+//
+// Environment only (the coordinator's Mac runs; no console commands):
+//
+//   COD2O_BENCH_RECORD=demo1       record from the fixed start until recordstop or COD2O_BENCH_RECORD_SECONDS.
+//   COD2O_BENCH_REPLAY=demo1       after the same fixed start, writes the recorded input into the same client input
+//                                  path (the CL_CreateCmd output, hooked at exe 0x00408BD5), time-based: the engine's
+//                                  own serverTime is kept and each usercmd gets the input in effect at that time of the
+//                                  recording (see ReplayCursor), so a 60 fps recording replays the same path at any
+//                                  frame rate; the bench measures it (one `replay` phase, per-second lines, a summary
+//                                  against the recording). COD2O_BENCH_REPLAY_LOOPS=n repeats the recording n times
+//                                  (the fixed start is re-applied before every loop).
 //   COD2O_BENCH=1 + COD2O_BENCH_RECORD=tag records the scripted bench's own usercmd stream (the test does this and
 //   replays it).
 //
 // Optional: COD2O_BENCH_SETTLE_MS (default 3000), COD2O_BENCH_QUIT=1 quits the game when the run is done,
 // COD2O_BENCH_SHOTS=1 back-buffer screenshots per key phase (auto in COD2ONLINE_TESTMODE=1).
+//
+// Cheats: the fixed start (give, setviewpos) needs sv_cheats. It only ever runs on the local listen server of this
+// process with no other human player on it, on mp_toujane; anywhere else it is refused (nothing sent, no teleport).
+// The record server has cheats from devmap; on a plain "map" server (the environment runs) sv_cheats is switched on
+// through the dvar API for the fixed start only and restored right after it.
 //
 // Nothing of this is enabled without the environment variables or a console command: no frame observer, no input
 // hook, no log lines, no files.
@@ -68,8 +82,9 @@ constexpr uintptr_t VAR_CLIENT_VIDCONFIG = 0x00966D5C; // cls.vidConfig: +0 widt
 constexpr uintptr_t SITE_CL_CREATECMD = 0x00408BD5;   // call CL_CreateCmd (ebx = usercmd_t* out, eax = out)
 constexpr uintptr_t FN_CL_CREATECMD   = 0x00408B00;
 
-// Fixed start on mp_toujane: mp_tdm_spawn at (2569 2274 105) yaw 210 from the map's entity lump. Same for the
-// scripted bench, a manual record and a replay. The weapon is the scoped Lee-Enfield (allies sniper) with full ammo.
+// Fixed start on mp_toujane: a Toujane spawn point with open ground in front (the scripted loop walks, strafes and
+// walks back without hitting a wall), facing yaw 0. Same for the scripted bench, a recording and a replay. The weapon is
+// the scoped Lee-Enfield (allies sniper) with full ammo.
 constexpr float START_X = 921.0f, START_Y = 1646.0f, START_Z = 216.0f;
 constexpr float START_YAW = 0.0f, START_PITCH = 0.0f;
 constexpr const char* BENCH_MAP = "mp_toujane";
@@ -262,7 +277,6 @@ static bool g_stopRecordRequested = false;
 static double g_replayLastLoggedFov = 0;
 static int g_replayDoneFrames = 0;
 static void endReplayPhaseLike();
-static void resetSessionKeepRec();
 static void endPhase();
 
 static BenchMode g_mode = M_NONE;
@@ -271,6 +285,13 @@ static std::string g_tag;
 static std::string g_recordTag;          // record output / replay input
 static bool g_recordEnabled = false;     // record the input of this run
 static int g_replayLoops = 1;
+static bool g_byCommand = false;         // session started by the recordstart console command (player messages)
+static double g_recordStartMs = 0;       // QPC ms when the recording began (saved line)
+
+// recordstart's own record server
+enum OwnServerState { OS_NONE, OS_STARTING, OS_UP };
+static OwnServerState g_own = OS_NONE;
+static int g_hostClient = -1;            // client number of the listen host (loopback) at the last fixed start
 
 static LARGE_INTEGER g_freq = {};
 static double g_tickMs = 0;
@@ -413,9 +434,346 @@ static void cbuf(const char* fmt, ...) {
     Cbuf_AddText(cmd);
 }
 
+// ---------------------------------------------------------------- engine sites (recordstart, guard, replay checks)
+// Engine bytes the server view, the player messages, the shot count and the end pose depend on: the svs.clients loop
+// of SV_Status_f, the loopback test of the "is this client local" helper, devmap -> sv_cheats in SV_Map_f, the game's
+// own sv_cheats pointer, SV_SendServerCommand (called with the client in eax) and the dvar set routine Dvar_SetString
+// runs (source 0: no latch, no console line; used for g_gametype), getammocount's ammo/clip arrays,
+// ps.origin in setviewpos, delta_angles/pers.cmd in SetClientViewAngle and SV_UserMove's "only newer serverTimes run"
+// test. Checked once on first use (and in the self-test); on any other exe build recordstart and the fixed start
+// refuse instead of guessing.
+struct EngineSite { const char* what; uintptr_t addr; const char* bytes; size_t len; };
+static const EngineSite kEngineSites[] = {
+    {"SV_Status_f sv_running", 0x00452520, "\xA1\x08\x61\xC2\x00", 5},
+    {"SV_Status_f sv_maxclients", 0x00452568, "\xA1\x10\x28\xD5\x00", 5},
+    {"SV_Status_f svs.clients", 0x00452570, "\x8B\x35\x0C\x57\xD3\x00", 6},
+    {"SV_Status_f remoteAddress", 0x0045267D, "\x8D\x86\xD4\xE6\x06\x00", 6},
+    {"SV_Status_f client_t size", 0x0045271E, "\x81\xC6\x64\x10\x0B\x00", 6},
+    {"local client = loopback", 0x00457A48, "\x83\xF8\x02", 3},
+    {"SV_Map_f devmap", 0x00451C5D, "\xB9\x18\xC3\x5A\x00", 5},
+    {"SV_Map_f sv_cheats", 0x00451C88, "\xA1\x4C\x28\xD5\x00", 5},
+    {"G_RegisterDvars sv_cheats", 0x004FB5BA, "\xA3\xEC\x7D\x89\x01", 5},
+    {"g_entities client", 0x0052CA8C, "\x8B\x91\xD8\x44\x74\x01", 6},
+    {"SV_SendServerCommand", 0x0045A670, "\x8B\x4C\x24\x08\x55\x56\x8B\xF0", 8},
+    {"Dvar_SetFromString (Dvar_SetString)", 0x00438900, "\x8A\x4B\x06\x81\xEC\x00\x04\x00\x00", 9},
+    {"getammocount ammo/clip", 0x005053C7,
+     "\x8B\x04\x85\x00\x82\x72\x01\x8B\x8E\x58\x01\x00\x00\x8B\x90\xD0\x01\x00\x00\x8B\x80\xC8\x01\x00\x00"
+     "\x8B\xB4\x81\x44\x01\x00\x00\x8B\x94\x91\x44\x03\x00\x00", 39},
+    {"setviewpos ps.origin", 0x0051BB34, "\x8B\x86\x58\x01\x00\x00\x8B\x0F\x89\x48\x14", 11},
+    {"SetClientViewAngle delta_angles", 0x004FDC7D, "\xBD\xD4\x26\x00\x00\xB8\x54\x00\x00\x00", 10},
+    {"SV_UserMove serverTime order", 0x004562D6, "\x3B\x85\x24\x08\x02\x00", 6},
+};
+constexpr int ENGINE_SITE_COUNT = (int)(sizeof(kEngineSites) / sizeof(kEngineSites[0]));
 
+// gclient_t / weapon def fields (see the sites above)
+constexpr uintptr_t GC_PS_ORIGIN = 0x14;      // vec3 ps.origin (server position, feet)
+constexpr uintptr_t GC_DELTA_ANGLES = 0x54;   // int[3] ps.delta_angles
+constexpr uintptr_t GC_PS_WEAPON = 0xd4;      // int ps.weapon
+constexpr uintptr_t GC_AMMO = 0x144;          // int[128] ps.ammo (by ammo index)
+constexpr uintptr_t GC_AMMOCLIP = 0x344;      // int[128] ps.ammoclip (by clip index)
+constexpr uintptr_t GC_PERS_CMD_ANGLES = 0x26d4;   // int[3] pers.cmd.angles (last usercmd the server ran)
+constexpr uintptr_t VAR_BG_WEAPONDEFS = 0x01728200; // WeaponDef*[] by weapon index
+constexpr uintptr_t WEAPDEF_AMMO_INDEX = 0x1c8, WEAPDEF_CLIP_INDEX = 0x1d0;
+
+static int checkEngineSites(const char** firstBad) {
+    int bad = 0;
+    for (int i = 0; i < ENGINE_SITE_COUNT; i++) {
+        if (!patch::matches(kEngineSites[i].addr, kEngineSites[i].bytes, kEngineSites[i].len)) {
+            if (!bad && firstBad) *firstBad = kEngineSites[i].what;
+            bad++;
+        }
+    }
+    return bad;
+}
+
+static int g_engineState = -1;   // -1 not checked yet, 0 differs, 1 ok
+static bool engineOk() {
+    if (g_engineState < 0) {
+        const char* bad = "";
+        int n = checkEngineSites(&bad);
+        g_engineState = n == 0 ? 1 : 0;
+        if (n) log_error("bench: %d engine site(s) differ (first: %s); recordstart and the fixed start are off", n, bad);
+    }
+    return g_engineState == 1;
+}
+
+// ---------------------------------------------------------------- sv_cheats
+// The record server has cheats from devmap. On a plain "map" server (environment runs with +map mp_toujane) the fixed
+// start switches sv_cheats on through the dvar API (sv_cheats is DVAR_INIT: the console `set` refuses it) and restores
+// the previous values as soon as the fixed start commands are through. The dvar by name, the server's pointer (what
+// devmap sets) and the game's own pointer (exe 0x01897DEC, what CheatsOk reads) are all covered.
+constexpr int CHEAT_DVARS = 3;
+static bool g_cheatsPoked = false;
+static bool g_cheatsPrev[CHEAT_DVARS] = {false, false, false};
+
+static dvar_t* cheatsDvar(int which) {
+    dvar_t* d = which == 0 ? Dvar_FindVar("sv_cheats")
+              : which == 1 ? *(dvar_t**)VAR_SV_CHEATS_DVAR : *(dvar_t**)VAR_GAME_CHEATS_DVAR;
+    return (d && d->type == 0) ? d : NULL;
+}
+static bool cheatsOn() {
+    bool any = false;
+    for (int i = 0; i < CHEAT_DVARS; i++) {
+        dvar_t* d = cheatsDvar(i);
+        if (!d) continue;
+        if (!d->current.boolean) return false;
+        any = true;
+    }
+    return any;
+}
+static void setCheats(dvar_t* d, bool on) {
+    if (!d) return;
+    Dvar_SetBool(d, on);
+    d->current.boolean = on;
+    d->modified = true;
+}
+// Returns the note for the fixed start log line.
+static const char* cheatsForFixedStart() {
+    if (cheatsOn()) return "sv_cheats already on: devmap";
+    if (!g_cheatsPoked) {
+        for (int i = 0; i < CHEAT_DVARS; i++) {
+            dvar_t* d = cheatsDvar(i);
+            g_cheatsPrev[i] = d && d->current.boolean;
+        }
+        g_cheatsPoked = true;
+    }
+    for (int i = 0; i < CHEAT_DVARS; i++) setCheats(cheatsDvar(i), true);
+    return "sv_cheats on for the fixed start only";
+}
+static void restoreCheats(const char* when) {
+    if (!g_cheatsPoked) return;
+    g_cheatsPoked = false;
+    // reverse order: the dvar by name (index 0) usually is the same object as the others and ends with its own value
+    for (int i = CHEAT_DVARS - 1; i >= 0; i--) setCheats(cheatsDvar(i), g_cheatsPrev[i]);
+    dvar_t* d = cheatsDvar(0);
+    log_info("bench: sv_cheats restored to %d %s", d ? (int)d->current.boolean : -1, when);
+}
+
+// ---------------------------------------------------------------- local server view
+struct ServerView {
+    int clientState;      // VAR_CLIENT_STATE: <= 1 main menu, 2..7 connecting/loading, 8 in game
+    bool serverRunning;   // sv_running: a server runs in this process
+    bool localServer;     // connected to that server (cls.servername "localhost")
+    bool toujane;         // mapname mp_toujane
+    bool ownRecordServer; // the record server recordstart started (devmap mp_toujane), still up
+    int otherHumans;      // connected clients that are neither the loopback host nor bots; -1 unknown
+    int hostClient;       // client number of the loopback host, -1 none
+};
+
+static bool svRunning() {
+    dvar_t* d = *(dvar_t**)VAR_SV_RUNNING_DVAR;
+    return d && d->current.boolean;
+}
+
+static void readServerView(ServerView& v) {
+    v.clientState = *(volatile int*)VAR_CLIENT_STATE;
+    v.serverRunning = svRunning();
+    v.localServer = v.serverRunning && _stricmp((const char*)VAR_CLS_SERVERNAME, "localhost") == 0;
+    v.toujane = _stricmp(dvarStr("mapname"), BENCH_MAP) == 0;
+    v.ownRecordServer = g_own == OS_UP && v.serverRunning && v.toujane && cheatsOn();
+    v.otherHumans = -1;
+    v.hostClient = -1;
+    if (!v.serverRunning || !engineOk()) return;
+    char* clients = *(char**)VAR_SVS_CLIENTS;
+    dvar_t* maxc = *(dvar_t**)VAR_SV_MAXCLIENTS_DVAR;
+    if (!clients || !maxc) return;
+    int n = maxc->current.integer;
+    if (n < 0) n = 0;
+    if (n > 64) n = 64;
+    int others = 0;
+    for (int i = 0; i < n; i++) {
+        const char* cl = clients + (size_t)i * CLIENT_T_SIZE;
+        if (*(const int*)(cl + CLIENT_T_STATE) < 2) continue;   // free or zombie slot
+        int type = *(const int*)(cl + CLIENT_T_ADR_TYPE);
+        if (type == NA_LOOPBACK) {
+            if (v.hostClient < 0) v.hostClient = i;
+        } else if (type != NA_BOT) {
+            others++;
+        }
+    }
+    v.otherHumans = others;
+}
+
+// What recordstart does in a given situation (pure: covered by the self-test).
+enum RecordStartAction { RS_START_SERVER, RS_RECORD_HERE, RS_REFUSE_BUSY, RS_REFUSE_STARTING, RS_REFUSE_REMOTE,
+                         RS_REFUSE_PLAYERS, RS_REFUSE_MATCH };
+static RecordStartAction decideRecordStart(const ServerView& v, bool busy) {
+    if (busy) return RS_REFUSE_BUSY;
+    if (v.clientState <= 1) return v.serverRunning ? RS_REFUSE_STARTING : RS_START_SERVER;   // main menu
+    if (!v.localServer) return RS_REFUSE_REMOTE;                    // someone else's server (or connecting to one)
+    if (v.otherHumans != 0) return RS_REFUSE_PLAYERS;               // hosting with other players (or unknown)
+    if (!v.ownRecordServer || !v.toujane) return RS_REFUSE_MATCH;   // the player's own normal match
+    if (v.clientState != CLIENT_STATE_ACTIVE) return RS_REFUSE_STARTING;
+    return RS_RECORD_HERE;
+}
+static const char* recordStartActionName(RecordStartAction a) {
+    switch (a) {
+        case RS_START_SERVER: return "start own record server";
+        case RS_RECORD_HERE: return "record on the own record server";
+        case RS_REFUSE_BUSY: return "refused: busy";
+        case RS_REFUSE_STARTING: return "refused: server still starting";
+        case RS_REFUSE_REMOTE: return "refused: connected to another server";
+        case RS_REFUSE_PLAYERS: return "refused: hosting a server with other players";
+        default: return "refused: in a match that is not the record server";
+    }
+}
+
+// Where the fixed start may run (pure): only the listen server of this process, nobody else on it, mp_toujane.
+enum FixedStartVerdict { FS_OK, FS_REMOTE, FS_UNKNOWN, FS_PLAYERS, FS_MAP };
+static FixedStartVerdict checkFixedStart(const ServerView& v) {
+    if (!v.serverRunning || !v.localServer) return FS_REMOTE;
+    if (v.otherHumans < 0 || v.hostClient < 0) return FS_UNKNOWN;
+    if (v.otherHumans > 0) return FS_PLAYERS;
+    if (!v.toujane) return FS_MAP;
+    return FS_OK;
+}
+static const char* fixedStartWhy(FixedStartVerdict f) {
+    switch (f) {
+        case FS_OK: return "ok";
+        case FS_REMOTE: return "not on the local listen server of this game (remote server)";
+        case FS_UNKNOWN: return "local server state unknown";
+        case FS_PLAYERS: return "other players are on the server";
+        default: return "the map is not mp_toujane";
+    }
+}
+
+// The listen host's own game client (g_entities[client].client, gclient_t*), NULL if there is none.
+static void* hostGclient() {
+    if (g_hostClient < 0 || g_hostClient >= 64) return NULL;
+    return *(void**)(VAR_G_ENTITIES + (uintptr_t)g_hostClient * GENTITY_SIZE + 0x158);
+}
+
+// setviewpos leaves EF_TELEPORT_BIT (ps.eFlags bit 1, gclient + 0xA0) set; while it is on, client movement input is
+// not applied to the predicted player (he stands still). Cleared every settle frame after the teleport.
+static void clearTeleportBit() {
+    void* cl = hostGclient();
+    if (cl) *(int*)((uintptr_t)cl + 0xa0) &= ~2;
+}
+
+// Server-side pose of the listen host: ps.origin and the view angles the server uses
+// (SHORT2ANGLE(pers.cmd.angles + delta_angles)), in -180..180.
+struct ServerPose { float origin[3]; float view[3]; };
+static float shortToAngle(int s) {
+    float a = (float)((s & 0xffff) * (360.0 / 65536.0));
+    return a > 180.0f ? a - 360.0f : a;
+}
+static bool readServerPose(ServerPose& p) {
+    if (!engineOk()) return false;
+    void* gc = hostGclient();
+    if (!gc) return false;
+    const float* o = (const float*)((uintptr_t)gc + GC_PS_ORIGIN);
+    const int* cmdA = (const int*)((uintptr_t)gc + GC_PERS_CMD_ANGLES);
+    const int* delta = (const int*)((uintptr_t)gc + GC_DELTA_ANGLES);
+    for (int i = 0; i < 3; i++) {
+        p.origin[i] = o[i];
+        p.view[i] = shortToAngle(cmdA[i] + delta[i]);
+    }
+    return true;
+}
+
+// ps.commandTime: the serverTime of the last usercmd the server ran for the listen host
+static bool serverCommandTime(int* t) {
+    if (!engineOk()) return false;
+    void* gc = hostGclient();
+    if (!gc) return false;
+    *t = *(const int*)gc;
+    return true;
+}
+
+static int currentWeapon() {
+    void* gc = hostGclient();
+    return gc ? *(const int*)((uintptr_t)gc + GC_PS_WEAPON) : 0;
+}
+// ammo + clip of one weapon of the listen host (what the getammocount script method returns), -1 if unknown
+static int weaponAmmoTotal(int weapon) {
+    if (!engineOk() || weapon <= 0 || weapon >= 128) return -1;
+    void* gc = hostGclient();
+    if (!gc) return -1;
+    const char* def = ((const char* const*)VAR_BG_WEAPONDEFS)[weapon];
+    if (!def) return -1;
+    int ai = *(const int*)(def + WEAPDEF_AMMO_INDEX);
+    int ci = *(const int*)(def + WEAPDEF_CLIP_INDEX);
+    if (ai < 0 || ai >= 128 || ci < 0 || ci >= 128) return -1;
+    return *(const int*)((uintptr_t)gc + GC_AMMO + ai * 4) + *(const int*)((uintptr_t)gc + GC_AMMOCLIP + ci * 4);
+}
+
+// ---------------------------------------------------------------- player messages
+static void sendServerCommand(void* client, const char* text) {
+    const uintptr_t fn = FN_SV_SENDSERVERCOMMAND;
+    const char* fmt = "%s";
+    __asm {
+        push text
+        push fmt
+        push 0
+        mov eax, client
+        call fn
+        add esp, 12
+    }
+}
+
+// The same server command GScr iprintln ('f', game message) / iprintlnbold ('g', bold centre line) sends, to the
+// listen host only. Our texts never contain '"'.
+static void screenLine(bool bold, const char* text) {
+    if (!engineOk() || !svRunning()) return;
+    ServerView v;
+    readServerView(v);
+    if (!v.localServer || v.hostClient < 0) return;
+    char* cl = *(char**)VAR_SVS_CLIENTS + (size_t)v.hostClient * CLIENT_T_SIZE;
+    if (*(const int*)(cl + CLIENT_T_STATE) < 3) return;   // not primed / active yet
+    char cmd[320];
+    _snprintf_s(cmd, sizeof(cmd), _TRUNCATE, "%c \"%s\"", bold ? 'g' : 'f', text);
+    sendServerCommand(cl, cmd);
+}
+
+// One line for the player in the console (and console_mp.log); cod2online.log gets it once (log_quiet: no second
+// "CoD2Online:" copy in the console).
+static void say(const char* fmt, ...) {
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(msg, sizeof(msg), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    Com_Printf("%s\n", msg);
+    log_quiet("%s", msg);
+}
+
+// Where the recordings are, as the player knows the folder.
+static void friendlyBenchDir(char* out, size_t cap) {
+    if (strcmp(paths::homeSource(), "FOLDERID_Documents") == 0)
+        _snprintf_s(out, cap, _TRUNCATE, "Documents/My Games/CoD2-Online/bench");
+    else
+        _snprintf_s(out, cap, _TRUNCATE, "%s\\bench", paths::home());
+}
+
+// ---------------------------------------------------------------- g_gametype for the record server
+// The record server is team deathmatch. g_gametype is set to tdm through the dvar API (source "code": no latching,
+// no console line) right before devmap, and the player's own value is put back as soon as the server runs (the game
+// read its gametype at G_InitGame), so a saved config never holds our value.
+static std::string g_savedGametype;
+static bool g_gametypeChanged = false;
+
+static void setRecordGametype() {
+    dvar_t* d = Dvar_FindVar("g_gametype");
+    if (!d || d->type != 7 || !d->current.string) return;
+    if (_stricmp(d->current.string, "tdm") == 0) return;
+    g_savedGametype = d->current.string;
+    Dvar_SetString(d, "tdm");
+    g_gametypeChanged = true;
+    log_info("recordstart: g_gametype %s -> tdm for the record server", g_savedGametype.c_str());
+}
+static void restoreGametype() {
+    if (!g_gametypeChanged) return;
+    g_gametypeChanged = false;
+    dvar_t* d = Dvar_FindVar("g_gametype");
+    if (d && d->type == 7) Dvar_SetString(d, g_savedGametype.c_str());
+    log_info("recordstart: g_gametype restored to %s (the player's own setting)", g_savedGametype.c_str());
+}
+
+// ---------------------------------------------------------------- fixed start
 static std::vector<std::string> g_fixedQueue;
 static double g_fixedNextMs = 0;
+static double g_fixedLastSentMs = 0;
+static int g_fixedFramesSince = 0;
 static bool g_settleTimerStarted = false;
 static double g_settleTimerStartMs = 0;
 
@@ -428,11 +786,33 @@ static void fixedQueuePush(const char* fmt, ...) {
     g_fixedQueue.push_back(cmd);
 }
 
+// Sends the next queued fixed start command (one per 350 ms: several client->server commands in the same frame were
+// not all applied). True while commands are still queued.
+static bool fixedQueueTick(double now) {
+    if (g_fixedQueue.empty()) return false;
+    if (now >= g_fixedNextMs) {
+        const std::string& cmd = g_fixedQueue.front();
+        log_info("bench: fixed start cmd: %s", cmd.c_str());
+        cbuf("%s", cmd.c_str());
+        g_fixedQueue.erase(g_fixedQueue.begin());
+        g_fixedNextMs = now + 350.0;
+        g_fixedLastSentMs = now;
+        g_fixedFramesSince = 0;
+    }
+    return true;
+}
+
+// sv_cheats back to its old value once the server has run the last fixed start command (0.5 s and 5 frames after it
+// was sent).
+static void maybeRestoreCheats(double now) {
+    if (g_cheatsPoked && g_fixedQueue.empty() && now - g_fixedLastSentMs >= 500.0 && g_fixedFramesSince >= 5)
+        restoreCheats("after the fixed start");
+}
+
 static bool currentWeaponMatchesFixed() {
-    const uintptr_t base = 0x01744380;   // g_entities, stride 0x230 (entity 0 = the listen host)
-    void* client = *(void**)(base + 0x158);
+    void* client = hostGclient();
     if (!client) return false;
-    int cur = *(int*)((uintptr_t)client + 0xd4);
+    int cur = *(int*)((uintptr_t)client + GC_PS_WEAPON);
     if (cur <= 0) return false;
     uintptr_t expected = 0;
     const char* w = FIXED_WEAPON;
@@ -448,38 +828,50 @@ static bool currentWeaponMatchesFixed() {
     return expected != 0 && current == expected;
 }
 
-static void sendFixedStart() {
-    // Host/listen server: sv_cheats is a DVAR_INIT dvar (the console `set` refuses it: "sv_cheats is read only"),
-    // so it is set through the engine's dvar API (the cheat checks read the current value). The engine commands are
-    // sent one per 250 ms frame batch: several client->server commands in the same frame were not all applied.
-    dvar_t* cheats = Dvar_FindVar("sv_cheats");
-    if (cheats && cheats->type == 0) {
-        Dvar_SetBool(cheats, true);
-        cheats->current.boolean = true;
-        cheats->modified = true;
+// Queues the fixed start. Refused (false: nothing sent, no cheats, no teleport) unless this process hosts the listen
+// server the player is on, nobody else is on it and the map is mp_toujane.
+//
+// The client view angles are held at the start angles from here on: setviewpos sets delta_angles = start - the last
+// usercmd angles the server ran, so with the usercmd at the start angles too the view is exactly the start view in
+// every run (and a recording's usercmd angles mean the same in its replay).
+static bool sendFixedStart() {
+    ServerView v;
+    readServerView(v);
+    FixedStartVerdict fv = engineOk() ? checkFixedStart(v) : FS_UNKNOWN;
+    if (fv != FS_OK) {
+        log_error("bench: fixed start refused: %s; no cheats, no teleport", fixedStartWhy(fv));
+        return false;
     }
-    // The game code's cheat check reads its own dvar pointer at exe 0x01897DEC (G_InitGame registers sv_cheats there),
-    // which is not always the dvar Dvar_FindVar returns: set it too.
-    dvar_t* gameCheats = *(dvar_t**)0x01897DEC;
-    if (gameCheats && gameCheats->type == 0) {
-        Dvar_SetBool(gameCheats, true);
-        gameCheats->current.boolean = true;
-        gameCheats->modified = true;
-    }
+    g_hostClient = v.hostClient;
+    const char* cheatsNote = cheatsForFixedStart();
     g_fixedQueue.clear();
     fixedQueuePush("give %s", FIXED_WEAPON);
     fixedQueuePush("give ammo");
     fixedQueuePush("setviewpos %.0f %.0f %.0f %.0f", START_X, START_Y, START_Z, START_YAW);
-    g_fixedNextMs = lastQpcMs();
+    g_fixedNextMs = lastQpcMs() + 200.0;   // the start angles reach the server first
+    g_fixedLastSentMs = lastQpcMs();
+    g_fixedFramesSince = 0;
     g_settleTimerStarted = false;
-    log_info("bench: fixed start: team allies (join menu), weapon %s, ammo full, setviewpos %.0f %.0f %.0f yaw %.0f (sv_cheats set)",
-             FIXED_WEAPON, START_X, START_Y, START_Z, START_YAW);
+    setViewAngles(START_PITCH, START_YAW, 0.0f);
+    log_info("bench: fixed start: team allies (join menu), weapon %s, ammo full, setviewpos %.0f %.0f %.0f yaw %.0f (%s; "
+             "local listen server, host client %d, no other players)",
+             FIXED_WEAPON, START_X, START_Y, START_Z, START_YAW, cheatsNote, v.hostClient);
+    return true;
 }
 
 // ---------------------------------------------------------------- record / replay file
+// Text file bench\<name>.rec. Frame lines (unchanged since version 1):
+//   i dt_ms serverTime_delta_ms viewPitch viewYaw viewRoll cmdA0 cmdA1 cmdA2 buttons fwd right b8 b9 b1a b1b
+// Version 2 adds header lines with what the recording did, so a replay can compare itself with it:
+//   duration <server ms> <wall ms>, presses <attack presses the server ran>, shots <ammo used, -1 unknown>,
+//   end <x y z> <pitch yaw roll> <ms> (the player's server position and view angles when the recording stopped, and
+//   the server time they belong to in ms since the first recorded frame).
+// Version 1 files still load (no comparison values).
+constexpr int REC_VERSION = 2;
+
 struct RecFrame {
     float dtMs;
-    int sdt;             // cmd serverTime delta since the previous frame (ms): keeps the server clock identical
+    int sdt;             // cmd serverTime delta since the previous frame (ms)
     float vpitch, vyaw, vroll;
     int a[3];
     int buttons;
@@ -487,9 +879,59 @@ struct RecFrame {
     int b8, b9, b1a, b1b;
 };
 
-static std::vector<RecFrame> g_rec;
+struct RecInfo {
+    int version;
+    int gameMs;          // -1 unknown
+    double wallMs;       // -1 unknown
+    int presses;         // -1 unknown
+    int shots;           // -1 unknown
+    bool haveEnd;
+    float end[6];        // x y z pitch yaw roll
+    int endAtMs;         // server time of that pose, ms since the first recorded frame (-1 unknown)
+};
 
-static bool writeRec(const char* tag) {
+static std::vector<RecFrame> g_rec;
+static RecInfo g_recInfo = {};
+
+static void recInfoUnknown(RecInfo& info) {
+    info = RecInfo{};
+    info.gameMs = -1;
+    info.wallMs = -1;
+    info.presses = -1;
+    info.shots = -1;
+    info.endAtMs = -1;
+}
+
+// One header line of a .rec file (pure: covered by the self-test). True if the line was a header line.
+static bool parseRecHeaderLine(const char* line, int* version, int* frames, RecInfo& info) {
+    if (strncmp(line, "cod2o-bench-rec ", 16) == 0) { *version = atoi(line + 16); return true; }
+    if (strncmp(line, "frames ", 7) == 0) { *frames = atoi(line + 7); return true; }
+    if (strncmp(line, "duration ", 9) == 0) {
+        int g = -1;
+        double w = -1;
+        if (sscanf_s(line + 9, "%d %lf", &g, &w) == 2) { info.gameMs = g; info.wallMs = w; }
+        return true;
+    }
+    if (strncmp(line, "presses ", 8) == 0) { info.presses = atoi(line + 8); return true; }
+    if (strncmp(line, "shots ", 6) == 0) { info.shots = atoi(line + 6); return true; }
+    if (strncmp(line, "end ", 4) == 0) {
+        float e[6];
+        int at = -1;
+        int n = sscanf_s(line + 4, "%f %f %f %f %f %f %d", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5], &at);
+        if (n >= 6) {
+            memcpy(info.end, e, sizeof(e));
+            info.haveEnd = true;
+            info.endAtMs = n == 7 ? at : -1;
+        }
+        return true;
+    }
+    if (strncmp(line, "map ", 4) == 0 || strncmp(line, "start ", 6) == 0 || line[0] == '#' || line[0] == '\n' ||
+        line[0] == '\r' || line[0] == 0)
+        return true;
+    return false;
+}
+
+static bool writeRec(const char* tag, const RecInfo& info) {
     char file[MAX_PATH], path[MAX_PATH];
     _snprintf_s(file, sizeof(file), _TRUNCATE, "%s.rec", tag);
     benchPath(file, path, sizeof(path));
@@ -498,9 +940,15 @@ static bool writeRec(const char* tag) {
         log_error("bench: cannot write %s", path);
         return false;
     }
-    fprintf(f, "cod2o-bench-rec 1\n");
+    fprintf(f, "cod2o-bench-rec %d\n", REC_VERSION);
     fprintf(f, "map %s\n", BENCH_MAP);
     fprintf(f, "start %.2f %.2f %.2f %.2f %.2f\n", START_X, START_Y, START_Z, START_YAW, START_PITCH);
+    fprintf(f, "duration %d %.1f\n", info.gameMs, info.wallMs);
+    fprintf(f, "presses %d\n", info.presses);
+    fprintf(f, "shots %d\n", info.shots);
+    if (info.haveEnd)
+        fprintf(f, "end %.2f %.2f %.2f %.2f %.2f %.2f %d\n", info.end[0], info.end[1], info.end[2], info.end[3],
+                info.end[4], info.end[5], info.endAtMs);
     fprintf(f, "frames %d\n", (int)g_rec.size());
     fprintf(f, "# i dt_ms serverTime_delta_ms viewPitch viewYaw viewRoll cmdA0 cmdA1 cmdA2 buttons fwd right b8 b9 b1a b1b\n");
     for (size_t i = 0; i < g_rec.size(); i++) {
@@ -508,13 +956,19 @@ static bool writeRec(const char* tag) {
         fprintf(f, "%d %.3f %d %.4f %.4f %.4f %d %d %d %d %d %d %d %d %d %d\n", (int)i, r.dtMs, r.sdt, r.vpitch,
                 r.vyaw, r.vroll, r.a[0], r.a[1], r.a[2], r.buttons, r.fwd, r.right, r.b8, r.b9, r.b1a, r.b1b);
     }
+    bool ok = !ferror(f);
     fclose(f);
+    if (!ok) {
+        log_error("bench: writing %s failed", path);
+        return false;
+    }
     log_info("bench: recorded %d frames to %s", (int)g_rec.size(), path);
     return true;
 }
 
 static bool readRec(const char* tag, int* outCount) {
     g_rec.clear();
+    recInfoUnknown(g_recInfo);
     char file[MAX_PATH], path[MAX_PATH];
     _snprintf_s(file, sizeof(file), _TRUNCATE, "%s.rec", tag);
     benchPath(file, path, sizeof(path));
@@ -525,33 +979,179 @@ static bool readRec(const char* tag, int* outCount) {
     }
     char line[512];
     int version = 0, frames = -1;
-    bool ok = true;
     while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "cod2o-bench-rec ", 16) == 0) {
-            version = atoi(line + 16);
-        } else if (strncmp(line, "frames ", 7) == 0) {
-            frames = atoi(line + 7);
-        } else if (line[0] == '#' || line[0] == 'm' || line[0] == 's' || line[0] == '\n' || line[0] == '\r') {
-            continue;
-        } else {
-            RecFrame r = {};
-            int idx = 0;
-            if (sscanf_s(line, "%d %f %d %f %f %f %d %d %d %d %d %d %d %d %d %d", &idx, &r.dtMs, &r.sdt,
-                         &r.vpitch, &r.vyaw, &r.vroll, &r.a[0], &r.a[1], &r.a[2], &r.buttons, &r.fwd, &r.right,
-                         &r.b8, &r.b9, &r.b1a, &r.b1b) == 16) {
-                g_rec.push_back(r);
-            }
-        }
+        if (parseRecHeaderLine(line, &version, &frames, g_recInfo)) continue;
+        RecFrame r = {};
+        int idx = 0;
+        if (sscanf_s(line, "%d %f %d %f %f %f %d %d %d %d %d %d %d %d %d %d", &idx, &r.dtMs, &r.sdt, &r.vpitch,
+                     &r.vyaw, &r.vroll, &r.a[0], &r.a[1], &r.a[2], &r.buttons, &r.fwd, &r.right, &r.b8, &r.b9,
+                     &r.b1a, &r.b1b) == 16)
+            g_rec.push_back(r);
     }
     fclose(f);
-    if (version != 1 || frames < 0 || (int)g_rec.size() != frames) {
+    g_recInfo.version = version;
+    if ((version != 1 && version != 2) || frames < 0 || (int)g_rec.size() != frames || g_rec.empty()) {
         log_error("bench: bad recording %s (version %d, frames %d, read %d)", path, version, frames, (int)g_rec.size());
         return false;
     }
     if (outCount) *outCount = (int)g_rec.size();
-    log_info("bench: loaded recording %s (%d frames)", path, (int)g_rec.size());
-    return ok;
+    log_info("bench: loaded recording %s (version %d, %d frames)", path, version, (int)g_rec.size());
+    return true;
 }
+
+// ---------------------------------------------------------------- time-based playback (pure: covered by the self-test)
+// The timeline. The server runs a usercmd only when its serverTime is newer than the last one it ran (SV_UserMove,
+// exe 0x004562D6), so recorded frames with a serverTime delta of 0 never reached the game: the timeline is frame 0
+// plus every frame with a delta > 0, at its accumulated server time (ms since the first recorded frame). Frame k
+// covers the server time (t[k-1], t[k]].
+struct PlayFrame {
+    int t;
+    RecFrame f;
+};
+
+static void buildPlayback(const std::vector<RecFrame>& rec, std::vector<PlayFrame>& out) {
+    out.clear();
+    int t = 0;
+    for (size_t i = 0; i < rec.size(); i++) {
+        if (i > 0) {
+            if (rec[i].sdt <= 0) continue;
+            t += rec[i].sdt;
+        }
+        PlayFrame p;
+        p.t = t;
+        p.f = rec[i];
+        out.push_back(p);
+    }
+}
+
+static int countPresses(const std::vector<PlayFrame>& play, int bit) {
+    int n = 0, prev = 0;
+    for (const PlayFrame& p : play) {
+        int on = (int)(((unsigned)p.f.buttons >> bit) & 1u);
+        if (on && !prev) n++;
+        prev = on;
+    }
+    return n;
+}
+
+static int lerpShortAngle(int a, int b, double frac) {
+    int d = ((b - a + 32768) & 0xffff) - 32768;   // shortest way round in 1/65536 turns
+    return (a + (int)floor(d * frac + 0.5)) & 0xffff;
+}
+static float lerpAngle(float a, float b, double frac) {
+    return (float)(a + remainder((double)b - (double)a, 360.0) * frac);
+}
+
+struct ReplayOut {
+    int buttons;
+    int a[3];
+    float view[3];
+    int fwd, right, b8, b9, b1a, b1b;
+    int attackPresses;   // presses of the attack button that start in this output
+    bool done;           // the whole recording has been played
+};
+
+// Gives the input in effect at a server time `clock` (ms since the first recorded frame), for one replay usercmd:
+//  - movement (forward/right) and the other bytes from the recorded frame covering that time;
+//  - view and usercmd angles interpolated between the two recorded frames around it (the shortest way round);
+//  - every recorded button press exactly once: presses are counted when their frame's time has passed; a pending
+//    press is delivered on the next output (after a one-output release if the button is still down), so a tap that
+//    fits inside one replay frame is not lost and a double tap is not merged; held buttons follow the recording, so
+//    holds last their recorded duration;
+//  - the weapon bytes (b8, b9): every recorded change once, in order.
+// done: the clock reached the end of the recording and nothing is pending.
+struct ReplayCursor {
+    const std::vector<PlayFrame>* play = NULL;
+    int next = 0;
+    int pending[32] = {};
+    unsigned outButtons = 0;
+    std::vector<int> q8, q9;
+    int out8 = 0, out9 = 0;
+
+    void reset(const std::vector<PlayFrame>* p) {
+        play = p;
+        next = 0;
+        memset(pending, 0, sizeof(pending));
+        outButtons = 0;
+        q8.clear();
+        q9.clear();
+        out8 = out9 = 0;
+    }
+    int durationMs() const { return play && !play->empty() ? play->back().t : 0; }
+
+    int cover(int clock) const {
+        const std::vector<PlayFrame>& P = *play;
+        int n = (int)P.size();
+        if (clock <= 0 || n == 1) return 0;
+        if (clock >= P[n - 1].t) return n - 1;
+        int lo = 1, hi = n - 1;   // first frame with t >= clock
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (P[mid].t >= clock) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    void tick(int clock, ReplayOut& o) {
+        o = ReplayOut{};
+        const std::vector<PlayFrame>& P = *play;
+        int n = (int)P.size();
+        if (n == 0) {
+            o.done = true;
+            return;
+        }
+        int k = cover(clock);
+        for (; next <= k; next++) {
+            const RecFrame& cur = P[next].f;
+            unsigned prevButtons = next > 0 ? (unsigned)P[next - 1].f.buttons : 0u;
+            unsigned rise = (unsigned)cur.buttons & ~prevButtons;
+            for (int b = 0; b < 32; b++)
+                if ((rise >> b) & 1u) pending[b]++;
+            if (next == 0 || cur.b8 != P[next - 1].f.b8) q8.push_back(cur.b8);
+            if (next == 0 || cur.b9 != P[next - 1].f.b9) q9.push_back(cur.b9);
+        }
+        const RecFrame& f = P[k].f;
+        unsigned out = 0;
+        bool anyPending = false;
+        for (int b = 0; b < 32; b++) {
+            unsigned mask = 1u << b;
+            bool prev = (outButtons & mask) != 0, want = ((unsigned)f.buttons & mask) != 0, on;
+            if (pending[b] > 0) {
+                if (prev) {
+                    on = false;          // release first: the pending press must be a new press
+                } else {
+                    on = true;
+                    pending[b]--;
+                }
+            } else {
+                on = want;
+            }
+            if (on) out |= mask;
+            if (b == 0 && on && !prev) o.attackPresses++;
+            if (pending[b] > 0) anyPending = true;
+        }
+        outButtons = out;
+        o.buttons = (int)out;
+        if (k == 0 || clock >= P[k].t) {
+            for (int i = 0; i < 3; i++) o.a[i] = f.a[i] & 0xffff;
+            o.view[0] = f.vpitch; o.view[1] = f.vyaw; o.view[2] = f.vroll;
+        } else {
+            const RecFrame& p = P[k - 1].f;
+            double frac = (double)(clock - P[k - 1].t) / (double)(P[k].t - P[k - 1].t);
+            for (int i = 0; i < 3; i++) o.a[i] = lerpShortAngle(p.a[i], f.a[i], frac);
+            o.view[0] = lerpAngle(p.vpitch, f.vpitch, frac);
+            o.view[1] = lerpAngle(p.vyaw, f.vyaw, frac);
+            o.view[2] = lerpAngle(p.vroll, f.vroll, frac);
+        }
+        o.fwd = f.fwd; o.right = f.right; o.b1a = f.b1a; o.b1b = f.b1b;
+        if (!q8.empty()) { out8 = q8.front(); q8.erase(q8.begin()); }
+        if (!q9.empty()) { out9 = q9.front(); q9.erase(q9.begin()); }
+        o.b8 = out8;
+        o.b9 = out9;
+        o.done = clock >= P[n - 1].t && !anyPending && q8.empty() && q9.empty();
+    }
+};
 
 // ---------------------------------------------------------------- frame observer (Present, any thread)
 static void frameObserver(double frameMs, double presentMs) {
@@ -574,24 +1174,10 @@ static void frameObserver(double frameMs, double presentMs) {
 }
 
 // ---------------------------------------------------------------- input hook: record + replay
-static void logReplayChange(const RecFrame& f, const RecFrame* prev, int frameIdx, bool first) {
-    if (first) {
-        log_info("bench: replay frame 0: move fwd=%d right=%d buttons=0x%X view yaw %.1f pitch %.1f", f.fwd, f.right,
-                 f.buttons, f.vyaw, f.vpitch);
-        return;
-    }
-    if (f.fwd != prev->fwd || f.right != prev->right) {
-        log_info("bench: replay: move fwd=%d right=%d (frame %d)", f.fwd, f.right, frameIdx);
-    }
-    if (f.buttons != prev->buttons) {
-        log_info("bench: replay: buttons 0x%X -> 0x%X fire=%d (frame %d)", prev->buttons, f.buttons, f.buttons & 1,
-                 frameIdx);
-    }
-}
-
 static double g_recLastMs = 0;
 static bool g_recHaveLast = false;
 static int g_recLastServerTime = 0;
+static int g_recFirstServerTime = 0;
 
 static void recordCmd(UserCmd* cmd) {
     RecFrame r = {};
@@ -600,6 +1186,7 @@ static void recordCmd(UserCmd* cmd) {
     if (r.dtMs < 0) r.dtMs = 0;
     r.sdt = g_recHaveLast ? cmd->serverTime - g_recLastServerTime : 0;
     if (r.sdt < 0) r.sdt = 0;
+    if (!g_recHaveLast) g_recFirstServerTime = cmd->serverTime;
     g_recLastMs = now;
     g_recHaveLast = true;
     g_recLastServerTime = cmd->serverTime;
@@ -610,60 +1197,136 @@ static void recordCmd(UserCmd* cmd) {
     r.fwd = cmd->forwardmove; r.right = cmd->rightmove;
     r.b8 = cmd->b8; r.b9 = cmd->b9; r.b1a = cmd->b1a; r.b1b = cmd->b1b;
     g_rec.push_back(r);
-    if (g_rec.size() >= 200000) g_recordEnabled = false;   // safety cap
+    if (g_rec.size() >= 400000) g_recordEnabled = false;   // safety cap (over an hour at 100 fps)
 }
 
-static int g_replayIndex = 0;
+// replay state
+static std::vector<PlayFrame> g_play;
+static ReplayCursor g_cursor;
+static int g_playPresses = 0;            // attack presses in the timeline
 static int g_replayLoop = 0;
 static bool g_replayInputDone = false;
-static bool g_replayPaused = false;
-static double g_replayPauseUntil = 0;
-static bool g_replayHavePrev = false;
-static RecFrame g_replayPrev = {};
-static bool g_replayServerTimeSet = false;
-static int g_replayServerTime = 0;
+static bool g_replayPaused = false;      // loop 2+: the fixed start is being re-applied (benchFrame drives it)
+static bool g_loopSettleStarted = false;
+static double g_loopSettleStartMs = 0;
+static bool g_tickStarted = false;
+static int g_tickS0 = 0, g_tickLastS = 0, g_tickClock = 0;
+static double g_loopWallStartMs = 0;
+static double g_loopBaseMs = 0;          // server ms of the finished loops (per-second lines)
+static ReplayOut g_lastOut = {};
+static bool g_haveLastOut = false;
+static int g_loopPresses = 0;
+// first loop result, compared with the recording in the summary
+static double g_firstLoopWallMs = -1;
+static int g_firstLoopGameMs = -1;
+static int g_firstLoopPresses = -1;
+static int g_firstLoopShots = -1;
+static bool g_replayEndHave = false;
+static ServerPose g_replayEndPose = {};
+static const char* g_replayEndHow = "";   // how the replay end pose was taken
+static int g_loop0S0 = 0;                // serverTime of the first replay usercmd (loop 1)
+static bool g_endSampleHave = false;     // last server pose sample of loop 1 (benchFrame)
+static int g_endSampleAt = 0;
+static ServerPose g_endSample = {};
+static bool g_fallbackHave = false;      // server pose at the end of loop 1 (version 1 recordings, or no sample)
+static ServerPose g_fallbackPose = {};
+static double g_loop0EndMs = 0;
+static int g_runWeapon = 0;              // weapon index at the start of the measured run (or replay loop)
+static int g_runAmmoStart = -1;          // its ammo + clip then
 
-static void replayApply(UserCmd* cmd) {
-    if (g_rec.empty()) return;
-    if (g_replayPaused) {
-        if (lastQpcMs() < g_replayPauseUntil) return;
-        g_replayPaused = false;
-    }
-    if (g_replayInputDone) return;
-    if (g_replayIndex >= (int)g_rec.size()) {
-        g_replayLoop++;
-        if (g_replayLoop >= g_replayLoops) {
-            g_replayInputDone = true;
-            log_info("bench: replay: input done (%d loops)", g_replayLoops);
-            return;
-        }
-        sendFixedStart();
-        g_replayIndex = 0;
-        g_replayServerTimeSet = false;
-        g_replayPaused = true;
-        g_replayPauseUntil = lastQpcMs() + 500.0;
-        log_info("bench: replay: loop %d/%d, fixed start re-applied", g_replayLoop + 1, g_replayLoops);
+static void applyReplayOut(UserCmd* cmd, const ReplayOut& o) {
+    cmd->buttons = o.buttons;
+    cmd->angles[0] = o.a[0]; cmd->angles[1] = o.a[1]; cmd->angles[2] = o.a[2];
+    cmd->b8 = (uint8_t)o.b8; cmd->b9 = (uint8_t)o.b9;
+    cmd->forwardmove = (int8_t)o.fwd; cmd->rightmove = (int8_t)o.right;
+    cmd->b1a = (uint8_t)o.b1a; cmd->b1b = (uint8_t)o.b1b;
+    setViewAngles(o.view[0], o.view[1], o.view[2]);
+}
+
+static void logReplayOut(const ReplayOut& o, bool first, double sec) {
+    if (first) {
+        log_info("bench: replay frame 0: move fwd=%d right=%d buttons=0x%X view yaw %.1f pitch %.1f", o.fwd, o.right,
+                 o.buttons, o.view[1], o.view[0]);
         return;
     }
-    const RecFrame& f = g_rec[g_replayIndex];
-    if (g_replayServerTimeSet) g_replayServerTime += f.sdt;
-    else { g_replayServerTime = cmd->serverTime; g_replayServerTimeSet = true; }
-    cmd->serverTime = g_replayServerTime;
-    cmd->buttons = f.buttons;
-    cmd->angles[0] = f.a[0]; cmd->angles[1] = f.a[1]; cmd->angles[2] = f.a[2];
-    cmd->b8 = (uint8_t)f.b8; cmd->b9 = (uint8_t)f.b9;
-    cmd->forwardmove = (int8_t)f.fwd; cmd->rightmove = (int8_t)f.right;
-    cmd->b1a = (uint8_t)f.b1a; cmd->b1b = (uint8_t)f.b1b;
-    setViewAngles(f.vpitch, f.vyaw, f.vroll);
-    if (g_replayIndex == 0) {
-        logReplayChange(f, NULL, 0, true);
+    if (o.fwd != g_lastOut.fwd || o.right != g_lastOut.right)
+        log_info("bench: replay: move fwd=%d right=%d (%.2f s)", o.fwd, o.right, sec);
+    if (o.buttons != g_lastOut.buttons)
+        log_info("bench: replay: buttons 0x%X -> 0x%X fire=%d (%.2f s)", g_lastOut.buttons, o.buttons, o.buttons & 1, sec);
+}
+
+static void replayApply(UserCmd* cmd) {
+    if (g_play.empty() || g_replayInputDone || g_replayPaused) return;
+    int s = cmd->serverTime;
+    ReplayOut o;
+    bool first = false;
+    if (!g_tickStarted) {
+        g_tickStarted = true;
+        g_tickS0 = s;
+        g_tickLastS = s;
+        g_tickClock = 0;
+        g_cursor.reset(&g_play);
+        g_loopWallStartMs = lastQpcMs();
+        g_loopPresses = 0;
+        if (g_replayLoop == 0) {
+            g_loop0S0 = s;
+            g_endSampleHave = false;
+        }
+        first = true;
+        g_cursor.tick(0, o);
+    } else if (s - g_tickLastS <= 0) {
+        // same serverTime as the last usercmd: the server will not run it; repeat the last output unchanged
+        if (g_haveLastOut) applyReplayOut(cmd, g_lastOut);
+        return;
     } else {
-        logReplayChange(f, &g_replayPrev, g_replayIndex, false);
+        g_tickLastS = s;
+        g_tickClock = s - g_tickS0;
+        g_cursor.tick(g_tickClock, o);
     }
-    g_replayPrev = f;
-    g_replayHavePrev = true;
-    g_replayClockMs += f.dtMs;
-    g_replayIndex++;
+    applyReplayOut(cmd, o);
+    double sec = g_tickClock / 1000.0;
+    logReplayOut(o, first, sec);
+    for (int i = 0; i < o.attackPresses; i++) {
+        g_loopPresses++;
+        log_info("bench: replay: fire press %d at %.2f s", g_loopPresses, sec);
+    }
+    g_lastOut = o;
+    g_haveLastOut = true;
+    g_replayClockMs = g_loopBaseMs + g_tickClock;
+    if (!o.done) return;
+
+    double wallMs = lastQpcMs() - g_loopWallStartMs;
+    log_info("bench: replay: loop %d/%d played: %.2f s wall, %d ms server time, %d attack presses", g_replayLoop + 1,
+             g_replayLoops, wallMs / 1000.0, g_tickClock, g_loopPresses);
+    if (g_replayLoop == 0) {
+        g_firstLoopWallMs = wallMs;
+        g_firstLoopGameMs = g_tickClock;
+        g_firstLoopPresses = g_loopPresses;
+        g_fallbackHave = readServerPose(g_fallbackPose);
+        g_loop0EndMs = lastQpcMs();
+    }
+    g_loopBaseMs += g_tickClock;
+    g_replayLoop++;
+    g_tickStarted = false;
+    g_haveLastOut = false;
+    if (g_replayLoop >= g_replayLoops) {
+        g_replayInputDone = true;
+        log_info("bench: replay: input done (%d loops)", g_replayLoops);
+        return;
+    }
+    if (g_replayLoop == 1 && g_runAmmoStart >= 0) {
+        int now = weaponAmmoTotal(g_runWeapon);
+        g_firstLoopShots = now >= 0 ? g_runAmmoStart - now : -1;
+    }
+    // the next loop starts from the fixed start again: the commands and the settle are done by benchFrame
+    if (!sendFixedStart()) {
+        g_replayInputDone = true;
+        log_error("bench: replay: loop %d/%d not started (fixed start refused)", g_replayLoop + 1, g_replayLoops);
+        return;
+    }
+    g_replayPaused = true;
+    g_loopSettleStarted = false;
+    log_info("bench: replay: loop %d/%d, fixed start re-applied", g_replayLoop + 1, g_replayLoops);
 }
 
 static void onUserCmd(UserCmd* cmd) {
@@ -704,7 +1367,6 @@ static bool ensureInputHook() {
 
 // ---------------------------------------------------------------- output (log lines, JSON, CSV)
 static std::vector<std::string> g_phaseNames;
-static std::vector<PhaseDef> g_phaseList;   // copy of the table used for this run (scripted)
 
 static void logPhaseStats(const char* name, const PhaseStats& s) {
     char buf[1024];
@@ -717,6 +1379,76 @@ static void logPoseLine(const char* what) {
     readPose(pos, ang, fov);
     log_info("bench: %s pose vieworg (%.1f %.1f %.1f) angles (pitch %.2f yaw %.2f roll %.2f) fov %.2f/%.2f", what,
              pos[0], pos[1], pos[2], ang[0], ang[1], ang[2], fov[0], fov[1]);
+}
+
+// replay vs recording (summary line + JSON)
+struct ReplayCheck {
+    bool have;
+    double wallS, recWallS, pct;
+    int gameMs, recGameMs;
+    int presses, recPresses;
+    int shots, recShots;
+    bool haveDist;
+    double dist, distXY, yawDiff, pitchDiff;
+};
+static ReplayCheck g_check = {};
+
+static void useFallbackEndPose();
+
+static void computeReplayCheck() {
+    ReplayCheck& c = g_check;
+    c = ReplayCheck{};
+    c.have = g_firstLoopWallMs >= 0;
+    if (!c.have) return;
+    double recWall = g_recInfo.wallMs;
+    if (recWall < 0) {   // version 1: sum of the recorded frame times
+        recWall = 0;
+        for (const RecFrame& r : g_rec) recWall += r.dtMs;
+    }
+    c.wallS = g_firstLoopWallMs / 1000.0;
+    c.recWallS = recWall / 1000.0;
+    c.pct = recWall > 0 ? (g_firstLoopWallMs - recWall) * 100.0 / recWall : 0.0;
+    c.gameMs = g_firstLoopGameMs;
+    c.recGameMs = g_play.empty() ? 0 : g_play.back().t;
+    c.presses = g_firstLoopPresses;
+    c.recPresses = g_playPresses;
+    c.shots = g_firstLoopShots;
+    c.recShots = g_recInfo.shots;
+    useFallbackEndPose();
+    c.haveDist = g_replayEndHave && g_recInfo.haveEnd;
+    if (c.haveDist) {
+        double dx = g_replayEndPose.origin[0] - g_recInfo.end[0];
+        double dy = g_replayEndPose.origin[1] - g_recInfo.end[1];
+        double dz = g_replayEndPose.origin[2] - g_recInfo.end[2];
+        c.distXY = sqrt(dx * dx + dy * dy);
+        c.dist = sqrt(dx * dx + dy * dy + dz * dz);
+        c.yawDiff = fabs(remainder((double)g_replayEndPose.view[1] - g_recInfo.end[4], 360.0));
+        c.pitchDiff = fabs(remainder((double)g_replayEndPose.view[0] - g_recInfo.end[3], 360.0));
+    }
+}
+
+static void logReplayCheck(double avgFps) {
+    const ReplayCheck& c = g_check;
+    if (!c.have) {
+        log_error("bench: replay summary: %s: the replay did not finish", g_recordTag.c_str());
+        return;
+    }
+    char shots[32], recShots[32], pose[256];
+    if (c.shots >= 0) _snprintf_s(shots, sizeof(shots), _TRUNCATE, "%d", c.shots);
+    else strcpy_s(shots, "n/a");
+    if (c.recShots >= 0) _snprintf_s(recShots, sizeof(recShots), _TRUNCATE, "%d", c.recShots);
+    else strcpy_s(recShots, "n/a");
+    if (c.haveDist)
+        _snprintf_s(pose, sizeof(pose), _TRUNCATE,
+                    "end pose %.1f units from the recorded end (xy %.1f), yaw diff %.2f deg, pitch diff %.2f deg (%s)",
+                    c.dist, c.distXY, c.yawDiff, c.pitchDiff, g_replayEndHow);
+    else
+        _snprintf_s(pose, sizeof(pose), _TRUNCATE, "end pose n/a (recording version %d has no end pose)",
+                    g_recInfo.version);
+    log_info("bench: replay summary: %s, %d loop(s), avg %.1f fps, com_maxfps %d: duration %.2f s (recorded %.2f s, "
+             "%+.2f%%), server time %d ms (recorded %d ms), attack presses %d (recorded %d), shots %s (recorded %s), %s",
+             g_recordTag.c_str(), g_replayLoops, avgFps, dvarInt("com_maxfps", -1), c.wallS, c.recWallS, c.pct,
+             c.gameMs, c.recGameMs, c.presses, c.recPresses, shots, recShots, pose);
 }
 
 static bool writeJson(double settleMs, int swap, unsigned reqI, unsigned effI, int hz) {
@@ -771,6 +1503,16 @@ static bool writeJson(double settleMs, int swap, unsigned reqI, unsigned effI, i
     fprintf(f, "  \"end\": {\"vieworg\": [%.2f, %.2f, %.2f], \"angles\": [%.2f, %.2f, %.2f], \"fov\": [%.2f, %.2f]},\n",
             g_endPos[0], g_endPos[1], g_endPos[2], g_endAngles[0], g_endAngles[1], g_endAngles[2], g_endFov[0],
             g_endFov[1]);
+    if (g_mode == M_REPLAY && g_check.have) {
+        const ReplayCheck& c = g_check;
+        fprintf(f, "  \"replay_check\": {\"recording\": %s, \"loops\": %d, \"duration_s\": %.3f, \"recorded_duration_s\": %.3f, "
+                   "\"duration_diff_pct\": %.3f, \"server_ms\": %d, \"recorded_server_ms\": %d, \"attack_presses\": %d, "
+                   "\"recorded_attack_presses\": %d, \"shots\": %d, \"recorded_shots\": %d, \"end_distance\": %.2f, "
+                   "\"end_distance_xy\": %.2f, \"end_yaw_diff\": %.3f, \"end_pitch_diff\": %.3f},\n",
+                jsonStr(g_recordTag.c_str()).c_str(), g_replayLoops, c.wallS, c.recWallS, c.pct, c.gameMs, c.recGameMs,
+                c.presses, c.recPresses, c.shots, c.recShots, c.haveDist ? c.dist : -1.0, c.haveDist ? c.distXY : -1.0,
+                c.haveDist ? c.yawDiff : -1.0, c.haveDist ? c.pitchDiff : -1.0);
+    }
     fprintf(f, "  \"phases\": [\n");
     for (size_t p = 0; p < g_phaseNames.size() && p < g_phaseStats.size(); p++) {
         fprintf(f, "    {\"name\": %s, %s}%s\n", jsonStr(g_phaseNames[p].c_str()).c_str(),
@@ -872,29 +1614,22 @@ static void endPhase() {
 static void beginMeasurement();
 static void finishRecording();
 
-static void endReplayPhase() {
-    // called from onFrame after the replay input stream finished (+ a couple of frames for the last input)
-    std::vector<float> fm, pm;
-    benchLock();
-    fm = g_phaseFrames[0];
-    pm = g_phasePresent[0];
-    benchUnlock();
-    PhaseStats s = computeStats(fm, pm);
-    if (!g_phaseStats.empty()) g_phaseStats[0] = s;
-    logPhaseStats(g_phaseNames.empty() ? "replay" : g_phaseNames[0].c_str(), s);
-    finishSession();
-}
-
 static const char* g_finishKind = "";   // "script", "record", "replay"
 
 static void finishSession() {
     if (g_state != ST_RUN) return;
-    // stop input, restore cl_yawspeed
-    cbuf("-forward"); cbuf("-back"); cbuf("-moveright"); cbuf("-moveleft"); cbuf("-left"); cbuf("-right");
-    cbuf("-attack"); cbuf("leaveads");
+    if (g_mode == M_SCRIPT) {
+        // stop the scripted input (a recording / replay never touches the player's own keys)
+        cbuf("-forward"); cbuf("-back"); cbuf("-moveright"); cbuf("-moveleft"); cbuf("-left"); cbuf("-right");
+        cbuf("-attack"); cbuf("leaveads");
+    }
     if (g_haveSavedYawSpeed) {
         setDvarFloat("cl_yawspeed", g_savedYawSpeed);
         g_haveSavedYawSpeed = false;
+    }
+    if (g_mode == M_REPLAY && g_replayLoops == 1 && g_runAmmoStart >= 0) {
+        int now = weaponAmmoTotal(g_runWeapon);
+        g_firstLoopShots = now >= 0 ? g_runAmmoStart - now : -1;
     }
     if (g_recordEnabled) finishRecording();
 
@@ -908,16 +1643,21 @@ static void finishSession() {
     g_endFov[1] = *(const float*)VAR_REFDEF_FOVY;
     benchUnlock();
     logPoseLine("end");
+    PhaseStats total;
     {
         std::vector<float> allF, allP;
         for (size_t p = 0; p < g_phaseFrames.size(); p++) {
             allF.insert(allF.end(), g_phaseFrames[p].begin(), g_phaseFrames[p].end());
             allP.insert(allP.end(), g_phasePresent[p].begin(), g_phasePresent[p].end());
         }
-        PhaseStats total = computeStats(allF, allP);
+        total = computeStats(allF, allP);
         char sbuf[1024];
         formatStats(sbuf, sizeof(sbuf), total);
         log_info("bench: summary: %s", sbuf);
+    }
+    if (g_mode == M_REPLAY) {
+        computeReplayCheck();
+        logReplayCheck(total.avgFps);
     }
 
     log_info("bench: run done (%s, tag %s)", g_finishKind, g_tag.c_str());
@@ -926,7 +1666,10 @@ static void finishSession() {
     mod_framepacing::presentInfo(&swap, &reqI, &effI, &hz);
     writeJson(g_settleMs, swap, reqI, effI, hz);
     writeCsv();
-    if (envOne("COD2O_BENCH_QUIT")) cbuf("quit");
+    restoreCheats("(run done)");
+    bool byCommand = g_byCommand;
+    g_byCommand = false;
+    if (!byCommand && envOne("COD2O_BENCH_QUIT")) cbuf("quit");
 }
 
 // ---------------------------------------------------------------- spawn detection (same menus as testmenu)
@@ -945,16 +1688,123 @@ static bool inJoinMenu() {
     return false;
 }
 
+// ---------------------------------------------------------------- recordstart's own record server
+static double g_ownStartMs = 0;
+
+// A recordstart session that has not started recording yet ends without a file.
+static void cancelSession(const char* why) {
+    if (why) say("recordstart: cancelled - %s", why);
+    restoreCheats("(session cancelled)");
+    g_fixedQueue.clear();
+    benchLock();
+    g_state = ST_OFF;
+    g_curPhase = -1;
+    benchUnlock();
+    g_recordEnabled = false;
+    g_byCommand = false;
+}
+
+// Follows the record server recordstart started: up (put the player's g_gametype back), or gone.
+static void ownServerTick(double now) {
+    if (g_own == OS_NONE) return;
+    bool running = svRunning();
+    bool toujane = _stricmp(dvarStr("mapname"), BENCH_MAP) == 0;
+    if (g_own == OS_STARTING) {
+        if (running && toujane) {
+            g_own = OS_UP;
+            log_info("recordstart: own record server is up (devmap %s, g_gametype %s, sv_cheats %d, not advertised)",
+                     BENCH_MAP, dvarStr("g_gametype"), cheatsOn() ? 1 : 0);
+            restoreGametype();
+        } else if (now - g_ownStartMs > 60000.0) {
+            restoreGametype();
+            g_own = OS_NONE;
+            if (g_byCommand && g_state != ST_RUN) cancelSession("the record server did not start (see the console)");
+        }
+        return;
+    }
+    if (!running || !toujane || !cheatsOn()) {
+        g_own = OS_NONE;
+        log_info("recordstart: own record server closed");
+    }
+}
+
+// The replay's end pose is taken at the same server time as the recording's ("end ... <ms>"): every frame the server
+// pose of the listen host is sampled with its ps.commandTime; the first sample at or past the recorded end time is
+// interpolated with the one before it (position linearly, angles the short way round).
+static void useFallbackEndPose() {
+    if (g_replayEndHave || !g_fallbackHave) return;
+    g_replayEndPose = g_fallbackPose;
+    g_replayEndHave = true;
+    g_replayEndHow = "at the end of the replay";
+}
+
+static void replayEndSampleTick(double now) {
+    if (g_replayEndHave || (g_replayLoop == 0 && !g_tickStarted)) return;
+    // version 1 recording (no end time), or loop 2 already running: the pose at the end of loop 1
+    if (g_recInfo.endAtMs < 0 || (g_replayLoop >= 1 && !g_replayInputDone && now - g_loop0EndMs >= 150.0)) {
+        if (g_replayLoop >= 1) useFallbackEndPose();
+        return;
+    }
+    int ct;
+    ServerPose p;
+    if (!serverCommandTime(&ct) || !readServerPose(p)) return;
+    int at = ct - g_loop0S0;
+    if (at < g_recInfo.endAtMs) {
+        g_endSample = p;
+        g_endSampleAt = at;
+        g_endSampleHave = true;
+        return;
+    }
+    if (g_endSampleHave && at > g_endSampleAt) {
+        double f = (double)(g_recInfo.endAtMs - g_endSampleAt) / (double)(at - g_endSampleAt);
+        for (int i = 0; i < 3; i++) {
+            g_replayEndPose.origin[i] = (float)(g_endSample.origin[i] + (p.origin[i] - g_endSample.origin[i]) * f);
+            g_replayEndPose.view[i] = lerpAngle(g_endSample.view[i], p.view[i], f);
+        }
+        log_info("bench: replay end pose at %d ms (the recording's end): interpolated between the server states at %d "
+                 "and %d ms: origin (%.1f %.1f %.1f) view yaw %.2f pitch %.2f", g_recInfo.endAtMs, g_endSampleAt, at,
+                 g_replayEndPose.origin[0], g_replayEndPose.origin[1], g_replayEndPose.origin[2],
+                 g_replayEndPose.view[1], g_replayEndPose.view[0]);
+        g_replayEndHow = "at the recording's end time";
+    } else {
+        g_replayEndPose = p;
+        log_info("bench: replay end pose at %d ms (the recording's end at %d ms): origin (%.1f %.1f %.1f) view yaw %.2f "
+                 "pitch %.2f", at, g_recInfo.endAtMs, p.origin[0], p.origin[1], p.origin[2], p.view[1], p.view[0]);
+        g_replayEndHow = at == g_recInfo.endAtMs ? "at the recording's end time" : "first server state after the recording's end time";
+    }
+    g_replayEndHave = true;
+}
+
 // ---------------------------------------------------------------- main per-frame logic
+static void endReplayPhaseLike();
+
 static void benchFrame() {
+    double now = lastQpcMs();
+    ownServerTick(now);
     if (g_state == ST_OFF || g_state == ST_DONE) return;
     if (isDedicated()) return;
-    double now = lastQpcMs();
     double dt = g_stateFrames > 0 && g_lastFrameQpc > 0 ? now - g_lastFrameQpc : 0.0;
     g_lastFrameQpc = now;
     if (dt < 0) dt = 0;
+    g_fixedFramesSince++;
+    maybeRestoreCheats(now);
 
     if (*(volatile int*)VAR_CLIENT_STATE != CLIENT_STATE_ACTIVE) {
+        if (g_byCommand) {
+            bool left = *(volatile int*)VAR_CLIENT_STATE <= 1 && g_own != OS_STARTING;   // back in the main menu
+            if (!left) {   // the record server is still loading / connecting
+                g_stateFrames = 0;
+                g_noMenuMs = 0;
+                return;
+            }
+            if (g_state == ST_RUN && g_mode == M_RECORD) {
+                say("recordstart: you left the record server - saving %s", g_recordTag.c_str());
+                endReplayPhaseLike();
+                return;
+            }
+            cancelSession("you left the record server");
+            return;
+        }
         if (g_state != ST_WAIT_SPAWN) {
             log_info("bench: left the game, waiting for a spawn again");
             g_state = ST_WAIT_SPAWN;
@@ -967,6 +1817,7 @@ static void benchFrame() {
     }
 
     if (g_state == ST_WAIT_SPAWN) {
+        if (g_byCommand && g_own == OS_STARTING) return;   // ownServerTick sees the server come up
         if (inJoinMenu()) {
             g_noMenuMs = 0;
             g_stateFrames = 0;
@@ -976,7 +1827,16 @@ static void benchFrame() {
         g_stateFrames++;
         if (g_noMenuMs >= 1200.0 && g_stateFrames >= 8) {
             log_info("bench: in game (spawned), fixing start pose");
-            sendFixedStart();
+            if (!sendFixedStart()) {
+                if (g_byCommand) {
+                    cancelSession("the fixed start is only for your own record server");
+                } else {
+                    benchLock();
+                    g_state = ST_DONE;
+                    benchUnlock();
+                }
+                return;
+            }
             g_state = ST_SETTLE;
             g_stateStartMs = now;
             g_stateFrames = 0;
@@ -986,17 +1846,8 @@ static void benchFrame() {
     }
 
     if (g_state == ST_SETTLE) {
-        // engine commands one per 250 ms, then the settle timer
-        if (!g_fixedQueue.empty()) {
-            if (now >= g_fixedNextMs) {
-                const std::string& cmd = g_fixedQueue.front();
-                log_info("bench: fixed start cmd: %s", cmd.c_str());
-                cbuf("%s", cmd.c_str());
-                g_fixedQueue.erase(g_fixedQueue.begin());
-                g_fixedNextMs = now + 350.0;
-            }
-            return;
-        }
+        setViewAngles(START_PITCH, START_YAW, 0.0f);   // start angles through the whole fixed start (sendFixedStart)
+        if (fixedQueueTick(now)) return;
         if (!g_settleTimerStarted) {
             g_settleTimerStarted = true;
             g_settleTimerStartMs = now;
@@ -1006,14 +1857,7 @@ static void benchFrame() {
             else
                 log_error("bench: fixed start weapon check FAILED: active weapon is not %s; pick the Scoped Lee-Enfield in the weapon menu", FIXED_WEAPON);
         }
-        // keep the exact start view while the map streams in
-        if (g_settleFrames >= 2) setViewAngles(START_PITCH, START_YAW, 0.0f);
-        // setviewpos leaves EF_TELEPORT_BIT set in the server player state; while that bit is on, client movement
-        // input is not applied to the predicted player (the player stands still). Clear it once the teleport is in.
-        {
-            void* cl = *(void**)(0x01744380 + 0x158);
-            if (cl) *(int*)((uintptr_t)cl + 0xa0) &= ~2;
-        }
+        clearTeleportBit();
         g_settleFrames++;
         g_stateFrames++;
         double el = now - g_settleTimerStartMs;
@@ -1024,13 +1868,23 @@ static void benchFrame() {
             g_startAngles[0] = ang[0]; g_startAngles[1] = ang[1]; g_startAngles[2] = ang[2];
             g_startFov[0] = fov[0]; g_startFov[1] = fov[1];
             logPoseLine("start");
+            ServerPose sp = {};
+            bool haveSp = readServerPose(sp);
             if (fabs(pos[0] - START_X) > 120.0f || fabs(pos[1] - START_Y) > 120.0f ||
-                pos[2] < START_Z - 200.0f || pos[2] > START_Z + 250.0f)
+                pos[2] < START_Z - 200.0f || pos[2] > START_Z + 250.0f) {
                 log_error("bench: fixed start check FAILED: vieworg (%.1f %.1f %.1f) is not near target (%.0f %.0f %.0f)",
                           pos[0], pos[1], pos[2], START_X, START_Y, START_Z);
-            else
-                log_info("bench: fixed start check ok: vieworg (%.1f %.1f %.1f) near target (%.0f %.0f %.0f), yaw %.1f",
-                         pos[0], pos[1], pos[2], START_X, START_Y, START_Z, ang[1]);
+                if (g_byCommand) {
+                    cancelSession("could not put you at the start (are you spawned?) - type recordstart again");
+                    return;
+                }
+            } else {
+                log_info("bench: fixed start check ok: vieworg (%.1f %.1f %.1f) near target (%.0f %.0f %.0f), yaw %.1f; "
+                         "server origin (%.1f %.1f %.1f) view yaw %.2f pitch %.2f",
+                         pos[0], pos[1], pos[2], START_X, START_Y, START_Z, ang[1], haveSp ? sp.origin[0] : 0.0f,
+                         haveSp ? sp.origin[1] : 0.0f, haveSp ? sp.origin[2] : 0.0f, haveSp ? sp.view[1] : 0.0f,
+                         haveSp ? sp.view[0] : 0.0f);
+            }
             beginMeasurement();
         }
         return;
@@ -1065,21 +1919,36 @@ static void benchFrame() {
         }
     } else if (g_mode == M_RECORD) {
         if (g_phaseFrames.empty() || g_curPhase != 0) return;
-        // metrics already collected by the observer; stop is requested by console command or timer
-        static double maxSec = -1;
-        if (maxSec < 0) maxSec = envDouble("COD2O_BENCH_RECORD_SECONDS", -1.0);
+        // metrics already collected by the observer; stop is requested by recordstop or the time limit
+        double maxSec = envDouble("COD2O_BENCH_RECORD_SECONDS", -1.0);
         if ((maxSec > 0 && now - g_stateStartMs >= maxSec * 1000.0) || g_stopRecordRequested) {
-            log_info("bench: record stop (%s)", g_stopRecordRequested ? "console command" : "time limit");
+            log_info("bench: record stop (%s)", g_stopRecordRequested ? "recordstop" : "time limit");
             endReplayPhaseLike();
         }
     } else if (g_mode == M_REPLAY) {
+        replayEndSampleTick(now);
+        if (g_replayPaused) {
+            // loop 2+: fixed start again, then a short settle before the recorded input resumes
+            setViewAngles(START_PITCH, START_YAW, 0.0f);
+            if (fixedQueueTick(now)) return;
+            if (!g_loopSettleStarted) {
+                g_loopSettleStarted = true;
+                g_loopSettleStartMs = now;
+            }
+            clearTeleportBit();
+            if (now - g_loopSettleStartMs >= 1500.0) {
+                g_replayPaused = false;
+                g_runAmmoStart = weaponAmmoTotal(g_runWeapon);
+                log_info("bench: replay: loop %d/%d start", g_replayLoop + 1, g_replayLoops);
+            }
+        }
         float fov = *(const float*)VAR_REFDEF_FOVX;
         if (fabs(fov - g_replayLastLoggedFov) > 5.0f) {
             if (g_replayLastLoggedFov > 0)
-                log_info("bench: replay: zoom fov %.1f -> %.1f (frame %d)", g_replayLastLoggedFov, fov, g_replayIndex);
+                log_info("bench: replay: zoom fov %.1f -> %.1f (%.2f s)", g_replayLastLoggedFov, fov, g_replayClockMs / 1000.0);
             g_replayLastLoggedFov = fov;
         }
-        // per-second lines on the accumulated recorded clock
+        // per-second lines on the replay's server clock
         while (g_replayClockMs >= g_replayNextSecMs) {
             std::vector<float> fm, pm;
             benchLock();
@@ -1103,9 +1972,6 @@ static void benchFrame() {
 // shared finish for a single-phase run (record / replay), collects stats before finishSession
 static void endReplayPhaseLike() {
     if (g_state != ST_RUN) return;
-    if (g_mode == M_RECORD) {
-        if (g_recordEnabled) { /* finishRecording is called in finishSession */ }
-    }
     std::vector<float> fm, pm;
     benchLock();
     if (!g_phaseFrames.empty()) { fm = g_phaseFrames[0]; pm = g_phasePresent[0]; }
@@ -1118,7 +1984,8 @@ static void endReplayPhaseLike() {
 }
 
 // ---------------------------------------------------------------- start / stop
-static void resetSession() {
+// reset the measurement state (keeps a loaded recording for a replay)
+static void resetMeasurement() {
     benchLock();
     g_frames.clear();
     g_phaseFrames.clear();
@@ -1128,59 +1995,113 @@ static void resetSession() {
     g_secFrames.clear();
     g_secPresent.clear();
     g_timeMs = 0;
+    g_curPhase = -1;
     benchUnlock();
-    g_rec.clear();
-    g_replayIndex = 0;
     g_replayLoop = 0;
     g_replayInputDone = false;
     g_replayPaused = false;
-    g_replayHavePrev = false;
+    g_tickStarted = false;
+    g_haveLastOut = false;
+    g_loopBaseMs = 0;
     g_replayClockMs = 0;
     g_replayNextSecMs = 1000.0;
     g_replayLastLoggedFov = 0;
-    g_stopRecordRequested = false;
     g_replayDoneFrames = 0;
-    g_curPhase = -1;
+    g_stopRecordRequested = false;
+    g_firstLoopWallMs = -1;
+    g_firstLoopGameMs = -1;
+    g_firstLoopPresses = -1;
+    g_firstLoopShots = -1;
+    g_replayEndHave = false;
+    g_replayEndHow = "";
+    g_endSampleHave = false;
+    g_fallbackHave = false;
+    g_check = ReplayCheck{};
 }
 
-static void beginRecording(bool standalone) {
+static void beginRecording() {
     if (!ensureInputHook()) return;
     g_rec.clear();
     g_recHaveLast = false;
     g_recordEnabled = true;
-    log_info("bench: recording input to %s.rec (%s)", g_recordTag.c_str(),
-             standalone ? "stop with cod2o_bench_record_stop" : "scripted bench");
+    g_recordStartMs = lastQpcMs();
+    if (g_byCommand) {
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "Recording %s - type recordstop to finish", g_recordTag.c_str());
+        say("%s", line);
+        screenLine(true, line);
+    } else {
+        log_info("bench: recording input to %s.rec (stop with recordstop or COD2O_BENCH_RECORD_SECONDS)",
+                 g_recordTag.c_str());
+    }
 }
 
 static void finishRecording() {
     g_recordEnabled = false;
     if (g_recordTag.empty()) return;
-    writeRec(g_recordTag.c_str());
+    std::vector<PlayFrame> play;
+    buildPlayback(g_rec, play);
+    RecInfo info;
+    recInfoUnknown(info);
+    info.version = REC_VERSION;
+    info.gameMs = play.empty() ? 0 : play.back().t;
+    double wall = 0;
+    for (const RecFrame& r : g_rec) wall += r.dtMs;
+    info.wallMs = wall;
+    info.presses = countPresses(play, 0);
+    int ammoNow = weaponAmmoTotal(g_runWeapon);
+    info.shots = (g_runAmmoStart >= 0 && ammoNow >= 0) ? g_runAmmoStart - ammoNow : -1;
+    ServerPose sp;
+    int ct = 0;
+    if (readServerPose(sp) && serverCommandTime(&ct)) {
+        info.haveEnd = true;
+        info.end[0] = sp.origin[0]; info.end[1] = sp.origin[1]; info.end[2] = sp.origin[2];
+        info.end[3] = sp.view[0]; info.end[4] = sp.view[1]; info.end[5] = sp.view[2];
+        info.endAtMs = ct - g_recFirstServerTime;   // the last usercmd the server has run (usually the one before last)
+        if (info.endAtMs < 0) info.endAtMs = 0;
+    }
+    log_info("bench: recording %s: %.2f s wall, %d ms server time, %d frames (%d the server ran), attack presses %d, "
+             "shots %d, end server origin (%.1f %.1f %.1f) view yaw %.2f pitch %.2f at %d ms",
+             g_recordTag.c_str(), wall / 1000.0, info.gameMs, (int)g_rec.size(), (int)play.size(), info.presses,
+             info.shots, info.end[0], info.end[1], info.end[2], info.end[4], info.end[3], info.endAtMs);
+    if (!writeRec(g_recordTag.c_str(), info)) {
+        say("recordstop: could not write %s.rec (see cod2online.log)", g_recordTag.c_str());
+        return;
+    }
+    char dir[MAX_PATH];
+    friendlyBenchDir(dir, sizeof(dir));
+    say("Saved %s (%d s, %d frames) to %s", g_recordTag.c_str(), (int)floor(wall / 1000.0 + 0.5), (int)g_rec.size(), dir);
+    if (g_byCommand) {
+        char line[160];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "Saved %s (%d s)", g_recordTag.c_str(), (int)floor(wall / 1000.0 + 0.5));
+        screenLine(false, line);
+    }
 }
 
 static void beginMeasurement() {
-    resetSessionKeepRec();
+    resetMeasurement();
     g_state = ST_RUN;
     g_stateStartMs = lastQpcMs();
     g_phaseLastQpc = g_stateStartMs;
     g_lastFrameQpc = g_stateStartMs;
     g_stateFrames = 1;
-    // capture current cl_yawspeed to restore at the end
-    dvar_t* ys = Dvar_FindVar("cl_yawspeed");
-    if (ys && ys->type != 7 && ys->type != 0) {
-        g_savedYawSpeed = ys->current.value;
-        g_haveSavedYawSpeed = true;
-    }
-    setDvarFloat("cl_yawspeed", 90.0f);
+    g_runWeapon = currentWeapon();
+    g_runAmmoStart = weaponAmmoTotal(g_runWeapon);
     cbuf("leaveads");
     if (g_mode == M_SCRIPT) {
+        // the scripted turns use the turn keys at a fixed speed; the player's cl_yawspeed comes back at the end
+        dvar_t* ys = Dvar_FindVar("cl_yawspeed");
+        if (ys && ys->type != 7 && ys->type != 0) {
+            g_savedYawSpeed = ys->current.value;
+            g_haveSavedYawSpeed = true;
+        }
+        setDvarFloat("cl_yawspeed", 90.0f);
         g_phaseNames.clear();
         for (int i = 0; i < PHASE_COUNT; i++) g_phaseNames.push_back(kPhases[i].name);
         g_phaseFrames.assign(PHASE_COUNT, {});
         g_phasePresent.assign(PHASE_COUNT, {});
         g_phaseStats.assign(PHASE_COUNT, PhaseStats{});
         g_finishKind = "script";
-        g_curPhase = 0;
         benchLock();
         g_curPhase = 0;
         benchUnlock();
@@ -1196,51 +2117,25 @@ static void beginMeasurement() {
         g_phaseFrames.assign(1, {});
         g_phasePresent.assign(1, {});
         g_phaseStats.assign(1, PhaseStats{});
-        g_curPhase = 0;
         g_finishKind = "record";
-        beginRecording(true);
+        benchLock();
+        g_curPhase = 0;
+        benchUnlock();
+        beginRecording();
     } else if (g_mode == M_REPLAY) {
         g_phaseNames.push_back("replay");
         g_phaseFrames.assign(1, {});
         g_phasePresent.assign(1, {});
         g_phaseStats.assign(1, PhaseStats{});
-        g_curPhase = 0;
         g_finishKind = "replay";
-        g_replayIndex = 0;
-        g_replayLoop = 0;
-        g_replayClockMs = 0;
-        g_replayNextSecMs = 1000.0;
-        g_replayHavePrev = false;
-        g_replayServerTimeSet = false;
-        g_replayDoneFrames = 0;
-        g_replayInputDone = g_rec.empty();
-        log_info("bench: replay start (%s, %d frames, %d loop(s))", g_recordTag.c_str(), (int)g_rec.size(), g_replayLoops);
+        benchLock();
+        g_curPhase = 0;
+        benchUnlock();
+        g_replayInputDone = g_play.empty();
+        log_info("bench: replay start (%s, %d frames, %d the server ran, %.2f s server time, %d attack presses, "
+                 "%d loop(s); time-based)", g_recordTag.c_str(), (int)g_rec.size(), (int)g_play.size(),
+                 g_play.empty() ? 0.0 : g_play.back().t / 1000.0, g_playPresses, g_replayLoops);
     }
-}
-
-// reset measurement state without clearing the loaded recording (replay) or dropping a record start
-static void resetSessionKeepRec() {
-    benchLock();
-    g_frames.clear();
-    g_phaseFrames.clear();
-    g_phasePresent.clear();
-    g_phaseStats.clear();
-    g_phaseNames.clear();
-    g_secFrames.clear();
-    g_secPresent.clear();
-    g_timeMs = 0;
-    benchUnlock();
-    g_replayIndex = 0;
-    g_replayLoop = 0;
-    g_replayInputDone = false;
-    g_replayPaused = false;
-    g_replayHavePrev = false;
-    g_replayClockMs = 0;
-    g_replayNextSecMs = 1000.0;
-    g_replayLastLoggedFov = 0;
-    g_replayDoneFrames = 0;
-    g_stopRecordRequested = false;
-    g_curPhase = -1;
 }
 
 static void ensureObserverAndFrame() {
@@ -1255,12 +2150,12 @@ static void ensureObserverAndFrame() {
     }
 }
 
-static void activate(BenchMode mode, const std::string& tag, const std::string& recTag) {
+static bool activate(BenchMode mode, const std::string& tag, const std::string& recTag, bool byCommand) {
     g_mode = mode;
     g_tag = tag;
     g_recordTag = recTag;
     g_recordEnabled = false;
-    g_state = ST_WAIT_SPAWN;
+    g_byCommand = byCommand;
     g_fixedQueue.clear();
     g_settleTimerStarted = false;
     g_stateFrames = 0;
@@ -1270,85 +2165,153 @@ static void activate(BenchMode mode, const std::string& tag, const std::string& 
     g_settleMs = envDouble("COD2O_BENCH_SETTLE_MS", 3000.0);
     if (g_settleMs < 100.0) g_settleMs = 100.0;
     if (g_settleMs > 30000.0) g_settleMs = 30000.0;
-    resetSession();
+    resetMeasurement();
+    g_rec.clear();
+    g_play.clear();
     if (mode == M_REPLAY) {
         int n = 0;
         if (!readRec(recTag.c_str(), &n)) {
             log_error("bench: replay '%s' not started (recording missing or invalid)", recTag.c_str());
             g_state = ST_OFF;
-            return;
+            return false;
         }
+        buildPlayback(g_rec, g_play);
+        g_playPresses = countPresses(g_play, 0);
     }
-    if (mode == M_REPLAY || (mode == M_SCRIPT && !recTag.empty())) {
+    if (mode == M_REPLAY || mode == M_RECORD || (mode == M_SCRIPT && !recTag.empty())) {
         if (!ensureInputHook()) { /* scripted bench still runs; record/replay input stays empty */ }
     }
+    g_state = ST_WAIT_SPAWN;
     ensureObserverAndFrame();
-    log_info("bench: enabled (%s, tag %s%s%s)", mode == M_SCRIPT ? "COD2O_BENCH=1" : (mode == M_RECORD ? "record" : "replay"),
+    log_info("bench: enabled (%s, tag %s%s%s)",
+             mode == M_SCRIPT ? "COD2O_BENCH=1" : (mode == M_RECORD ? (byCommand ? "recordstart" : "record") : "replay"),
              tag.c_str(), recTag.empty() ? "" : ", recording ", recTag.empty() ? "" : recTag.c_str());
+    return true;
 }
 
-// ---------------------------------------------------------------- console commands
-static void cmdBench() {
-    std::string tag;
-    char envTag[64];
-    if (Cmd_Argc() > 1 && Cmd_Argv(1)[0]) sanitizeTag(Cmd_Argv(1), tag);
-    else if (envStr("COD2O_BENCH_TAG", envTag, sizeof(envTag))) sanitizeTag(envTag, tag);
-    else timestampTag(tag);
-    std::string rec;
-    if (g_recordTag.size() && g_recordEnabled) rec = g_recordTag;
-    activate(M_SCRIPT, tag, rec);
+// ---------------------------------------------------------------- recordstart / recordstop
+// Recording names: letters, digits, - and _ (pure: covered by the self-test).
+static bool validRecordName(const char* s) {
+    if (!s || !*s) return false;
+    size_t n = strlen(s);
+    if (n > 40) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return false;
+    }
+    return true;
 }
 
-static void cmdBenchRecord() {
-    if (Cmd_Argc() < 2 || !Cmd_Argv(1)[0]) {
-        log_error("bench: usage: cod2o_bench_record <tag>");
-        Com_Printf("usage: cod2o_bench_record <tag>\n");
+// base, or base-2, base-3, ... when bench\<name>.rec exists (pure apart from `exists`)
+static std::string uniqueRecordName(const std::string& base, bool (*exists)(const char*, void*), void* ctx) {
+    if (!exists(base.c_str(), ctx)) return base;
+    for (int i = 2; i < 1000; i++) {
+        char b[96];
+        _snprintf_s(b, sizeof(b), _TRUNCATE, "%s-%d", base.c_str(), i);
+        if (!exists(b, ctx)) return b;
+    }
+    std::string ts;
+    timestampTag(ts);
+    return base + "-" + ts;
+}
+
+static bool recFileExists(const char* name, void*) {
+    char file[MAX_PATH], path[MAX_PATH];
+    _snprintf_s(file, sizeof(file), _TRUNCATE, "%s.rec", name);
+    benchPath(file, path, sizeof(path));
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void cmdRecordStart() {
+    int argc = Cmd_Argc();
+    const char* arg = argc >= 2 ? Cmd_Argv(1) : "";
+    if (argc > 2 || (argc == 2 && !validRecordName(arg))) {
+        say("recordstart: use a name with only letters, digits, - and _ (example: recordstart peter1)");
         return;
     }
-    std::string tag, rec;
-    char envTag[64];
-    sanitizeTag(Cmd_Argv(1), rec);
-    if (envStr("COD2O_BENCH_TAG", envTag, sizeof(envTag))) sanitizeTag(envTag, tag);
-    else timestampTag(tag);
-    activate(M_RECORD, tag, rec);
-}
-
-static void cmdBenchRecordStop() {
-    g_stopRecordRequested = true;
-    log_info("bench: record stop requested");
-}
-
-static void cmdBenchReplay() {
-    if (Cmd_Argc() < 2 || !Cmd_Argv(1)[0]) {
-        log_error("bench: usage: cod2o_bench_replay <tag>");
-        Com_Printf("usage: cod2o_bench_replay <tag>\n");
+    if (!g_installed || !engineOk()) {
+        say("recordstart: not available in this game version");
         return;
     }
-    std::string tag, rec;
-    char envTag[64];
-    sanitizeTag(Cmd_Argv(1), rec);
-    if (envStr("COD2O_BENCH_TAG", envTag, sizeof(envTag))) sanitizeTag(envTag, tag);
-    else timestampTag(tag);
+    ServerView v;
+    readServerView(v);
+    bool busy = g_state == ST_WAIT_SPAWN || g_state == ST_SETTLE || g_state == ST_RUN;
+    RecordStartAction a = decideRecordStart(v, busy);
+    log_info("recordstart: client state %d, server running %d, local %d, map %s, own record server %d, other players "
+             "%d -> %s", v.clientState, v.serverRunning ? 1 : 0, v.localServer ? 1 : 0, dvarStr("mapname"),
+             v.ownRecordServer ? 1 : 0, v.otherHumans, recordStartActionName(a));
+    switch (a) {
+        case RS_REFUSE_BUSY:
+            if (g_byCommand && g_mode == M_RECORD && g_state == ST_RUN)
+                say("recordstart: already recording %s - type recordstop first", g_recordTag.c_str());
+            else if (g_byCommand)
+                say("recordstart: %s is about to start - wait for the 'Recording' line", g_recordTag.c_str());
+            else
+                say("recordstart: a benchmark run is busy - wait until it is done");
+            return;
+        case RS_REFUSE_STARTING:
+            say("recordstart: the server is still starting - try again in a moment");
+            return;
+        case RS_REFUSE_REMOTE:
+        case RS_REFUSE_PLAYERS:
+        case RS_REFUSE_MATCH:
+            say("recordstart: only from the main menu or on your own record server (leave the match first)");
+            return;
+        default:
+            break;
+    }
+    std::string base;
+    if (argc == 2) {
+        base = arg;
+    } else {
+        std::string ts;
+        timestampTag(ts);
+        base = "rec-" + ts;
+    }
+    std::string name = uniqueRecordName(base, recFileExists, NULL);
+    if (name != base) log_info("recordstart: %s.rec exists, this recording becomes %s.rec", base.c_str(), name.c_str());
     g_replayLoops = 1;
-    char loops[16];
-    if (envStr("COD2O_BENCH_REPLAY_LOOPS", loops, sizeof(loops))) {
-        int n = atoi(loops);
-        if (n > 0 && n <= 100) g_replayLoops = n;
+    if (a == RS_START_SERVER) {
+        setRecordGametype();
+        g_own = OS_STARTING;
+        g_ownStartMs = lastQpcMs();
+        if (!activate(M_RECORD, name, name, true)) return;
+        mod_testmenu::start();
+        cbuf("devmap %s", BENCH_MAP);
+        say("recordstart: starting your own Toujane record server for %s ...", name.c_str());
+    } else {
+        if (!activate(M_RECORD, name, name, true)) return;
+        say("recordstart: back to the start for %s ...", name.c_str());
     }
-    activate(M_REPLAY, tag, rec);
 }
+
+static void cmdRecordStop() {
+    if (g_mode == M_RECORD && g_state == ST_RUN && g_recordEnabled) {
+        g_stopRecordRequested = true;
+        log_info("recordstop: stop requested (%s)", g_recordTag.c_str());
+        return;
+    }
+    if (g_mode == M_RECORD && g_byCommand && (g_state == ST_WAIT_SPAWN || g_state == ST_SETTLE)) {
+        std::string name = g_recordTag;
+        cancelSession(NULL);
+        say("recordstop: %s cancelled (the recording had not started yet)", name.c_str());
+        return;
+    }
+    say("recordstop: no recording running (start one with recordstart <name>)");
+}
+
+bool privateRecordServer() { return g_own != OS_NONE; }
 
 // ================================================================ install + self-test
 void install() {
     hooks::onClInit([] {
-        Cmd_AddCommand("cod2o_bench", cmdBench);
-        Cmd_AddCommand("cod2o_bench_record", cmdBenchRecord);
-        Cmd_AddCommand("cod2o_bench_record_stop", cmdBenchRecordStop);
-        Cmd_AddCommand("cod2o_bench_replay", cmdBenchReplay);
+        Cmd_AddCommand("recordstart", cmdRecordStart);
+        Cmd_AddCommand("recordstop", cmdRecordStop);
     });
     if (patch::dryRun()) return;
-    // Commands (cod2o_bench, cod2o_bench_record, cod2o_bench_replay) work without any environment variable; the
-    // frame observer and onFrame callback are only attached when a bench actually starts (activate()).
+    // The two commands work without any environment variable; the frame observer, the frame callback and the input
+    // hook are only attached when a session actually starts (activate()).
     g_installed = true;
 
     char tagEnv[64], recEnv[64], replayEnv[64];
@@ -1365,22 +2328,67 @@ void install() {
         int n = atoi(loops);
         if (n > 0 && n <= 100) g_replayLoops = n;
     }
+    std::string rec;
     if (bench) {
-        std::string rec;
         if (haveRec) sanitizeTag(recEnv, rec);
-        activate(M_SCRIPT, tag, rec);
+        activate(M_SCRIPT, tag, rec, false);
     } else if (haveRec) {
-        std::string rec;
         sanitizeTag(recEnv, rec);
-        activate(M_RECORD, tag, rec);
-    } else if (haveReplay) {
-        std::string rec;
+        activate(M_RECORD, tag, rec, false);
+    } else {
         sanitizeTag(replayEnv, rec);
-        activate(M_REPLAY, tag, rec);
+        activate(M_REPLAY, tag, rec, false);
     }
 }
 
-// Pure checks run in COD2ONLINE_SELFTEST=1 (inside DllMain, dry run): phase table, stats math, formatting, patch site.
+// ---- self-test helpers
+static bool selfTestExists(const char* name, void* ctx) {
+    const std::vector<std::string>* names = (const std::vector<std::string>*)ctx;
+    for (const std::string& n : *names)
+        if (n == name) return true;
+    return false;
+}
+
+static RecFrame stFrame(int sdt, int buttons, int a1, float vyaw, int fwd) {
+    RecFrame r = {};
+    r.dtMs = (float)sdt;
+    r.sdt = sdt;
+    r.vyaw = vyaw;
+    r.a[1] = a1;
+    r.buttons = buttons;
+    r.fwd = fwd;
+    r.b8 = 9;
+    r.b9 = 3;
+    return r;
+}
+
+// Plays a timeline with ticks every `stepMs` and returns: attack presses delivered, ms the ADS bit (0x1000) was on,
+// the number of ticks; `outs` gets every output.
+static void stPlay(const std::vector<PlayFrame>& play, int stepMs, int* presses, int* adsMs, int* ticks,
+                   std::vector<ReplayOut>* outs) {
+    ReplayCursor c;
+    c.reset(&play);
+    *presses = 0;
+    *adsMs = 0;
+    *ticks = 0;
+    int clock = 0, prevClock = 0;
+    bool prevAds = false;
+    for (int guard = 0; guard < 100000; guard++) {
+        ReplayOut o;
+        c.tick(clock, o);
+        (*ticks)++;
+        *presses += o.attackPresses;
+        if (prevAds) *adsMs += clock - prevClock;
+        prevAds = (o.buttons & 0x1000) != 0;
+        if (outs) outs->push_back(o);
+        if (o.done) break;
+        prevClock = clock;
+        clock += stepMs;
+    }
+}
+
+// Pure checks run in COD2ONLINE_SELFTEST=1 (inside DllMain, dry run): phase table, stats math, formatting, record
+// names, recordstart / fixed start rules, the time-based replay, the engine sites.
 void selfTest() {
     int sumMs = 0;
     bool namesOk = true;
@@ -1434,7 +2442,7 @@ void selfTest() {
     if (fmtOk) log_info("self-test: bench log/json formatting ok");
     else log_error("self-test: bench formatting wrong: %s | json: %s", line, jf.c_str());
 
-    // record header format + JSON string escaping
+    // record frame line + version 2 header lines + JSON string escaping
     RecFrame r = {16.7f, 16, 1.5f, 2.5f, 0.0f, {1, 2, 3}, 0x1001, 127, -127, 0, 1, 0, 0};
     char rl[256];
     _snprintf_s(rl, sizeof(rl), _TRUNCATE, "%d %.3f %d %.4f %.4f %.4f %d %d %d %d %d %d %d %d %d %d", 0, r.dtMs,
@@ -1446,10 +2454,124 @@ void selfTest() {
                            &a0, &a1, &a2, &btn, &fw, &rt, &b8, &b9, &b1a, &b1b) == 16 && i0 == 0 &&
                   fabs(dt - 16.7f) < 0.01 && sdt == 16 && a0 == 1 && a2 == 3 && btn == 0x1001 && fw == 127 &&
                   rt == -127 && b1a == 0 && b1b == 0 && jsonStr("a\"b").find("a\\\"b") != std::string::npos;
-    if (recFmt) log_info("self-test: bench record line format ok (16 fields, %.1f ms, serverTime delta %d, buttons 0x%X)", dt, sdt, btn);
-    else log_error("self-test: bench record line format wrong: %s", rl);
+    RecInfo hi;
+    recInfoUnknown(hi);
+    int ver = 0, frames = -1;
+    bool hdr = parseRecHeaderLine("cod2o-bench-rec 2\n", &ver, &frames, hi) &&
+               parseRecHeaderLine("duration 41003 41012.5\n", &ver, &frames, hi) &&
+               parseRecHeaderLine("presses 4\n", &ver, &frames, hi) && parseRecHeaderLine("shots 3\n", &ver, &frames, hi) &&
+               parseRecHeaderLine("end 1.50 -2.00 216.13 -1.00 -40.25 0.00 41040\n", &ver, &frames, hi) &&
+               parseRecHeaderLine("frames 2463\n", &ver, &frames, hi) && parseRecHeaderLine("map mp_toujane\n", &ver, &frames, hi) &&
+               !parseRecHeaderLine("0 0.000 0 0.0 0.0 0.0 0 0 0 0 0 0 9 3 0 0\n", &ver, &frames, hi) && ver == 2 &&
+               frames == 2463 && hi.gameMs == 41003 && fabs(hi.wallMs - 41012.5) < 1e-6 && hi.presses == 4 &&
+               hi.shots == 3 && hi.haveEnd && fabs(hi.end[4] + 40.25f) < 1e-4f && hi.endAtMs == 41040;
+    if (recFmt && hdr)
+        log_info("self-test: bench record format ok (frame line 16 fields, %.1f ms, serverTime delta %d, buttons 0x%X; "
+                 "version 2 header: duration, presses, shots, end pose)", dt, sdt, btn);
+    else
+        log_error("self-test: bench record format wrong: %s (header %d)", rl, hdr ? 1 : 0);
 
-    // the CL_CreateCmd call site (dry run: verifies the expected target bytes only)
+    // record names: valid characters, default/unique names
+    std::vector<std::string> taken = {"peter1", "peter1-2", "x_1"};
+    bool namesRuleOk = validRecordName("peter1") && validRecordName("Rec-2026_12") && !validRecordName("") &&
+                       !validRecordName("a b") && !validRecordName("a.b") && !validRecordName("..\\x") &&
+                       !validRecordName("p/1") && !validRecordName("0123456789012345678901234567890123456789X") &&
+                       uniqueRecordName("peter1", selfTestExists, &taken) == "peter1-3" &&
+                       uniqueRecordName("peter2", selfTestExists, &taken) == "peter2" &&
+                       uniqueRecordName("x_1", selfTestExists, &taken) == "x_1-2";
+    if (namesRuleOk)
+        log_info("self-test: recordstart names ok (letters/digits/-/_ only, max 40; peter1 taken twice -> peter1-3)");
+    else
+        log_error("self-test: recordstart names wrong");
+
+    // recordstart / fixed start rules
+    ServerView menuV = {1, false, false, false, false, -1, -1};
+    ServerView loadingV = {1, true, true, true, false, 0, 0};
+    ServerView remoteV = {CLIENT_STATE_ACTIVE, false, false, true, false, -1, -1};
+    ServerView hostOthersV = {CLIENT_STATE_ACTIVE, true, true, true, true, 1, 0};
+    ServerView hostUnknownV = {CLIENT_STATE_ACTIVE, true, true, true, true, -1, -1};
+    ServerView ownV = {CLIENT_STATE_ACTIVE, true, true, true, true, 0, 0};
+    ServerView ownMatchV = {CLIENT_STATE_ACTIVE, true, true, true, false, 0, 0};
+    ServerView otherMapV = {CLIENT_STATE_ACTIVE, true, true, false, false, 0, 0};
+    ServerView connectingV = {5, false, false, false, false, -1, -1};
+    bool rulesOk = decideRecordStart(menuV, false) == RS_START_SERVER &&
+                   decideRecordStart(menuV, true) == RS_REFUSE_BUSY &&
+                   decideRecordStart(loadingV, false) == RS_REFUSE_STARTING &&
+                   decideRecordStart(remoteV, false) == RS_REFUSE_REMOTE &&
+                   decideRecordStart(connectingV, false) == RS_REFUSE_REMOTE &&
+                   decideRecordStart(hostOthersV, false) == RS_REFUSE_PLAYERS &&
+                   decideRecordStart(hostUnknownV, false) == RS_REFUSE_PLAYERS &&
+                   decideRecordStart(ownMatchV, false) == RS_REFUSE_MATCH &&
+                   decideRecordStart(otherMapV, false) == RS_REFUSE_MATCH &&
+                   decideRecordStart(ownV, false) == RS_RECORD_HERE &&
+                   checkFixedStart(remoteV) == FS_REMOTE && checkFixedStart(menuV) == FS_REMOTE &&
+                   checkFixedStart(hostOthersV) == FS_PLAYERS && checkFixedStart(hostUnknownV) == FS_UNKNOWN &&
+                   checkFixedStart(otherMapV) == FS_MAP && checkFixedStart(ownV) == FS_OK &&
+                   checkFixedStart(ownMatchV) == FS_OK;
+    if (rulesOk)
+        log_info("self-test: recordstart rules ok (main menu -> own server; remote server, other players, a normal "
+                 "match -> refused; fixed start only on the own listen server with nobody else, on mp_toujane)");
+    else
+        log_error("self-test: recordstart rules wrong");
+
+    // time-based replay: recorded at 8 ms steps (1 frame tap of attack at 24 ms, ADS held over 32..120 ms), a double tap
+    // 2 ms apart, a 0-delta frame the server never ran; played at 17 ms, 1 ms and 50 ms steps
+    std::vector<RecFrame> rec;
+    rec.push_back(stFrame(0, 0, 0, 0.0f, 0));
+    for (int t = 8; t <= 200; t += 8) {
+        int b = 0;
+        if (t == 24) b |= 1;
+        if (t >= 40 && t <= 120) b |= 0x1000;
+        if (t == 160 || t == 176) b |= 1;
+        rec.push_back(stFrame(8, b, (t * 64) & 0xffff, t * 0.5f, t >= 64 ? 127 : 0));
+        if (t == 96) rec.push_back(stFrame(0, 0x1001, 0, 0.0f, 0));   // same serverTime: never ran
+    }
+    std::vector<PlayFrame> play;
+    buildPlayback(rec, play);
+    int recPresses = countPresses(play, 0);
+    int pr17, ads17, tk17, pr1, ads1, tk1, pr50, ads50, tk50;
+    stPlay(play, 17, &pr17, &ads17, &tk17, NULL);
+    stPlay(play, 1, &pr1, &ads1, &tk1, NULL);
+    stPlay(play, 50, &pr50, &ads50, &tk50, NULL);
+    // double tap inside one 20 ms tick: press, release, press
+    std::vector<RecFrame> dbl;
+    dbl.push_back(stFrame(0, 0, 0, 0.0f, 0));
+    for (int t = 2; t <= 40; t += 2) dbl.push_back(stFrame(2, (t == 10 || t == 14) ? 1 : 0, 0, 0.0f, 0));
+    std::vector<PlayFrame> dplay;
+    buildPlayback(dbl, dplay);
+    std::vector<ReplayOut> douts;
+    int prD, adsD, tkD;
+    stPlay(dplay, 20, &prD, &adsD, &tkD, &douts);
+    bool dblSeq = douts.size() >= 4 && (douts[1].buttons & 1) && !(douts[2].buttons & 1) && (douts[3].buttons & 1);
+    // angles: interpolation the short way round (65530 -> 10) and between view yaws
+    bool angOk = lerpShortAngle(65530, 10, 0.5) == 2 && lerpShortAngle(10, 65530, 0.5) == 2 &&
+                 lerpShortAngle(100, 300, 0.25) == 150 && fabs(lerpAngle(359.0f, 1.0f, 0.5) - 360.0f) < 1e-4f &&
+                 fabs(lerpAngle(-1119.0f, -1121.0f, 0.5) + 1120.0f) < 1e-3f;
+    ReplayCursor mid;
+    mid.reset(&play);
+    ReplayOut mo;
+    mid.tick(12, mo);   // between the frames at 8 ms (yaw 4, a 512) and 16 ms (yaw 8, a 1024)
+    bool midOk = fabs(mo.view[1] - 6.0f) < 1e-3f && mo.a[1] == 768 && mo.b8 == 9 && mo.b9 == 3;
+    bool replayOk = play.size() == 26 && play.back().t == 200 && recPresses == 3 && pr17 == 3 && pr1 == 3 &&
+                    pr50 == 3 && prD == 2 && dblSeq && ads1 == 88 && ads17 >= 80 && ads17 <= 104 &&
+                    angOk && midOk;
+    if (replayOk)
+        log_info("self-test: bench time-based replay ok (timeline %d frames / %d ms, a 0-delta frame dropped; attack "
+                 "presses %d recorded -> %d at 17 ms, %d at 1 ms, %d at 50 ms steps; double tap in one step -> press, "
+                 "release, press; ADS hold 88 ms -> %d ms at 1 ms, %d ms at 17 ms steps; angles the short way round)",
+                 (int)play.size(), play.back().t, recPresses, pr17, pr1, pr50, ads1, ads17);
+    else
+        log_error("self-test: bench time-based replay wrong (frames %d, end %d, presses %d/%d/%d/%d, double %d seq %d, "
+                  "ads %d/%d, angles %d, mid %d: yaw %.3f a %d)", (int)play.size(), play.empty() ? -1 : play.back().t,
+                  recPresses, pr17, pr1, pr50, prD, dblSeq ? 1 : 0, ads1, ads17, angOk ? 1 : 0, midOk ? 1 : 0,
+                  mo.view[1], mo.a[1]);
+
+    // engine sites + the CL_CreateCmd call site (dry run: verifies the expected target bytes only)
+    const char* bad = "";
+    int nb = checkEngineSites(&bad);
+    if (nb == 0) log_info("self-test: bench engine sites ok (%d sites: server view, devmap/sv_cheats, messages, ammo, pose)",
+                          ENGINE_SITE_COUNT);
+    else log_error("self-test: bench engine sites: %d differ (first: %s)", nb, bad);
     uintptr_t orig = 0;
     bool site = patch::call("CL_CreateCmd (bench record/replay)", SITE_CL_CREATECMD, (void*)createCmdThunk,
                             FN_CL_CREATECMD, &orig);

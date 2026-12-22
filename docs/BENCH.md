@@ -6,19 +6,77 @@ sniper scope and fires, and writes per-phase frame-time / present-time / jitter 
 machine-readable form. Everything is driven inside the mod with the engine's own client commands
 (`+forward`, `+right`, `+attack`, `toggleads`, `setviewpos`, ...): no OS input is synthesised or captured.
 
-## Running
+## Recording your own moves
+
+In the main menu, open the console (`~`) and type:
+
+```
+recordstart peter1
+```
+
+That is all. The mod starts your own Toujane server (team deathmatch, cheats on through the game's own
+`devmap`, not offered to Steam friends), picks allies and the Scoped Lee-Enfield for you, puts you on the
+fixed start and starts recording. The console and the middle of the screen say:
+
+```
+Recording peter1 - type recordstop to finish
+```
+
+Play your round loop (walk, look around, scope, shoot). Then open the console and type:
+
+```
+recordstop
+```
+
+```
+Saved peter1 (63 s, 3790 frames) to Documents/My Games/CoD2-Online/bench
+```
+
+You stay in the game. `recordstart peter2` on that same server records again from the fixed start; leave
+the match through the menu when you are done (leaving while recording saves the recording too).
+
+* **Name**: letters, digits, `-` and `_` only (at most 40). Without a name the recording is called
+  `rec-YYYYMMDD-HHMMSS`. An existing `bench/<name>.rec` is never overwritten: the new one becomes
+  `<name>-2`, `<name>-3`, ...
+* **Only from the main menu or on your own record server.** On someone else's server, while hosting a
+  server with other players, or in your own normal match, `recordstart` changes nothing and prints
+  `recordstart: only from the main menu or on your own record server (leave the match first)`.
+* `recordstop` without a running recording prints `recordstop: no recording running ...`.
+* Your `g_gametype` setting is only switched to `tdm` while the record server starts and is put back as soon
+  as it runs; nothing else of your settings changes.
+
+What is recorded: per frame the client's own `CL_CreateCmd` usercmd (the command the game sends to the
+server: view angles, buttons, forward/right movement, weapon bytes) plus the view angles, the frame time and
+the server-time step. No OS input is read or injected. The file is `bench/<name>.rec` (text, see
+"Recording file" below).
+
+## Running the benchmark and replays (environment only)
+
+There are no other console commands: the scripted benchmark and the replays run only from environment
+variables set for the game process (that is how the coordinator runs them through TwoFly/Wine on the Mac, and
+how the Windows tests run them). With `+map mp_toujane` on the command line and `COD2O_TESTMENU=1` the join
+menus answer themselves.
+
+| variable | what it does |
+|---|---|
+| `COD2O_BENCH=1` | scripted 41 s loop from the fixed start (phases below) |
+| `COD2O_BENCH_TAG=<tag>` | name of the output files (default: local timestamp) |
+| `COD2O_BENCH_QUIT=1` | quit the game when the run is done |
+| `COD2O_BENCH_SETTLE_MS=<ms>` | settle time after the fixed start before measuring (default 3000) |
+| `COD2O_BENCH_SHOTS=1` | back-buffer screenshots during idle/walkturn/zoom/shoot (also on with `COD2ONLINE_TESTMODE=1`) |
+| `COD2O_BENCH_REPLAY=<name>` | replay `bench/<name>.rec` from the fixed start and measure it |
+| `COD2O_BENCH_REPLAY_LOOPS=<n>` | repeat the replay n times (fixed start before every loop, default 1) |
+| `COD2O_BENCH_RECORD=<name>` | with `COD2O_BENCH=1`: also record the scripted run's input; alone: record from the fixed start until `recordstop` |
+| `COD2O_BENCH_RECORD_SECONDS=<n>` | stop such a recording after n seconds |
 
 ### Windows (offscreen test, background)
 
 ```
-work\test-bench.cmd bench
+tests\run_background_test.ps1 -Mode bench          (scripted loop at 60 fps + replays at 0 and 125)
+tests\run_background_test.ps1 -Mode recordstart    (recordstart/recordstop flow, replay, refusal)
 ```
 
-Runs `tests\run_background_test.ps1 -Mode bench` with the retail exe (`+map mp_toujane`, `960x600`,
-windowed, offscreen `COD2ONLINE_TESTMODE=1`, `COD2O_TESTMENU=1`). The script checks the log, JSON, CSV, the
-record/replay run and the screenshots (`bench_win1_idle/walkturn/zoom/shoot.bmp`).
-
-Manual Windows run (an in-game console works too):
+Both use the retail exe offscreen (`COD2ONLINE_TESTMODE=1`, windowed, no sound). Manual Windows run:
 
 ```
 set COD2O_BENCH=1
@@ -27,72 +85,93 @@ set COD2O_TESTMENU=1
 CoD2MP_s_retail.exe +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +map mp_toujane
 ```
 
-Without `COD2O_TESTMENU=1`, join a local server on Toujane yourself and open the console (`~`):
-
-```
-cod2o_bench win-960x600          (scripted loop; fixes the start pose first)
-```
-
 ### macOS (TwoFly / Wine)
 
-TwoFly starts the game into Toujane as usual (Play > Multiplayer > local server, `mp_toujane`). Open the
-in-game console (`~`) and type:
+TwoFly starts the game with `+map mp_toujane` and the variables above in the environment, e.g.
 
 ```
-cod2o_bench mac-<tag>            (scripted loop; e.g. cod2o_bench mac-ultrawide)
+COD2O_TESTMENU=1 COD2O_BENCH=1 COD2O_BENCH_TAG=mac-ultrawide COD2O_BENCH_QUIT=1
+COD2O_TESTMENU=1 COD2O_BENCH_REPLAY=peter1 COD2O_BENCH_TAG=mac-peter1-1440p COD2O_BENCH_QUIT=1
 ```
 
-The mod puts the player on the fixed start, runs the 41 s loop and writes the files below. Type `quit` after
-the log says `bench: run done`, or pass `COD2O_BENCH_QUIT=1` in the environment TwoFly starts the game with
-so the game quits by itself. The same works purely with environment variables (exact names below) if the
-game is started with them set:
+Result files are in `Documents/My Games/CoD2-Online/bench/` (`COD2ONLINE_HOME` overrides the home folder).
+
+### Replays are time-based
+
+A replay does not play one recorded frame per game frame: it follows the game's own clock. Every frame it
+takes the server time the game gives its usercmd (`serverTime`, never changed) and applies the input that was
+in effect at that time of the recording:
+
+* forward/right movement and held buttons from the recorded frame covering that time;
+* view angles interpolated between the two recorded frames around it (the short way round, both the float
+  view angles and the 16-bit usercmd angles);
+* every recorded button press exactly once (attack, ADS, reload, use, stance ...): a tap that falls inside
+  one replay frame is still delivered, two presses inside one replay frame become press, release, press;
+  holds last as long as in the recording; weapon changes are delivered once, in order;
+* a usercmd with the same `serverTime` as the previous one repeats the previous input (the server never runs
+  it, `SV_UserMove` exe `0x004562D6`); recorded frames with a server-time step of 0 are skipped for the same
+  reason.
+
+So a recording made at 60 fps (a 60 Hz panel with vsync) replays the same path at 100-800 fps offscreen, and
+the other way round. The replay ends when the recording's duration is reached (per loop). At the end it logs
+how close it came:
 
 ```
-COD2O_BENCH=1
-COD2O_BENCH_TAG=mac-ultrawide
-COD2O_BENCH_QUIT=1               (optional: quit after the run)
-COD2O_BENCH_SETTLE_MS=3000       (optional, default 3000 ms after the fixed start before measuring)
-COD2O_BENCH_SHOTS=1              (optional: back-buffer screenshots during idle/walkturn/zoom/shoot,
-                                  also on when COD2ONLINE_TESTMODE=1)
+bench: replay summary: rec1, 1 loop(s), avg 734.2 fps, com_maxfps 0: duration 41.07 s (recorded 41.07 s, +0.01%),
+server time 41073 ms (recorded 41072 ms), attack presses 4 (recorded 4), shots 2 (recorded 2), end pose 18.0 units
+from the recorded end (xy 18.0), yaw diff 0.01 deg, pitch diff 0.00 deg (at the recording's end time)
 ```
 
-Result files are in `Documents/My Games/CoD2-Online/bench/` (or `%USERPROFILE%\Documents\My Games\CoD2-Online\bench\`
-on Windows; `COD2ONLINE_HOME` overrides the home folder).
+(shots = ammo + clip used; end pose = the server-side player position and view angles, taken at the same server
+time as the recording's end pose: the replay interpolates between the two server states around it.) The JSON of
+a replay has the same numbers in `replay_check`.
 
-### Recording your own moves and replaying them
+What is left over is CoD2's own movement at another step size, not the replay: the server moves the player once
+per usercmd and snaps the velocity to whole units each time, so 1-2 ms steps (unlimited fps) move a little
+differently than the 16-17 ms steps of a 60 fps recording; over the 41 s loop (walls included) that was 16-45
+units at 570-850 fps and 4-7 units at 125 fps. Timing, presses, shots and angles match.
 
-`cod2o_bench_record <tag>` (or `COD2O_BENCH_RECORD=<tag>`) first fixes the start pose, then records the
-client's own `CL_CreateCmd` usercmd stream per frame: view angles (pitch/yaw/roll), `cmd.angles`, buttons,
-`forwardmove`/`rightmove`, the remaining command bytes, the frame dt and the `serverTime` delta. Play your
-normal round loop (walk, look around, scope, shoot); stop with `cod2o_bench_record_stop` in the console, or
-set `COD2O_BENCH_RECORD_SECONDS=<n>` as a safety limit. The result is `<home>/bench/<tag>.rec` (text,
-versioned header `cod2o-bench-rec 1`, `map`, `start`, `frames`, then one line per frame).
+### Recording file
 
-`cod2o_bench_replay <tag>` (or `COD2O_BENCH_REPLAY=<tag>`) applies the same fixed start and feeds the
-recorded frames back into the same client command path (setting view angles, forwardmove/rightmove,
-buttons and the recorded `serverTime` deltas directly; no OS input). The whole replay is measured as one
-`replay` phase plus a per-second line; `COD2O_BENCH_REPLAY_LOOPS=<n>` repeats it (default 1). A replay runs
-frame-for-frame from the recorded clock, so its length and frame count match the recording within a few
-frames.
+`bench/<name>.rec`, text. Header:
 
-For recording with the scoped sniper: pick the **Scoped Lee-Enfield** in the join weapon menu (allies /
-British). The fixed start sends `give enfield_scope_mp` and `give ammo` and checks that this weapon is the
-active one; when another weapon is active the log shows `bench: fixed start weapon check FAILED` — the
-engine's `give` cannot replace an occupied primary slot, so choose the sniper in the menu and start the
-record command right after spawning.
+```
+cod2o-bench-rec 2
+map mp_toujane
+start 921.00 1646.00 216.00 0.00 0.00
+duration <server ms> <wall ms>
+presses <attack presses the server ran>
+shots <ammo used, -1 unknown>
+end <x y z> <pitch yaw roll> <ms>     (server position and view angles when the recording stopped, and their
+                                      server time in ms since the first recorded frame)
+frames <n>
+```
+
+then one line per frame: `i dt_ms serverTime_delta_ms viewPitch viewYaw viewRoll cmdA0 cmdA1 cmdA2 buttons
+fwd right b8 b9 b1a b1b` (the same line as version 1; version 1 files still replay, without the comparison
+values).
 
 ## Fixed start
 
-Every scripted run, record and replay first runs the same fixed start on `mp_toujane`:
+Every scripted run, recording and replay first runs the same fixed start on `mp_toujane`:
 
-* team allies (the test hook answers the join menus; in manual play pick allies in the team menu);
-* `give enfield_scope_mp`, `give ammo` (full ammo);
-* `setviewpos 921 1646 216 0` with `sv_cheats` set (via the dvar API; the console `set` refuses it);
-* viewangles set to pitch 0 / yaw 0;
+* team allies and the Scoped Lee-Enfield from the join menus (`recordstart` and `COD2O_TESTMENU=1` answer
+  them);
+* `give enfield_scope_mp`, `give ammo` (full ammo), `setviewpos 921 1646 216 0`;
+* the client view angles are held at pitch 0 / yaw 0 from before the teleport on, so the usercmd angles the
+  server last ran are the start angles too: `setviewpos` sets `delta_angles = start - those angles`, and the
+  view is exactly the start view in every run (and a recording's usercmd angles mean the same in its replay);
 * `EF_TELEPORT_BIT` (`client->ps.eFlags` bit 1) is cleared after the teleport: `setviewpos` leaves the bit set
   in the server player state, and while it is set client movement input is not applied (the player stands
   still); the fixed start also logs `bench: start pose vieworg (...) angles (...)` and
-  `bench: fixed start check ok: vieworg (...) near target (921 1646 216), yaw 0.0`.
+  `bench: fixed start check ok: vieworg (...) near target (921 1646 216), yaw 0.0; server origin (...)`.
+
+**Cheats.** `give` and `setviewpos` need `sv_cheats`. The fixed start only ever runs on the listen server of
+this game, with no other human player on it, on `mp_toujane`; anywhere else it is refused (`bench: fixed start
+refused: ...`, nothing sent, no teleport). On the record server cheats are on from `devmap` itself. On a plain
+`map` server (the environment runs with `+map mp_toujane`) `sv_cheats` is switched on through the dvar API for
+the fixed start only (the console `set` refuses it) and put back right after it
+(`bench: sv_cheats restored to 0 after the fixed start`).
 
 The target `(921 1646 216)` is a Toujane spawn point with open ground in front (the loop walks, strafes and
 walks back without hitting a wall).
@@ -122,10 +201,11 @@ The shoot markers are `bench: shoot: scoped shot 1..3` and `bench: shoot: hip bu
 `cod2online.log` (home folder):
 
 ```
-bench: fixed start: team allies (join menu), weapon enfield_scope_mp, ammo full, setviewpos 921 1646 216 yaw 0 (sv_cheats set)
+bench: fixed start: team allies (join menu), weapon enfield_scope_mp, ammo full, setviewpos 921 1646 216 yaw 0 (sv_cheats on for the fixed start only; local listen server, host client 0, no other players)
+bench: sv_cheats restored to 0 after the fixed start
 bench: fixed start weapon ok: enfield_scope_mp
 bench: start pose vieworg (921.0 1646.0 216.4) angles (pitch 0.00 yaw 0.00 roll 0.00) fov 90.40/64.37
-bench: fixed start check ok: vieworg (921.0 1646.0 216.4) near target (921 1646 216), yaw 0.0
+bench: fixed start check ok: vieworg (921.0 1646.0 216.4) near target (921 1646 216), yaw 0.0; server origin (921.0 1646.0 156.4) view yaw 0.00 pitch 0.00
 bench: phase idle: 3.00 s, 2082 frames: avg 693.5 fps (1.44 ms), 1% low 267.4 fps (3.74 ms), median 1.36 p95 2.01 p99 2.86 max 9.16 ms, >33ms 0 >50ms 0 >100ms 0, present median 0.42 p95 0.58 max 2.82 ms, jitter stddev 0.36 ms, >10% 552, hitches 29
 ...
 bench: phase shoot pose vieworg (...) angles (pitch 0.00 yaw -550.17) fov 90.40, minfov 17.96 maxfov 90.40, yawrange 0.0
@@ -187,13 +267,32 @@ improvement only if the phase(s) it targets improve without a worse `hitches`/`>
 
 ## Verified on Windows (offscreen, 960x600, 2026-12-22)
 
-`tests\run_background_test.ps1 -Mode bench`: scripted run `bench-win1` (10 phases, 41 s, ~32k frames) and
-record/replay `bench-win1-replay` (32410 frames from 32407 recorded). Fixed start both runs:
-`vieworg (921.0 1646.0 216.4) angles (pitch 0.00 yaw 0.00)`. Markers: `turn` yaw range 359.9 deg,
-`walkturn` 359.8 deg, `zoom` minfov 17.96 deg, three scoped shots + hip burst; `walk` moved ~178 units.
-Replay end pose `(708.2, 1813.9, 208.4)`, scripted `(677.9, 1820.3, 208.7)`: 31.0 units apart, yaw diff
-0.0 deg after 41 s. Screenshots: `bench_win1_zoom.bmp` (scope visible, fov 18 deg), `bench_win1_shoot.bmp`
-(ammo 8|60 after the scoped shots), `bench_win1_walkturn.bmp` (turned view).
+`tests\run_background_test.ps1 -Mode recordstart` (retail exe, no `+map`, no `COD2O_TESTMENU`):
+`+recordstart wintest` -> `recordstart: client state 0, server running 0 ... -> start own record server`,
+`g_gametype dm -> tdm`, `own record server is up (devmap mp_toujane, g_gametype tdm, sv_cheats 1, not advertised)`,
+`g_gametype restored to dm`, menus `serverinfo_tdm` (close) / team (allies) / `weapon_british`
+(`enfield_scope_mp`), `fixed start ... (sv_cheats already on: devmap; local listen server, host client 0, no other
+players)`, `fixed start check ok`, `Recording wintest - type recordstop to finish` (console + centre of the screen,
+back-buffer screenshot), `recordstop` (rcon) -> `Saved wintest (8 s, 479 frames) to ...\bench`, `wintest.rec`
+version 2. `recordstart wintest` again on the record server -> `record on the own record server`,
+`wintest.rec exists, this recording becomes wintest-2.rec`, `Saved wintest-2 (3 s, 196 frames)`; `recordstop`
+without a recording -> `recordstop: no recording running`. Replay of `wintest` twice (`+map mp_toujane`, 125 fps):
+`sv_cheats restored to 0 after the fixed start`, `loop 2/2, fixed start re-applied`, summary `end pose 0.0 units`.
+In a normal match (`+map mp_toujane`) `recordstart` -> `refused: in a match that is not the record server`, the
+refuse line in the console, then `"sv_cheats" is: "0"`; no setviewpos/give/devmap.
 
-Not verified: a Mac/Wine run (no Mac in this session) and a manual real-input recording (the record/replay
-test records and replays the scripted run's own usercmd stream; Peter's recorded play uses the same path).
+`tests\run_background_test.ps1 -Mode bench`: scripted run recorded at `com_maxfps 60` (62.3 fps, 2559 frames,
+41.05 s, 4 attack presses, 2 shots: the bolt-action skips presses while it reloads), replayed time-based:
+
+| replay | avg fps | duration (recorded 41.05 s) | presses | shots | end pose (same server time) |
+|---|---|---|---|---|---|
+| `com_maxfps 0` | 847.2 | 41.05 s (-0.01%) | 4 / 4 | 2 / 2 | 28.8 units, yaw 0.00 deg |
+| `com_maxfps 125` | 124.7 | 41.05 s (-0.01%) | 4 / 4 | 2 / 2 | 6.7 units, yaw 0.00 deg |
+
+Other runs gave 16.1 / 18.0 / 21.7 / 45.0 units at unlimited fps and 3.8 / 5.1 / 5.9 units at 125 fps (the
+step-size effect above). Fixed start in every run: `vieworg (921.0 1646.0 216.1-216.4)`, yaw 0.0 (the
+resting height differs a fraction of a unit with the frame rate).
+
+Not verified: a Mac/Wine run, Peter's own recording (the tests record no input or the scripted loop), a live
+refusal on someone else's server or with other players on the server (connecting to another server needs a CD
+key the test machine does not have; the self-test covers those rules).

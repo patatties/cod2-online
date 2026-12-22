@@ -98,7 +98,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "bench", "recordstart", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "bench", "recordstart", "twoflymac", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -675,6 +675,12 @@ if (Want "launcher") {
     Check ($m.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen=0;\+quit" -and
            $m.Log -match "twofly settings: ignored unknown setting: r_gamma=2" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen" -and
            $m.Log -match "twofly settings: ignored malformed pair: R_FULLSCREEN=0") "ignored pairs are logged with the reason"
+    # TwoFly on macOS: TwoFly.sh exports TWOFLY_MAC=1 next to TWOFLY_COD2_SETTINGS; the game decides its window on it
+    # (docs\FIXES.md #40), so the launcher must pass it on to the game process unchanged (and invent nothing on Windows).
+    $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_MAC = "1"; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
+    Check ($m.Res -eq "exit:7" -and $m.Args -match "(?m)^env TWOFLY_MAC=1\r?$" -and (CmdLine $m.Args) -match "\+set r_fullscreen 0 \+set com_maxfps 0$") "TWOFLY_MAC=1 reaches the game process (launcher), with TwoFly's settings on the command line"
+    $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok }
+    Check ($m.Res -eq "exit:7" -and $m.Args -match "(?m)^env TWOFLY_MAC=<unset>\r?$") "without TwoFly: TWOFLY_MAC stays unset for the game process"
 
     # inputs gathered from a fake Steam registry key, a fake running steam.exe and a fake Activision key (never the real ones)
     $regSteam = "Software\CoD2-Online-test\Steam"; $regAct = "Software\CoD2-Online-test\Activision"
@@ -1098,6 +1104,7 @@ if (Want "prelauncher") {
             $log -split "`r?`n" | Where-Object { $_ -match "session .*(ended|retrying)" } | ForEach-Object { Write-Host "  | $($_ -replace [regex]::Escape($c), '...')" }
             $dirs = @(Get-ChildItem "$c\home\logs" -Directory | Sort-Object CreationTimeUtc)
             return @{ Result = $r; Log = $log; Runs = @(Get-Content "$c\game\runs.txt" -ErrorAction SilentlyContinue)
+                      Args = $(if (Test-Path "$c\game\args.txt") { Get-Content "$c\game\args.txt" -Raw } else { "" })
                       Exits = @($dirs | ForEach-Object { [regex]::Match((Get-Content "$($_.FullName)\session.ini" -Raw), "(?m)^exit=(\d+)").Groups[1].Value }) -join ","
                       Sys = @($dirs | ForEach-Object { Get-Content "$($_.FullName)\system.txt" -Raw }) }
         }
@@ -1118,7 +1125,8 @@ if (Want "prelauncher") {
         $t = Retry-Case "normal" "0" 300 "" @{}
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
         # TwoFly settings (env TWOFLY_COD2_SETTINGS): logged at start, unknown names logged and ignored, no forced r_fullscreen 1
-        $t = Retry-Case "twofly" "0" 300 "" @{ TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0 com_maxfps=0" }
+        $t = Retry-Case "twofly" "0" 300 "" @{ TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0 com_maxfps=0"; TWOFLY_MAC = "1" }
+        Check ($t.Args -match "(?m)^env TWOFLY_MAC=1\r?$") "TwoFly on macOS: TWOFLY_MAC=1 reaches the session's process (prelauncher passes its environment on)"
         Check (([regex]::Matches($t.Runs[0], [regex]::Escape("+set r_fullscreen 0")).Count -eq 1) -and ([regex]::Matches($t.Runs[0], [regex]::Escape("+set com_maxfps 0")).Count -eq 1)) "TwoFly settings: the prelauncher's session arguments carry '+set r_fullscreen 0 +set com_maxfps 0' exactly once"
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Runs[0] -notmatch "r_fullscreen 1" -and $t.Runs[0] -match "\+set r_fullscreen 0 \+set com_maxfps 0$" -and
                ([regex]::Matches($t.Runs[0], "\+set r_fullscreen 0").Count -eq 1) -and ([regex]::Matches($t.Runs[0], "\+set com_maxfps 0").Count -eq 1) -and
@@ -1766,6 +1774,59 @@ elseif (Want "recordstart") {
     Check ($cct -match "(?s)recordstart: only from the main menu or on your own record server.*""sv_cheats"" is: ""0") "console: the refuse line, then sv_cheats still 0"
     Check ($cct -notmatch "setviewpos|devmap|give enfield") "console: no setviewpos / devmap / give"
     Show-Log ($C -split "`n" | Where-Object { $_ -match "\] (recordstart|recordstop)|error" })
+}
+
+# TwoFly on macOS (TWOFLY_MAC=1, docs\FIXES.md #40): a windowed game always fills the current display, borderless,
+# whatever r_mode / r_customMode say, and config_mp.cfg keeps the player's own r_mode. Offscreen test mode (header):
+# the decision is logged and, for TWOFLY_MAC only, the offscreen window gets the display size too, so the back buffer
+# and the aspect ratio can be checked. Retail exe (no Steam client needed). Without TWOFLY_MAC nothing changes.
+if ((Want "twoflymac") -and -not $script:haveRetail) { Skip "twoflymac ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "twoflymac") {
+    Add-Type -AssemblyName System.Windows.Forms
+    $desk = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $deskMode = "$($desk.Width)x$($desk.Height)"
+    $deskAr = "{0:F4}" -f ($desk.Width / $desk.Height)
+    # "+seta cod2o_probe 1": one archived change, so the engine writes config_mp.cfg before it quits
+    $tfCmd = "+wait 250 +cod2o_widescreen +seta cod2o_probe 1 +wait 60 +quit"
+    function Cfg-Mode($r) {
+        $c = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+        $t = if ($c) { Get-Content $c[0].FullName -Raw } else { "" }
+        return [regex]::Match($t, '(?m)^seta r_mode "([^"]*)"').Groups[1].Value
+    }
+    $notMode = if ($deskMode -eq "3440x1440") { "5120x2880" } else { "3440x1440" }   # not a mode of this display
+
+    Write-Host "== twoflymac: TWOFLY_MAC=1, r_fullscreen 0 (TwoFly's settings), config r_mode `"$notMode`" (not a mode of this $deskMode display)"
+    $r = Invoke-Game "home-tfmac" "$common +set r_fullscreen 0 +set com_maxfps 0 $tfCmd" @{ COD2ONLINE_HEADLESS = "1"; TWOFLY_MAC = "1" } "cod2otest" 7 "seta r_mode `"$notMode`"`r`n" -exeName "CoD2MP_s_retail.exe"
+    $L = $r.Log
+    $fb = [regex]::Match($L, "resolution: r_mode `"$notMode`" from the config is not a mode of this display \(\d+ modes, [^)]*\); the engine fell back to (\d+x\d+)")
+    Check ($L -match "twofly: started by TwoFly on macOS \(TWOFLY_MAC=1\)") "the game sees TWOFLY_MAC=1"
+    Check ($L -match "resolution: r_mode from the config: $notMode") "configured r_mode $notMode read before the renderer starts"
+    Check $fb.Success "root cause: the engine replaced the configured r_mode $notMode (not a display mode) with $(if ($fb.Success) { $fb.Groups[1].Value } else { '?' }) before the window was created"
+    Check ($L -match "resolution: TwoFly on macOS: r_mode shows the display mode $deskMode for this session \(was [^)]*\); config_mp\.cfg keeps r_mode `"$notMode`"") "video menu: r_mode shows the display mode $deskMode for this session"
+    Check ($L -match [regex]::Escape("window plan (test mode): $deskMode borderless (TwoFly on macOS: display size, configured $notMode); this size is used for the offscreen window")) "decision logged: $deskMode borderless (TwoFly on macOS: display size, configured $notMode)"
+    Check ($L -match "game window created: $deskMode offscreen" -and $L -match "aspect ratio: $deskMode -> $deskAr" -and $L -match "cod2o_widescreen: $deskMode aspect $deskAr") "back buffer, vidConfig and aspect ratio at the display size $deskMode ($deskAr)"
+    $cm = Cfg-Mode $r
+    Check ($cm -eq $notMode -and $L -match "resolution: config_mp\.cfg keeps r_mode `"$notMode`" \(this TwoFly-on-macOS session plays at $deskMode\)") "config_mp.cfg written on quit and still has r_mode `"$cm`" (the player's own, not $deskMode)"
+    Check ($r.Result -eq "exit:0") "quit by itself ($($r.Result))"
+    Show-Log ($L -split "`n" | Where-Object { $_ -match "\] (twofly|resolution|window plan|game window|aspect ratio|cod2o_widescreen)|error" })
+
+    Write-Host "== twoflymac: TWOFLY_MAC=1, config r_mode 640x480 (a smaller mode of this display)"
+    $r = Invoke-Game "home-tfmac-small" "$common +set r_fullscreen 0 +set com_maxfps 0 $tfCmd" @{ COD2ONLINE_HEADLESS = "1"; TWOFLY_MAC = "1" } "cod2otest" 7 "seta r_mode `"640x480`"`r`n" -exeName "CoD2MP_s_retail.exe"
+    $L = $r.Log
+    Check ($L -notmatch "from the config is not a mode of this display") "640x480 is a mode of this display: no fallback"
+    Check ($L -match [regex]::Escape("window plan (test mode): $deskMode borderless (TwoFly on macOS: display size, configured 640x480)") -and $L -match "game window created: $deskMode offscreen" -and $L -match "aspect ratio: $deskMode -> $deskAr") "a fitting smaller mode still becomes the display size $deskMode, borderless"
+    $cm = Cfg-Mode $r
+    Check ($cm -eq "640x480") "config_mp.cfg keeps r_mode `"$cm`""
+
+    Write-Host "== twoflymac: the same config r_mode `"$notMode`" without TWOFLY_MAC (Windows): unchanged behaviour"
+    $r = Invoke-Game "home-tfmac-off" "$common +set r_fullscreen 0 +set com_maxfps 0 $tfCmd" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 "seta r_mode `"$notMode`"`r`n" -exeName "CoD2MP_s_retail.exe"
+    $L = $r.Log
+    $fb = [regex]::Match($L, "resolution: r_mode `"$notMode`" from the config is not a mode of this display \(\d+ modes, [^)]*\); the engine fell back to (\d+x\d+)")
+    $fbMode = if ($fb.Success) { $fb.Groups[1].Value } else { "?" }
+    Check ($L -notmatch "twofly:|TwoFly on macOS") "no TwoFly-on-macOS lines without TWOFLY_MAC"
+    Check ($fb.Success -and $L -match [regex]::Escape("window plan (test mode): $fbMode windowed; the offscreen window keeps the requested size") -and $L -match "game window created: $fbMode offscreen") "without TWOFLY_MAC: the engine's fallback $fbMode stays a normal window (fix-36 rule), as before"
+    Check ((Cfg-Mode $r) -ne "" ) "config_mp.cfg written (r_mode `"$(Cfg-Mode $r)`", the engine's own behaviour)"
+    Show-Log ($L -split "`n" | Where-Object { $_ -match "\] (twofly|resolution|window plan|game window|aspect ratio)|error" })
 }
 
 # Main-thread sampling profiler (FIXES #29): on with COD2O_PROFILE=1 (a 12 s blocked main thread makes the run

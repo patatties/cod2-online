@@ -34,7 +34,7 @@ static void ended(const char* who) {
 int main(void) {
     char cwd[MAX_PATH], v[64], ev[128];
     static char path[32768];
-    const char* keys[] = {"SteamAppId", "SteamGameId", "SteamOverlayGameId", "COD2ONLINE_MODE"};
+    const char* keys[] = {"SteamAppId", "SteamGameId", "SteamOverlayGameId", "COD2ONLINE_MODE", "TWOFLY_MAC"};
     static char logs[256];
     char self[MAX_PATH], kind = 0;
     int i, child = GetEnvironmentVariableA("DUMMY_CHILD", v, sizeof v) && v[0] == '1';
@@ -48,7 +48,7 @@ int main(void) {
     GetCurrentDirectoryA(MAX_PATH, cwd);
     FILE* f = fopen("args.txt", "w"); if (!f) return 3;
     fprintf(f, "cwd=%s\ncmd=%s\n", cwd, GetCommandLineA());
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++)
         fprintf(f, "env %s=%s\n", keys[i], GetEnvironmentVariableA(keys[i], v, sizeof v) ? v : "<unset>");
     fprintf(f, "env PATH=%s\n", GetEnvironmentVariableA("PATH", path, sizeof path) ? path : "<unset>");
     fclose(f);

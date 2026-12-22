@@ -3,6 +3,8 @@
 //    equals the monitor size, a windowed size larger than the monitor is clamped to the
 //    current display as a borderless window (stale r_mode on macOS/Wine), windows never
 //    created off-screen
+//  - started by TwoFly on macOS (TWOFLY_MAC=1) with r_fullscreen 0: always a borderless window
+//    covering the current monitor at its size, whatever r_mode / r_customMode say (fix 39)
 //  - lost-device recovery only on the main thread (alt-tab crash with r_smp_backend)
 //  - display mode list trimmed to the 256 entries the renderer can hold, so the native
 //    resolution of high-refresh monitors is not cut off
@@ -25,7 +27,28 @@ namespace mod_renderer {
 
 static uintptr_t g_gfx = 0;
 
+// TwoFly on macOS. TwoFly.sh (twofly/macos) exports TWOFLY_MAC=1 for every Wine process it starts; TwoFly.exe ->
+// CoD2Online.exe -> prelauncher -> launcher -> CoD2MP_s.exe inherit it unchanged (the launcher and the prelauncher
+// pass their whole environment on, see ChildEnvironment / SessionEnv). It is the robust signal for "this window is on
+// a Mac through TwoFly": it says where the game runs, independent of the settings TwoFly passes (TWOFLY_COD2_SETTINGS
+// only says r_fullscreen=0, which the r_fullscreen dvar below already reflects, and a player could set that himself).
+bool twoflyMac() {
+    static int cached = -1;
+    if (cached < 0) {
+        char v[8];
+        DWORD n = GetEnvironmentVariableA("TWOFLY_MAC", v, sizeof(v));
+        cached = (n == 1 && v[0] == '1') ? 1 : 0;
+    }
+    return cached == 1;
+}
+
 // What a windowed start does with its requested client size on a display of monW x monH:
+//  - started by TwoFly on macOS (displaySize) -> ALWAYS the display's size as a borderless monitor-filling window,
+//    whatever the request was: the request comes from r_mode / r_customMode, and a configured r_mode that is not a
+//    mode of the current display (Peter's "3440x1440" of the external ultrawide on the 1470x956 internal panel) is
+//    replaced by the engine with the first (narrowest) mode of the display's list BEFORE this function sees it
+//    (Dvar_RegisterEnum in R_EnumDisplayModes, gfx+0x12430 -> reset value index 0; 960x600 on that panel): a small
+//    window with a title bar that fits, so the "larger than the display" clamp below never triggered (fix 39);
 //  - the request fits and equals the display -> borderless popup at the monitor origin (as before);
 //  - the request fits but is smaller        -> normal window with a title bar (as before);
 //  - the request does NOT fit (wider or taller than the display: e.g. a stale r_mode "2560x1664" on a
@@ -34,17 +57,55 @@ static uintptr_t g_gfx = 0;
 //    monitor-filling window. Client size, window, back buffer, viewport and vidConfig then all have the
 //    display's size (p is the same parms struct R_CreateDevice and R_SetVidInfo read afterwards).
 // Plain integers, so the self-test covers the decision without a monitor.
+enum WindowedWhy { WW_FITS, WW_EQUALS, WW_LARGER, WW_TWOFLY_MAC, WW_NO_MONITOR };
 struct WindowedPlan {
     int width, height;
     bool borderless;  // WS_POPUP at the monitor origin
-    bool clamped;     // requested size did not fit and was replaced by the display size
+    bool clamped;     // requested size was replaced by the display size
+    WindowedWhy why;
 };
 
-static WindowedPlan planWindowed(int reqW, int reqH, int monW, int monH) {
-    if (monW <= 0 || monH <= 0) return {reqW, reqH, false, false};  // no monitor info: leave the request alone
-    if (reqW > monW || reqH > monH) return {monW, monH, true, true};
-    if (reqW == monW && reqH == monH) return {reqW, reqH, true, false};
-    return {reqW, reqH, false, false};
+static WindowedPlan planWindowed(int reqW, int reqH, int monW, int monH, bool displaySize) {
+    if (monW <= 0 || monH <= 0) return {reqW, reqH, false, false, WW_NO_MONITOR};  // no monitor info: leave it alone
+    if (displaySize) return {monW, monH, true, reqW != monW || reqH != monH, WW_TWOFLY_MAC};
+    if (reqW > monW || reqH > monH) return {monW, monH, true, true, WW_LARGER};
+    if (reqW == monW && reqH == monH) return {reqW, reqH, true, false, WW_EQUALS};
+    return {reqW, reqH, false, false, WW_FITS};
+}
+
+// "3440x1440" (the r_mode of the config), "960x600 (r_customMode)", or the request itself when nothing was configured.
+static void configuredText(char* out, size_t cap, int reqW, int reqH) {
+    char custom[32] = "", mode[32] = "";
+    mod_widescreen::configuredResolution(custom, sizeof(custom), mode, sizeof(mode));
+    if (custom[0]) _snprintf_s(out, cap, _TRUNCATE, "%s (r_customMode)", custom);
+    else if (mode[0]) _snprintf_s(out, cap, _TRUNCATE, "%s", mode);
+    else _snprintf_s(out, cap, _TRUNCATE, "%dx%d", reqW, reqH);
+}
+
+// The windowed decision as one log text ("1470x956 borderless (TwoFly on macOS: display size, configured 3440x1440)").
+// configured: what the player configured (configuredText), only used for the TwoFly-on-macOS text.
+static void describePlan(char* out, size_t cap, const WindowedPlan& plan, int reqW, int reqH, int monW, int monH,
+                         const char* configured) {
+    switch (plan.why) {
+        case WW_TWOFLY_MAC:
+            if (configured && configured[0])
+                _snprintf_s(out, cap, _TRUNCATE, "%dx%d borderless (TwoFly on macOS: display size, configured %s)",
+                            plan.width, plan.height, configured);
+            else
+                _snprintf_s(out, cap, _TRUNCATE, "%dx%d borderless (TwoFly on macOS: display size, requested %dx%d)",
+                            plan.width, plan.height, reqW, reqH);
+            break;
+        case WW_LARGER:
+            _snprintf_s(out, cap, _TRUNCATE, "%dx%d borderless (requested %dx%d does not fit the display %dx%d)",
+                        plan.width, plan.height, reqW, reqH, monW, monH);
+            break;
+        case WW_EQUALS:
+            _snprintf_s(out, cap, _TRUNCATE, "%dx%d borderless", plan.width, plan.height);
+            break;
+        default:
+            _snprintf_s(out, cap, _TRUNCATE, "%dx%d windowed", plan.width, plan.height);
+            break;
+    }
 }
 
 // ================================================================ window creation
@@ -57,7 +118,32 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
     // (esi) then go to the device creation, so setting the flag here also makes the D3D device windowed.
     dvar_t* fs = Dvar_FindVar("r_fullscreen");
     if (fs && fs->type == 0 /* bool */ && !fs->current.boolean) p->fullscreen = 0;
+    const int reqW = p->width, reqH = p->height;
+    const bool macDisplay = !p->fullscreen && twoflyMac();   // TwoFly on macOS, windowed: always the display size
     if (mod_testmode::active()) {  // background tests: never fullscreen, never on a monitor, never activated
+        if (!p->fullscreen) {
+            // The decision a visible window would get on the monitor at the saved position (logged). Started by TwoFly
+            // on macOS the offscreen window gets that display size too, so a test sees the back buffer, viewport and
+            // aspect ratio follow it; otherwise it keeps the requested size (as before).
+            POINT pt = {p->x, p->y};
+            MONITORINFO mi = {sizeof(mi)};
+            int monW = 0, monH = 0;
+            if (GetMonitorInfoA(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+                monW = mi.rcMonitor.right - mi.rcMonitor.left;
+                monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            }
+            WindowedPlan plan = planWindowed(reqW, reqH, monW, monH, macDisplay);
+            char text[192], conf[64];
+            configuredText(conf, sizeof(conf), reqW, reqH);
+            describePlan(text, sizeof(text), plan, reqW, reqH, monW, monH, conf);
+            if (macDisplay && plan.why == WW_TWOFLY_MAC) {
+                p->width = plan.width;
+                p->height = plan.height;
+            }
+            log_info("window plan (test mode): %s; %s", text,
+                     macDisplay && plan.why == WW_TWOFLY_MAC ? "this size is used for the offscreen window"
+                                                             : "the offscreen window keeps the requested size");
+        }
         p->fullscreen = 0;
         mod_testmode::offscreenPosition(&p->x, &p->y);
         RECT r = {0, 0, p->width, p->height};
@@ -68,9 +154,8 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
         log_info("game window created: %dx%d offscreen at (%d, %d) (test mode)", p->width, p->height, p->x, p->y);
         return hwnd != NULL;
     }
-    const int reqW = p->width, reqH = p->height;
     int monW = 0, monH = 0;
-    bool clamped = false;
+    WindowedPlan plan = {reqW, reqH, false, false, WW_NO_MONITOR};
     DWORD exStyle, style;
     if (p->fullscreen) {
         Com_Printf("Attempting %i x %i fullscreen with 32 bpp at %i hz\n", p->width, p->height, p->hz);
@@ -84,18 +169,22 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
         if (GetMonitorInfoA(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
             monW = mi.rcMonitor.right - mi.rcMonitor.left;
             monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
-            WindowedPlan plan = planWindowed(reqW, reqH, monW, monH);
-            if (plan.clamped) {
-                // Windowed request larger than the display: use the current display mode/rect for the window and
-                // the back buffer, as a borderless monitor-filling window (no title bar, nothing for the OS to shrink).
+            plan = planWindowed(reqW, reqH, monW, monH, macDisplay);
+            if (plan.why == WW_TWOFLY_MAC || plan.clamped) {
+                // TwoFly on macOS (always), or a windowed request larger than the display: the current display's
+                // size for the window and the back buffer, as a borderless monitor-filling window (no title bar,
+                // nothing for the OS to shrink).
                 p->width = plan.width;
                 p->height = plan.height;
                 p->x = mi.rcMonitor.left;
                 p->y = mi.rcMonitor.top;
                 style = WS_POPUP;
-                clamped = true;
-                Com_Printf("Attempting %i x %i borderless window at (%i, %i) (requested %i x %i does not fit the display)\n",
-                           p->width, p->height, p->x, p->y, reqW, reqH);
+                if (plan.why == WW_TWOFLY_MAC)
+                    Com_Printf("Attempting %i x %i borderless window at (%i, %i) (TwoFly on macOS: the display size)\n",
+                               p->width, p->height, p->x, p->y);
+                else
+                    Com_Printf("Attempting %i x %i borderless window at (%i, %i) (requested %i x %i does not fit the "
+                               "display)\n", p->width, p->height, p->x, p->y, reqW, reqH);
             } else if (plan.borderless) {
                 style = WS_POPUP;  // borderless "fullscreen window": instant alt-tab
                 p->x = mi.rcMonitor.left;
@@ -134,12 +223,15 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
         return false;
     }
     Com_Printf("Game window successfully created.\n");
-    if (clamped)
-        log_info("game window created: %dx%d borderless (requested %dx%d does not fit the display %dx%d)",
-                 p->width, p->height, reqW, reqH, monW, monH);
-    else
-        log_info("game window created: %dx%d %s", p->width, p->height,
-                 p->fullscreen ? "fullscreen" : (style == WS_POPUP ? "borderless" : "windowed"));
+    if (p->fullscreen) {
+        log_info("game window created: %dx%d fullscreen", p->width, p->height);
+    } else {
+        char text[192], conf[64];
+        configuredText(conf, sizeof(conf), reqW, reqH);
+        if (plan.why == WW_NO_MONITOR) _snprintf_s(text, sizeof(text), _TRUNCATE, "%dx%d windowed", p->width, p->height);
+        else describePlan(text, sizeof(text), plan, reqW, reqH, monW, monH, conf);
+        log_info("game window created: %s", text);
+    }
     return true;
 }
 
@@ -394,20 +486,25 @@ static void onGfxLoaded(HMODULE module) {
     }
 }
 
-void install() { hooks::onGfxLoaded(onGfxLoaded); }
+void install() {
+    if (twoflyMac() && !patch::dryRun())
+        log_info("twofly: started by TwoFly on macOS (TWOFLY_MAC=1): a windowed game fills the current display, "
+                 "borderless, whatever r_mode / r_customMode say");
+    hooks::onGfxLoaded(onGfxLoaded);
+}
 
 void selfTest(const char* gameDir) {
     // Windowed size rule (planWindowed, no monitor needed): a request that fits stays a normal window (borderless
     // when it equals the display); a request larger than the display is clamped to the display as a borderless
     // window (the macOS/Wine case: stale r_mode 2560x1664 on a 1470x956 desktop).
-    const WindowedPlan stale = planWindowed(2560, 1664, 1470, 956);
-    const WindowedPlan exact = planWindowed(1470, 956, 1470, 956);
-    const WindowedPlan tiny = planWindowed(960, 600, 1470, 956);   // not "small": a Windows header macro
-    const WindowedPlan mid = planWindowed(1280, 800, 1470, 956);
-    const WindowedPlan tall = planWindowed(1280, 1200, 1470, 956);
-    const WindowedPlan wide = planWindowed(2560, 1440, 3440, 1440);
-    const WindowedPlan wideExact = planWindowed(3440, 1440, 3440, 1440);
-    const WindowedPlan noMonitor = planWindowed(2560, 1664, 0, 0);
+    const WindowedPlan stale = planWindowed(2560, 1664, 1470, 956, false);
+    const WindowedPlan exact = planWindowed(1470, 956, 1470, 956, false);
+    const WindowedPlan tiny = planWindowed(960, 600, 1470, 956, false);   // not "small": a Windows header macro
+    const WindowedPlan mid = planWindowed(1280, 800, 1470, 956, false);
+    const WindowedPlan tall = planWindowed(1280, 1200, 1470, 956, false);
+    const WindowedPlan wide = planWindowed(2560, 1440, 3440, 1440, false);
+    const WindowedPlan wideExact = planWindowed(3440, 1440, 3440, 1440, false);
+    const WindowedPlan noMonitor = planWindowed(2560, 1664, 0, 0, false);
     bool clamp = stale.width == 1470 && stale.height == 956 && stale.borderless && stale.clamped &&
                  exact.width == 1470 && exact.height == 956 && exact.borderless && !exact.clamped &&
                  tiny.width == 960 && tiny.height == 600 && !tiny.borderless && !tiny.clamped &&
@@ -421,6 +518,34 @@ void selfTest(const char* gameDir) {
                  "larger: display size borderless)");
     else
         log_error("self-test: windowed clamp rule wrong");
+
+    // Started by TwoFly on macOS (displaySize): ALWAYS the display's size, borderless, whatever was requested. The
+    // request a 3440x1440 r_mode becomes on the 1470x956 internal panel is not 3440x1440 but the engine's fallback
+    // (the panel's first mode, 960x600 in Peter's log): "not in the display's list" is that smaller fallback request.
+    const WindowedPlan macLarger = planWindowed(3440, 1440, 1470, 956, true);      // configured mode larger
+    const WindowedPlan macSmaller = planWindowed(1280, 832, 1470, 956, true);      // a smaller mode of the panel
+    const WindowedPlan macFallback = planWindowed(960, 600, 1470, 956, true);      // 3440x1440 not in the list -> 960x600
+    const WindowedPlan macEqual = planWindowed(1470, 956, 1470, 956, true);        // equal
+    const WindowedPlan macWide = planWindowed(2560, 1080, 3440, 1440, true);       // external ultrawide, r_customMode
+    const WindowedPlan macNoMonitor = planWindowed(960, 600, 0, 0, true);          // no monitor info: unchanged
+    char macText[192] = "";
+    describePlan(macText, sizeof(macText), macFallback, 960, 600, 1470, 956, "3440x1440");
+    auto isDisplay = [](const WindowedPlan& w, int mw, int mh, bool replaced) {
+        return w.width == mw && w.height == mh && w.borderless && w.clamped == replaced && w.why == WW_TWOFLY_MAC;
+    };
+    bool mac = isDisplay(macLarger, 1470, 956, true) && isDisplay(macSmaller, 1470, 956, true) &&
+               isDisplay(macFallback, 1470, 956, true) && isDisplay(macEqual, 1470, 956, false) &&
+               isDisplay(macWide, 3440, 1440, true) && macNoMonitor.width == 960 && macNoMonitor.height == 600 &&
+               !macNoMonitor.borderless && macNoMonitor.why == WW_NO_MONITOR &&
+               strcmp(macText, "1470x956 borderless (TwoFly on macOS: display size, configured 3440x1440)") == 0 &&
+               // the same requests without TwoFly on macOS keep the fix-36 rule (Windows behaviour unchanged)
+               !planWindowed(960, 600, 1470, 956, false).borderless && planWindowed(3440, 1440, 1470, 956, false).clamped;
+    if (mac)
+        log_info("self-test: TwoFly-on-macOS window rule ok (configured mode larger, smaller, not in the display's list "
+                 "(engine fallback 960x600), equal, external ultrawide: always the display size, borderless; without "
+                 "TWOFLY_MAC the fix-36 rule)");
+    else
+        log_error("self-test: TwoFly-on-macOS window rule wrong (%s)", macText);
 
     char path[MAX_PATH];
     _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\gfx_d3d_mp_x86_s.dll", gameDir);

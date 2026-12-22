@@ -62,6 +62,14 @@ static uintptr_t g_gfx = 0;
 static uintptr_t g_origSetVidInfo = 0;
 static uintptr_t g_origSetWndParms = 0;
 static bool g_firstStart = false;  // no r_mode in the config: pick the desktop mode once
+// r_mode as config_mp.cfg (or +set) gave it, captured before R_Init re-registers r_mode as an enum of the display's
+// modes (a value that is not one of them is replaced by the engine there, without a word).
+static char g_configuredMode[32] = "";
+// TwoFly on macOS, windowed: r_mode is put on the display mode for this session (the video menu shows what is played);
+// the config writer keeps the player's own r_mode (see configValueFilter).
+static dvar_t* g_rmodeShown = NULL;
+static char g_rmodeShownValue[32] = "";
+static uintptr_t g_origConfigValue = 0;
 
 static inline float* fptr(uintptr_t a) { return (float*)a; }
 
@@ -133,11 +141,61 @@ static void pickNativeMode() {
 
 // Around the stock R_SetWndParms (r_mode -> parms width/height): first-start default, and r_customMode for windows
 // of any size (the r_mode list only has display modes; a 3440x1440 window on a 2560x1440 monitor is not one).
+//
+// A configured r_mode that is not a mode of the current display (Peter's "3440x1440" of the external ultrawide on the
+// MacBook's 1470x956 panel) has already been replaced here: R_EnumDisplayModes (gfx+0x12430) registers r_mode as an
+// enum of the display's modes, and the stock dvar code drops a value that is not in the list for the enum's default
+// (the first mode >= 640x480; 960x600 on that panel). The window then got that small size with a title bar.
+static void noteModeFallback(dvar_t* rmode) {
+    static bool done = false;
+    if (done || !g_configuredMode[0] || !rmode || rmode->type != 6) return;
+    done = true;
+    const char* now = enumString(rmode, rmode->current.integer);
+    if (now && _stricmp(now, g_configuredMode) == 0) return;
+    const char* first = enumString(rmode, 0);
+    const char* last = enumString(rmode, rmode->limitA - 1);
+    log_info("resolution: r_mode \"%s\" from the config is not a mode of this display (%d modes, %s .. %s); the engine "
+             "fell back to %s", g_configuredMode, rmode->limitA, first ? first : "?", last ? last : "?", now ? now : "?");
+}
+
+// Started by TwoFly on macOS, windowed: the window is the display's size whatever r_mode says (renderer.cpp
+// createWindow). Show that size in r_mode for this session, so the video menu does not show the engine's fallback
+// (960x600) or a mode of another display; config_mp.cfg keeps the player's own r_mode (configValueFilter).
+static void showDisplayModeInRmode(dvar_t* rmode) {
+    dvar_t* fs = Dvar_FindVar("r_fullscreen");
+    if (!mod_renderer::twoflyMac() || !rmode || rmode->type != 6 || !fs || fs->type != 0 || fs->current.boolean) return;
+    DEVMODEA dm = {};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm)) return;
+    char want[32];
+    _snprintf_s(want, sizeof(want), _TRUNCATE, "%lux%lu", dm.dmPelsWidth, dm.dmPelsHeight);
+    const char* now = enumString(rmode, rmode->current.integer);
+    if (now && strcmp(now, want) == 0) return;
+    bool found = false;
+    for (int i = 0; i < rmode->limitA && !found; i++) {
+        const char* s = enumString(rmode, i);
+        found = s && strcmp(s, want) == 0;
+    }
+    if (!found) {
+        log_info("resolution: TwoFly on macOS: the display mode %s is not in the mode list; r_mode stays %s", want,
+                 now ? now : "?");
+        return;
+    }
+    dvarSetFromString(rmode, want);
+    g_rmodeShown = rmode;
+    strncpy_s(g_rmodeShownValue, sizeof(g_rmodeShownValue), want, _TRUNCATE);
+    log_info("resolution: TwoFly on macOS: r_mode shows the display mode %s for this session (was %s); config_mp.cfg "
+             "keeps r_mode \"%s\"", want, now ? now : "?", g_configuredMode[0] ? g_configuredMode : want);
+}
+
 static void __cdecl beforeSetWndParms() {
     if (g_firstStart) {
         g_firstStart = false;
         pickNativeMode();
     }
+    dvar_t* rmode = Dvar_FindVar("r_mode");
+    noteModeFallback(rmode);
+    showDisplayModeInRmode(rmode);
 }
 
 static void __cdecl afterSetWndParms(gfx::WindowParms* p) {
@@ -231,16 +289,72 @@ static void onGfxLoaded(HMODULE module) {
     static bool once = false;
     if (!once) {
         once = true;
-        g_firstStart = Dvar_FindVar("r_mode") == NULL;
-        log_info("resolution: %s", g_firstStart ? "no r_mode saved yet, the desktop mode becomes the default"
-                                                : "r_mode from the config");
+        dvar_t* rmode = Dvar_FindVar("r_mode");
+        g_firstStart = rmode == NULL;
+        if (rmode && rmode->type == 7 /* string until the renderer registers the enum */ && rmode->current.string)
+            strncpy_s(g_configuredMode, sizeof(g_configuredMode), rmode->current.string, _TRUNCATE);
+        if (g_firstStart) log_info("resolution: no r_mode saved yet, the desktop mode becomes the default");
+        else log_info("resolution: r_mode from the config: %s", g_configuredMode[0] ? g_configuredMode : "?");
     }
     Dvar_RegisterString("r_customMode", "", DVAR_ARCHIVE);
+}
+
+// ================================================================ config writer (exe)
+// Dvar_WriteVariables (exe 0x43A3D0) writes `seta <name> "<value>"` for every archived dvar; the value text comes from
+// the call at 0x43A418 (dvar in ecx, its value pushed). While r_mode only shows the display mode for a TwoFly-on-macOS
+// session (showDisplayModeInRmode), the player's own r_mode from the config is written instead, so config_mp.cfg keeps
+// e.g. "3440x1440" for the ultrawide. A value the player picks himself in the video menu is written as usual.
+constexpr uintptr_t SITE_CONFIG_VALUE = 0x0043A418;
+constexpr uintptr_t FN_CONFIG_VALUE   = 0x00435FC0;
+
+static const char* __cdecl configValueFilter(dvar_t* d, const char* s) {
+    if (!d || d != g_rmodeShown || !g_configuredMode[0] || !s || strcmp(s, g_rmodeShownValue) != 0) return s;
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        log_info("resolution: config_mp.cfg keeps r_mode \"%s\" (this TwoFly-on-macOS session plays at %s)",
+                 g_configuredMode, g_rmodeShownValue);
+    }
+    return g_configuredMode;
+}
+
+static __declspec(naked) void thunkConfigValue() {
+    __asm {
+        push dword ptr [esp + 4]   // the value argument again (the caller pops its own copy)
+        call g_origConfigValue     // ecx = dvar, untouched
+        add esp, 4
+        push eax
+        push esi                   // the writer's loop register = the dvar (callee-saved)
+        call configValueFilter
+        add esp, 8
+        ret
+    }
+}
+
+// What the player configured (for the window log): r_customMode if set, and r_mode as the config gave it (the
+// current r_mode when the config had none).
+void configuredResolution(char* custom, size_t customCap, char* mode, size_t modeCap) {
+    if (customCap) custom[0] = 0;
+    if (modeCap) mode[0] = 0;
+    dvar_t* c = Dvar_FindVar("r_customMode");
+    if (c && c->type == 7 && c->current.string && c->current.string[0])
+        strncpy_s(custom, customCap, c->current.string, _TRUNCATE);
+    if (g_configuredMode[0]) {
+        strncpy_s(mode, modeCap, g_configuredMode, _TRUNCATE);
+    } else {
+        dvar_t* rmode = Dvar_FindVar("r_mode");
+        const char* s = enumString(rmode, rmode ? rmode->current.integer : -1);
+        if (s) strncpy_s(mode, modeCap, s, _TRUNCATE);
+    }
 }
 
 static void patchExe() {
     static const uint8_t calcFovStart[5] = {0x83, 0xEC, 0x08, 0xE8, 0xB8};  // sub esp,8 / call CG_GetViewFov
     patch::jmp("CG_CalcFov", FN_CG_CALCFOV, calcFovStart, (void*)calcFov);
+    // Only where it is used (TwoFly on macOS); the self-test checks the site on every run.
+    if (mod_renderer::twoflyMac() || patch::dryRun())
+        patch::call("Dvar_WriteVariables value (r_mode kept for TwoFly on macOS)", SITE_CONFIG_VALUE,
+                    (void*)thunkConfigValue, FN_CONFIG_VALUE, &g_origConfigValue);
 }
 
 void install() {

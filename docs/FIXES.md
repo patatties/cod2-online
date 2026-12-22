@@ -50,6 +50,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 34 | Mac start-up (Wine 11.23 on Apple Silicon, Rosetta 2, DXVK 1.10.3) was very slow: DXVK's zero-fills ran at ~2 MB/s (run 26: 229 s in memset for 252.9 MB; run 30 arm B, `COD2O_DEP_KEEP=0`: 53-127 s inside memset for 61-253 MB, single 116-256 B calls still running after 2-24+ s, first frame 49-53 s, map loaded (primed) 87.5 s, spawned 210 s or not at all in 420 s). **Cause (confirmed in the game, run 30):** `CoD2MP_s_retail.exe` and `gfx_d3d_mp_x86_s.dll` lack `NX_COMPAT` (DllCharacteristics 0), so Wine's loader turns DEP off for the whole process and maps every readable page W+X (RWX); under Rosetta 2 the first write to a fresh W+X page traps through Rosetta's single exception thread (~3.5 ms per 4 KiB page, ~200x slower). The standalone Mac probe (runs 28/29) did not show it because Wine kept the probe's pages plain RW (Protect 0x4); in the game with DEP off the pages are W+X | Wine only: keep DEP on permanently with `NtSetInformationProcess(GetCurrentProcess(), ProcessExecuteFlags (0x22), MEM_EXECUTE_OPTION_DISABLE (0x1) \| MEM_EXECUTE_OPTION_PERMANENT (0x8))` right after the Wine log line in `modInit`, and idempotently at the start of `Direct3DCreate9` / `CreateDevice`. Wine strips the forced `PROT_EXEC` from all views and maps new memory RW; its loader's later `ENABLE` calls for non-NX modules get `STATUS_ACCESS_DENIED` because of `PERMANENT`, so DEP stays on. Resolved with `GetProcAddress` (nothing imported), gated on `wine_get_version` so Windows behaviour and log are unchanged. Run 30 A/B: with the call (arm A) memset 223.2 MB in 41-43 ms (~5 GB/s), first frame 3.4-3.6 s after mod load, map loaded (primed) 7.0-7.2 s, spawned 20 s, 0 guard restarts, no slow-call lines, flat profile (all < 3.5%); without it (arm B) the slow numbers above. `COD2O_DEP_KEEP=0` is a test/diagnostic opt-out (DEP stays off). Log: `dep: kept on under Wine (ProcessExecuteFlags 0x2 -> 0x9: no-exec permanent); status 0x00000000` (flags before -> after the call, queried with `NtQueryInformationProcess`; or `dep: could not keep DEP on (status 0x...; ProcessExecuteFlags was 0x...)`, `dep: skipped (COD2O_DEP_KEEP=0); DEP stays off under Wine`) | `src/mod/wine_dep.cpp`, `src/main.cpp`, `renderer.cpp`, `framepacing.cpp`, `build.bat`, `tests/run_background_test.ps1` | Wine 11.23 source (`dlls/ntdll/loader.c`, `dlls/ntdll/unix/process.c`, `virtual.c`) and athei/wine-build#3, Highball 0.10.5, LuidgiAlt/crossover-rosetta-patches, kyrios/aoe2-mac-softfault; confirmed by the Mac A/B run 30 (see "Wine DEP kept on") |
 
 | 35 | On a Mac (Wine 11.23, DXVK 1.10.3, MoltenVK 1.4.2, Rosetta 2, Apple M4) a fresh `My Games\CoD2-Online` (wiped profile) starts exclusive fullscreen at 3440x1440 with stock dvars (`r_fullscreen 1`, `com_maxfps 85`, `r_displayRefresh "60 Hz"` on a 100 Hz panel): 58-63 fps in game, present avg 10-12 ms, 1% low ~4 fps, spikes 225-590 ms, the window starts minimized and the panel is switched to 60 Hz. The same 3440x1440 as a borderless window runs ~120 fps avg (1% low ~58, present avg 5.3-6.7 ms, max frame 14-18 ms) and vsync on works (60.0 fps tight). On a Mac under Wine the exclusive-fullscreen path (display mode switch / flips) is the problem; Mac-optimal settings must not live only in My Games (a fresh or other Mac, or a wiped My Games, must still play optimally), and resolution is excluded (it changes with the display) | Launcher 0.3.4 + prelauncher 0.3.10 accept TwoFly's settings from the environment variable `TWOFLY_COD2_SETTINGS` (space-separated `dvar=value` pairs, contract with TwoFly's `macos/TwoFly.sh`; first set `r_fullscreen=0 com_maxfps=0`). Strict parse and allow-list (`r_fullscreen`, `com_maxfps` only; names `[a-z0-9_]+`, values `[A-Za-z0-9._]+`, never a command line; unknown names and malformed pairs logged and ignored). The launcher appends `+set <dvar> <value>` after every other game argument for client starts on both paths (direct starts and prelauncher sessions, also after an older prelauncher's `+set r_fullscreen 1`), never for dedicated servers (`+set dedicated 1\|2`) or `--sp`. The prelauncher no longer adds `+set r_fullscreen 1` when TwoFly sets `r_fullscreen`, passes TwoFly's settings at the end of every client session's arguments, and its SETTINGS tab shows those rows read-only with TwoFly's hint and refuses a new value. Without the variable (Windows) nothing changes: same command line, same settings UI, no new log lines | `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/gamesettings.h`, `launcher/prelauncher/prelauncher.cpp`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac measurements 2026-12-21/22 (mod 0.2.23, TwoFly 0.4.22; `work\notes\cod2-mac-optimal-settings.md`); Peter 2026-12-22 |
+| 36 | Windowed play (`r_fullscreen 0`, e.g. TwoFly's settings on macOS) with a stale `r_mode` from the config: on Peter's MacBook Air M4 Retina (Wine desktop/adapter 1470x956 60 Hz) `config_mp.cfg` still had `r_mode "2560x1664"` (from fullscreen sessions on that display / an external 3440x1440 monitor). CoD2 created a 2560x1664 windowed window with a 2560x1664 back buffer; macOS shrank only the window to the 1470x956 desktop (title bar added), the 3D image was drawn in the top-left ~58% x 63% rectangle (a mini picture) and the rest was clear colour while the HUD was spread over the whole window. With the external 3440x1440 monitor it worked (r_mode matched the desktop). Also the game command line carried `+set r_fullscreen 0 +set com_maxfps 0` twice (prelauncher and launcher both appended them): `Com_Init command line: +set r_fullscreen 0 +set com_maxfps 0 +set r_fullscreen 0 +set com_maxfps 0` | `R_CreateWindow` (`src/mod/renderer.cpp`) clamps a windowed request that does not fit the monitor: a pure rule (`planWindowed`) compares the requested client size with the monitor rect of the monitor the window is on (`GetMonitorInfoA` of `MonitorFromPoint`, 1470x956 here). If the request is wider or taller than the monitor, `p->width`/`p->height` become the monitor size, `p->x`/`p->y` the monitor origin and the existing borderless `WS_POPUP` path is used; the same parms go on to `R_CreateDevice` / `R_BuildPresentParms` and `R_SetVidInfo`, so back buffer, client, window, viewport and aspect all use the clamped size. A windowed request that fits stays a normal window as before (borderless when equal to the monitor); fullscreen and the offscreen test mode (`game window created: ... offscreen ... (test mode)`) are untouched. Log: `game window created: 1470x956 borderless (requested 2560x1664 does not fit the display 1470x956)`, then `aspect ratio: 1470x956 -> 1.5377 (...)`. TwoFly settings are appended exactly once: `twofly::ArgsEndWithSettings` detects the pair sequence the prelauncher put at the end of its session arguments and the launcher then logs `twofly settings: ... already at the end of the game arguments (prelauncher); not appended again` instead of appending a second copy; direct starts and older prelaunchers still get them appended once by the launcher | `src/mod/renderer.cpp`, `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac log + screenshot 2026-12-22 (mod 0.2.24, TwoFly 0.4.24); own analysis |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -372,9 +373,11 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   usual `start (lan mode): ... +set r_fullscreen 0 +set com_maxfps 0`.
 * Prelauncher: `AppendFullscreenArgs` still adds `+set r_fullscreen 1` for every client start on Windows (fix 24), but not
   when TwoFly sets `r_fullscreen`; `StartSession` appends TwoFly's settings after all other prelauncher arguments of a
-  client session (so a new prelauncher also works with an older launcher; the launcher adds them again at the very end).
-  Dedicated servers never get them. At start it logs `twofly settings: r_fullscreen=0 com_maxfps=0 (set by TwoFly for this
-  start)` plus any ignored pairs.
+  client session (so a new prelauncher also works with an older launcher), and `AppendTwoFlyArgs` adds nothing when the
+  arguments already end with the same pairs. The launcher appends them too at the very end unless they are already
+  there (fix 36, `twofly::ArgsEndWithSettings`), so they also win over an older launcher's own `+set` and the game
+  command line carries them exactly once. Dedicated servers never get them. At start it logs `twofly settings:
+  r_fullscreen=0 com_maxfps=0 (set by TwoFly for this start)` plus any ignored pairs.
 * SETTINGS tab: with TwoFly's settings active `r_fullscreen` shows `Borderless fullscreen (set by TwoFly on this Mac)` and
   `com_maxfps` `No frame-rate limit (set by TwoFly on this Mac)`; both rows are read-only (text box read-only, APPLY off)
   and a typed value is refused with that reason (`settings: com_maxfps: no frame-rate limit (set by twofly on this mac)`),
@@ -388,7 +391,59 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   unknown names logged and ignored, never passed on).
 * Mac verification (coordinator, still open): `TWOFLY_COD2_SETTINGS='r_fullscreen=0 com_maxfps=0' wine CoD2Online.exe ...`
   -> `game window created: <display size> borderless` in `cod2online.log`, `com_maxfps=0` in the `create dvars` line, and
-  the launcher log's game command line ending in `+set r_fullscreen 0 +set com_maxfps 0`.
+  the launcher log's game command line ending in `+set r_fullscreen 0 +set com_maxfps 0` (once: fix 36).
+
+## Windowed size clamp (fix 36)
+
+* Problem (Peter's MacBook Air M4, internal Retina display, mod 0.2.24 + TwoFly 0.4.24, 2026-12-22): TwoFly exports
+  `TWOFLY_COD2_SETTINGS="r_fullscreen=0 com_maxfps=0"`, so the game runs windowed. Wine's desktop/adapter mode is
+  1470x956 60 Hz (points), but `config_mp.cfg` still had `r_mode "2560x1664"` from earlier fullscreen sessions on that
+  display or the external 3440x1440 monitor. `cod2online.log`: `game window created: 2560x1664 windowed`,
+  `d3d: display modes (adapter 0): 14, no trimming needed`, `framepacing: display: adapter mode 1470x956 60 Hz fmt 22;
+  desktop 1470x956 60 Hz; ... client 1476x936 ...`, `aspect ratio: 2560x1664 -> 1.5385`. On screen: a normal window with
+  a title bar, the 3D image only in the top-left ~58% x 63% rectangle (a mini picture), the rest flat clear colour, the
+  HUD (timer, fps) over the whole window. macOS had clamped the window to the desktop while the game kept a 2560x1664
+  back buffer. With the external 3440x1440 monitor as the main display it worked (r_mode matched the desktop).
+* Fix: `createWindow` (`src/mod/renderer.cpp`) asks the pure rule `planWindowed(reqW, reqH, monW, monH)` for windowed
+  starts (`!p->fullscreen`, not the offscreen test mode; the monitor is `GetMonitorInfoA(MonitorFromPoint({p->x,p->y},
+  MONITOR_DEFAULTTONEAREST))`):
+  - request fits and equals the monitor -> borderless `WS_POPUP` at the monitor origin (as before, fix 8);
+  - request fits and is smaller -> normal window with a title bar (as before);
+  - request wider or taller than the monitor -> the monitor's size and origin for `p->width`/`p->height`/`p->x`/`p->y`,
+    borderless `WS_POPUP` (the existing borderless path). The parms struct is the same one `R_CreateDevice` /
+    `R_BuildPresentParms` and `R_SetVidInfo` read afterwards, so the D3D9 back buffer, client area, window, viewport and
+    vidConfig aspect all get the display size; the config's `r_mode` is left alone (a bigger monitor next time still
+    gets its own mode, every start/vid_restart clamps again if needed).
+  Fullscreen is untouched; `mod_testmode` still creates the window offscreen at the requested size and logs
+  `game window created: <W>x<H> offscreen at (x, y) (test mode)`.
+  On Windows the same rule applies to windowed starts (the prelauncher still forces `+set r_fullscreen 1` for every
+  client start, so fullscreen play is unchanged); an `r_customMode` window larger than the monitor is clamped too.
+* Logs (Mac, expected after this fix): `game window created: 1470x956 borderless (requested 2560x1664 does not fit the
+  display 1470x956)` with `Com_Printf` `Attempting 1470 x 956 borderless window at (0, 0) (requested 2560 x 1664 does not
+  fit the display)`; then `framepacing: display: ... window style 0x80000000 exstyle 0x00000000 client 1470x956 rect
+  (0,0)-(1470,956)`, `framepacing: device create requested: ... BackBuffer=1470x956 ...` and `aspect ratio: 1470x956 ->
+  1.5377 (stock 1.6000, r_aspectRatio 0)`. A windowed request that fits logs `game window created: 960x600 windowed`
+  (unchanged).
+* TwoFly settings appear exactly once on the game command line: `twofly::ArgsEndWithSettings` in
+  `launcher/twoflysettings.h` matches the trailing `+set name value` pairs; the prelauncher appends them to its session
+  arguments (`AppendTwoFlyArgs`, also idempotent) and the launcher (`run()` in `launcher.cpp`) skips its own append when
+  the command line already ends with them, logging `twofly settings: r_fullscreen=0 com_maxfps=0 already at the end of
+  the game arguments (prelauncher); not appended again`. Direct starts and sessions from prelaunchers before 0.3.10
+  still get them appended once by the launcher. On the Mac the engine log then shows
+  `Com_Init command line: ... +set r_fullscreen 0 +set com_maxfps 0` once.
+* Tests: `-Mode selftest` (`self-test: windowed clamp rule ok (fits: normal window unchanged; equals display: borderless;
+  larger: display size borderless)`; pure cases: 2560x1664 on 1470x956 -> 1470x956 clamped, 1470x956 equal -> borderless,
+  960x600 and 1280x800 -> normal window, 1280x1200 -> clamped, 2560x1440 on 3440x1440 -> normal window, 3440x1440 equal
+  -> borderless, 0x0 monitor -> unchanged), `-Mode launcher` (prelauncher-style args ending in the settings: the dummy
+  game's command line carries each pair once and the log says `... already at the end of the game arguments
+  (prelauncher); not appended again`; direct start still appends once), `-Mode prelauncher` (self-test: argument tail
+  detection and a second `AppendTwoFlyArgs` adds nothing; session args carry the pairs exactly once), `-Mode fpslog`
+  (test mode line unchanged). `-Mode widescreen` is covered by the same code path but not rerun here (it needs the
+  Steam install and testmode offscreen windows; the testmode branch is untouched).
+* Not verified on real hardware: the visible result on the Mac can only be confirmed by Peter's next start under TwoFly
+  (expected: borderless 1470x956 fullscreen window, picture and HUD filling the whole screen). Background tests run the
+  game only in the offscreen test mode (which keeps the requested size by design), so the real windowed clamp path is
+  covered by the pure self-test case and the code path, not by a Windows run with a visible window.
 
 ## Statelessness (home folder)
 

@@ -205,10 +205,15 @@ static void AppendFullscreenArgs(std::vector<ws>& a) {
     if (TwoFlySetting("r_fullscreen")) return;
     a.push_back(L"+set"); a.push_back(L"r_fullscreen"); a.push_back(L"1");
 }
-// TwoFly's settings for a client start, after all other prelauncher arguments (StartSession). The launcher appends them
-// again at the very end of the game command line, so they also win over an older launcher's own '+set' or the user's
-// extra options. Never called for a dedicated server.
+// TwoFly's settings for a client start, after all other prelauncher arguments (StartSession). The launcher appends
+// them too (at the very end of the game command line) unless the arguments already end with them, so they also win
+// over an older launcher's own '+set' or the user's extra options, and appear exactly once. Never called for a
+// dedicated server.
 static void AppendTwoFlyArgs(std::vector<ws>& a) {
+    if (g_twofly.active.empty()) return;
+    ws joined;   // the launcher quotes the same way (Quote): any arg with a space gets quotes
+    for (const ws& x : a) { if (!joined.empty()) joined += L' '; joined += Quote(x); }
+    if (twofly::ArgsEndWithSettings(joined, g_twofly.active)) return;   // never a second copy
     for (auto& s : g_twofly.active) { a.push_back(L"+set"); a.push_back(W(s.name)); a.push_back(W(s.value)); }
 }
 // The old 'Borderless fullscreen' option is gone (it forced a monitor-covering borderless window, where Windows' direct-flip

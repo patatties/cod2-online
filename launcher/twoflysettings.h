@@ -54,4 +54,23 @@ inline const Setting* Find(const std::vector<Setting>& v, const std::string& nam
 inline std::string Describe(const std::vector<Setting>& v) {
     std::string r; for (auto& s : v) r += (r.empty() ? "" : " ") + s.name + "=" + s.value; return r;
 }
+// True when a game argument string already ends with "+set <name> <value>" for every setting, in this order
+// (preceded by a space or nothing). The prelauncher appends them to its session arguments (AppendTwoFlyArgs);
+// the launcher must not append a second copy then. Values from Parse are ASCII, so a plain char -> wchar_t
+// widening is enough and this header stays free of the launchers' string helpers.
+inline bool ArgsEndWithSettings(const std::wstring& args, const std::vector<Setting>& v) {
+    if (v.empty()) return false;
+    std::wstring want;
+    for (const Setting& s : v) {
+        if (!want.empty()) want += L' ';
+        want += L"+set ";
+        for (char c : s.name) want += (wchar_t)(unsigned char)c;
+        want += L' ';
+        for (char c : s.value) want += (wchar_t)(unsigned char)c;
+    }
+    if (args.size() < want.size()) return false;
+    size_t at = args.size() - want.size();
+    if (args.compare(at, want.size(), want) != 0) return false;
+    return at == 0 || args[at - 1] == L' ';
+}
 }   // namespace twofly

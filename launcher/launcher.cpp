@@ -1065,10 +1065,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         // TwoFly's settings go after every other argument (also after the prelauncher's), so they win over the config
         // and over any earlier '+set' (CoD2 runs +set commands left to right, last wins). Never for singleplayer or a
         // dedicated server. Only validated name/value tokens are appended, never text from the environment as commands.
+        // A prelauncher session already ends with them (AppendTwoFlyArgs): append each setting once, not twice.
         bool dedicated = !sp && IsDedicatedCmd(cmd);
         if (!sp && !dedicated && !twoflySettings.active.empty()) {
-            for (auto& s : twoflySettings.active) cmd += L" +set " + W(s.name) + L" " + W(s.value);
-            Log("twofly settings: %s appended to the game command line (after all other arguments)", twofly::Describe(twoflySettings.active).c_str());
+            if (twofly::ArgsEndWithSettings(cmd, twoflySettings.active)) {
+                Log("twofly settings: %s already at the end of the game arguments (prelauncher); not appended again",
+                    twofly::Describe(twoflySettings.active).c_str());
+            } else {
+                for (auto& s : twoflySettings.active) cmd += L" +set " + W(s.name) + L" " + W(s.value);
+                Log("twofly settings: %s appended to the game command line (after all other arguments)", twofly::Describe(twoflySettings.active).c_str());
+            }
         }
         Log("start (%s mode): %s", lanMode ? "lan" : "steam", A(cmd).c_str());
         bool guard = UnderWine() && !sp && EnvVar(L"COD2O_FROM_PRELAUNCHER").empty() && !dedicated;

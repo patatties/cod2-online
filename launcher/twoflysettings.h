@@ -2,10 +2,11 @@
 // TwoFly (macOS side, twofly/macos/TwoFly.sh) exports it so the Mac-optimal settings do not live only in My Games:
 // a fresh Mac or a wiped My Games still plays optimally. Resolution is never part of it (it depends on the display).
 //
-// Only a small allow-list may be overridden this way (AllowedName: r_fullscreen, com_maxfps for now). The text is
-// parsed strictly and is never treated as a command line: names are [a-z0-9_]+, values are [A-Za-z0-9._]+ (no
-// quotes, no spaces, no '+' / ';'). Unknown names and malformed pairs are reported in Parsed::ignored (with a
-// reason, for the log) and ignored. A name given twice keeps the last value, like CoD2's own +set left to right.
+// Only a small allow-list may be overridden this way (AllowedName: window, frame limit, vsync and picture quality; the
+// name spelled exactly as the game spells it). The text is parsed strictly and is never treated as a command line:
+// names are [A-Za-z0-9_]+, values are [A-Za-z0-9._]+ (no quotes, no spaces, no '+' / ';'). Unknown names and malformed
+// pairs are reported in Parsed::ignored (with a reason, for the log) and ignored. A name given twice keeps the last
+// value, like CoD2's own +set left to right.
 // Without the environment variable nothing is parsed or logged (Windows behaviour is unchanged).
 // See docs\ARCHITECTURE.md "TwoFly game settings".
 #pragma once
@@ -16,10 +17,10 @@ namespace twofly {
 struct Setting { std::string name, value; };
 struct Parsed { std::vector<Setting> active; std::vector<std::string> ignored; };   // ignored: "<reason>: <token>"
 
-inline bool AllowedName(const std::string& n) { return n == "r_fullscreen" || n == "com_maxfps"; }
+inline bool AllowedName(const std::string& n) { return n == "r_fullscreen" || n == "com_maxfps" || n == "r_swapInterval" || n == "r_aaSamples" || n == "r_anisotropy" || n == "r_textureMode" || n == "r_picmip_manual" || n == "r_picmip" || n == "r_picmip_bump" || n == "r_picmip_spec"; }
 inline bool ValidName(const std::string& n) {
     if (n.empty()) return false;
-    for (char c : n) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    for (char c : n) if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return false;
     return true;
 }
 inline bool ValidValue(const std::string& v) {

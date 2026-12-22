@@ -701,7 +701,10 @@ if (Want "launcher") {
     Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -match "\+connect 127\.0\.0\.1:28960 \+set r_fullscreen 0 \+set com_maxfps 0$" -and (CmdLine $m.Args) -notmatch ";|bogus|r_gamma|\+quit" -and (CmdLine $m.Args) -cnotmatch "R_FULLSCREEN") "malformed pairs and unknown names are ignored, never passed to the game"
     Check ($m.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen=0;\+quit" -and
            $m.Log -match "twofly settings: ignored unknown setting: r_gamma=2" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen" -and
-           $m.Log -match "twofly settings: ignored malformed pair: R_FULLSCREEN=0") "ignored pairs are logged with the reason"
+           $m.Log -match "twofly settings: ignored unknown setting: R_FULLSCREEN=0") "ignored pairs are logged with the reason"
+    # vsync and picture quality for a Mac (docs\FIXES.md #45): names as the game spells them, after every other argument
+    $m = Start-Mode $fake "+set r_swapInterval 0 +connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0 r_swapInterval=1 r_aaSamples=4 r_textureMode=anisotropic r_anisotropy=16 r_picmip_manual=1 r_picmip=0 r_picmip_bump=0 r_picmip_spec=0" }
+    Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args).EndsWith("+set r_swapInterval 0 +connect 127.0.0.1:28960 +set r_fullscreen 0 +set com_maxfps 0 +set r_swapInterval 1 +set r_aaSamples 4 +set r_textureMode anisotropic +set r_anisotropy 16 +set r_picmip_manual 1 +set r_picmip 0 +set r_picmip_bump 0 +set r_picmip_spec 0") -and $m.Log -notmatch "twofly settings: ignored") "TwoFly's vsync and picture settings for a Mac reach the game command line last, none refused"
     # TwoFly on macOS: TwoFly.sh exports TWOFLY_MAC=1 next to TWOFLY_COD2_SETTINGS; the game decides its window on it
     # (docs\FIXES.md #40), so the launcher must pass it on to the game process unchanged (and invent nothing on Windows).
     $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_MAC = "1"; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }

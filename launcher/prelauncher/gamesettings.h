@@ -97,6 +97,7 @@ static const twofly::Setting* TwoFlyOverride(const std::string& name) { return t
 static std::string TwoFlyHint(const twofly::Setting& s) {
     if (s.name == "r_fullscreen" && s.value == "0") return "Borderless fullscreen (set by TwoFly on this Mac)";
     if (s.name == "com_maxfps" && s.value == "0") return "No frame-rate limit (set by TwoFly on this Mac)";
+    if (s.name == "r_swapInterval" && s.value == "1") return "Vsync on, no tearing (set by TwoFly on this Mac)";
     return "Set by TwoFly (" + s.name + " " + s.value + ")";
 }
 // The description shown in the list and the editor: TwoFly's hint for an overridden setting, else the known hint.

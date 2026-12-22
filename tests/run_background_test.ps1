@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Background test of CoD2 Online (patch DLL, Steam layer, launcher layouts). Never shows a
   window, plays no sound, never touches mouse/keyboard focus, never starts Steam, never
@@ -93,7 +93,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "bench", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -1517,6 +1517,130 @@ elseif (Want "fpslog") {
     Check ($r.Log -notmatch "\] testmenu:") "no testmenu lines when COD2O_TESTMENU is not set"
     Check ($r.Log -match "cod2o_menus: 1 open \[serverinfo_dm\]") "still in the server info menu"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_menus|connect: in game|error" })
+}
+
+# Scripted mp_toujane benchmark + fixed start + record/replay (src\mod\bench.cpp): a fixed loop of phases driven by
+# the engine's own +commands, per-phase fps/frame-time/present/jitter stats in cod2online.log + JSON/CSV, fixed
+# spawn proven equal over two runs, and a recording of the scripted run's own usercmd stream replayed with the same
+# end pose and markers.
+if ((Want "bench") -and -not $script:haveRetail) { Skip "bench ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "bench") {
+    function Get-BenchPose($text, $what) {
+        $m = [regex]::Match($text, "bench: " + [regex]::Escape($what) + " pose vieworg \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) angles \(pitch ([-\d.]+) yaw ([-\d.]+) roll ([-\d.]+)\) fov ([-\d.]+)")
+        if (-not $m.Success) { return $null }
+        return @{ x = [double]$m.Groups[1].Value; y = [double]$m.Groups[2].Value; z = [double]$m.Groups[3].Value;
+                  pitch = [double]$m.Groups[4].Value; yaw = [double]$m.Groups[5].Value; fov = [double]$m.Groups[7].Value }
+    }
+    function Get-PhasePose($text, $name) {
+        $m = [regex]::Match($text, "bench: phase " + [regex]::Escape($name) + " pose vieworg \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) angles \(pitch ([-\d.]+) yaw ([-\d.]+)\) fov ([-\d.]+), minfov ([-\d.]+) maxfov ([-\d.]+), yawrange ([-\d.]+)")
+        if (-not $m.Success) { return $null }
+        return @{ x = [double]$m.Groups[1].Value; y = [double]$m.Groups[2].Value; z = [double]$m.Groups[3].Value;
+                  pitch = [double]$m.Groups[4].Value; yaw = [double]$m.Groups[5].Value; fov = [double]$m.Groups[6].Value;
+                  minfov = [double]$m.Groups[7].Value; maxfov = [double]$m.Groups[8].Value; yawrange = [double]$m.Groups[9].Value }
+    }
+    $benchArgs = "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set com_maxfps 0 +set cod2o_fpslog 0 +set net_port 28976 +set rcon_password cod2otest +map mp_toujane"
+
+    Write-Host "== bench: scripted mp_toujane loop, fixed start, input recording (COD2O_BENCH=1 + COD2O_BENCH_RECORD=rec1)"
+    $envBench = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH = "1"; COD2O_BENCH_TAG = "win1"; COD2O_BENCH_RECORD = "rec1"; COD2O_BENCH_QUIT = "1" }
+    $r = Invoke-Game "home-bench" $benchArgs $envBench "cod2otest" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -eq "exit:0") "scripted bench ran and quit by itself ($($r.Result))"
+    Check ($r.Log -match "bench: enabled \(COD2O_BENCH=1, tag win1, recording rec1\)") "bench enabled with tag and recording"
+    Check ($r.Log -match "bench: in game \(spawned\), fixing start pose") "bench waited for the spawn (testmenu drove the join menus)"
+    Check ($r.Log -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos 921 1646 216 yaw 0 \(sv_cheats set\)") "fixed start commands issued"
+    Check ($r.Log -match "bench: fixed start weapon ok: enfield_scope_mp") "fixed start weapon verified (scope sniper active)"
+    Check ($r.Log -match "bench: fixed start check ok: vieworg \([-\d.]+ [-\d.]+ [-\d.]+\) near target \(921 1646 216\)") "setviewpos worked: vieworg near the fixed target"
+    $names = @("idle", "walk", "strafe_r", "strafe_l", "turn", "walkturn", "zoom", "shoot", "walkback", "walkturn2")
+    $phaseSummaryCount = ([regex]::Matches($r.Log, "\] bench: phase \w+: \d+\.\d+ s, \d+ frames: avg [\d.]+ fps \([\d.]+ ms\), 1% low [\d.]+ fps \([\d.]+ ms\), median [\d.]+ p95 [\d.]+ p99 [\d.]+ max [\d.]+ ms, >33ms \d+ >50ms \d+ >100ms \d+, present median [\d.]+ p95 [\d.]+ max [\d.]+ ms, jitter stddev [\d.]+ ms, >10% \d+, hitches \d+")).Count
+    Check ($phaseSummaryCount -eq 10) "10 phase summary lines with fps/frametime/percentiles/present/jitter ($phaseSummaryCount)"
+    $allPhases = $true
+    foreach ($n in $names) { if ($r.Log -notmatch "\] bench: phase ${n}: \d+\.\d+ s, [1-9]\d* frames: avg [\d.]+ fps") { $allPhases = $false } }
+    Check $allPhases "every phase (idle walk strafe_r strafe_l turn walkturn zoom shoot walkback walkturn2) has a summary with frames"
+    Check ($r.Log -match "\] bench: summary: \d+\.\d+ s, [1-9]\d* frames: avg [\d.]+ fps .* hitches \d+") "overall summary line"
+    Check ($r.Log -match "\] bench: wrote .*bench-win1\.json") "JSON summary written"
+    Check ($r.Log -match "\] bench: wrote .*bench-win1\.csv \(\d+ frames\)") "per-frame CSV written"
+    Check ($r.Log -match "\] bench: recorded [1-9]\d* frames to .*rec1\.rec") "input recorded to rec1.rec"
+
+    $sp = Get-BenchPose $r.Log "start"
+    $walk = Get-PhasePose $r.Log "walk"
+    $turn = Get-PhasePose $r.Log "turn"
+    $walkturn = Get-PhasePose $r.Log "walkturn"
+    $zoom = Get-PhasePose $r.Log "zoom"
+    $shoot = Get-PhasePose $r.Log "shoot"
+    $walkback = Get-PhasePose $r.Log "walkback"
+    $walkturn2 = Get-PhasePose $r.Log "walkturn2"
+    $ep = Get-BenchPose $r.Log "end"
+    Check ($sp -and $sp.x -gt 800 -and $sp.x -lt 1100 -and $sp.y -gt 1500 -and $sp.y -lt 1800) "start pose at the fixed point: vieworg ($($sp.x), $($sp.y), $($sp.z))"
+    Check ($walk -and ([math]::Sqrt(($walk.x - $sp.x) * ($walk.x - $sp.x) + ($walk.y - $sp.y) * ($walk.y - $sp.y)) -gt 100)) "walk moved the player (distance $([math]::Round([math]::Sqrt(($walk.x - $sp.x) * ($walk.x - $sp.x) + ($walk.y - $sp.y) * ($walk.y - $sp.y)), 1)) units)"
+    Check ($turn -and $turn.yawrange -gt 200) "turn rotated the view (yaw range $($turn.yawrange) deg in 4 s)"
+    Check ($walkturn -and $walkturn.yawrange -gt 200 -and ([math]::Sqrt(($walkturn.x - $sp.x) * ($walkturn.x - $sp.x) + ($walkturn.y - $sp.y) * ($walkturn.y - $sp.y)) -gt 50)) "walk+turn moved and rotated together (yaw range $($walkturn.yawrange) deg)"
+    Check ($zoom -and $zoom.minfov -lt 45 -and $zoom.minfov -gt 5) "zoom phase scoped the sniper (min fov $($zoom.minfov) deg)"
+    Check ($r.Log -match "bench: shoot: scoped shot 1" -and $r.Log -match "bench: shoot: scoped shot 2" -and $r.Log -match "bench: shoot: scoped shot 3" -and $r.Log -match "bench: shoot: hip burst start") "shoot phase: 3 scoped shots + hip fire burst markers"
+    Check ($walkback -and ([math]::Sqrt(($walkback.x - $ep.x) * ($walkback.x - $ep.x) + ($walkback.y - $ep.y) * ($walkback.y - $ep.y)) -ge 0)) "walkback phase completed"
+    Check ($walkturn2 -and $walkturn2.yawrange -gt 200) "second walk+turn phase rotated (yaw range $($walkturn2.yawrange) deg)"
+
+    $home1 = Join-Path $TestRoot "home-bench"
+    foreach ($ph in @("idle", "walkturn", "zoom", "shoot")) {
+        $shot = Join-Path $home1 "bench_win1_$ph.bmp"
+        Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 960 * 600) "back-buffer screenshot bench_win1_$ph.bmp"
+    }
+    $jsonPath = Join-Path $home1 "bench\bench-win1.json"
+    Check (Test-Path $jsonPath) "bench-win1.json exists in home\bench"
+    $j = $null
+    if (Test-Path $jsonPath) { $j = Get-Content $jsonPath -Raw | ConvertFrom-Json }
+    Check ($j -and $j.version -eq "1" -and $j.map -eq "mp_toujane" -and $j.mode -eq "scripted" -and $j.platform -match "^(windows|wine)$") "JSON header: version, map, mode scripted, platform"
+    Check ($j -and $j.resolution.backbuffer_width -eq 960 -and $j.resolution.backbuffer_height -eq 600 -and $j.resolution.r_customMode -eq "960x600") "JSON resolution 960x600 + r_customMode"
+    Check ($j -and $null -ne $j.dvars.r_swapInterval -and $j.dvars.presentation_interval_requested -match "^0x[0-9A-F]{8}$" -and $j.dvars.presentation_interval_effective -match "^0x[0-9A-F]{8}$" -and $null -ne $j.dvars.com_maxfps -and $null -ne $j.dvars.r_smp_backend -and $null -ne $j.dvars.r_aaSamples) "JSON dvars: r_swapInterval, PresentationInterval requested/effective, com_maxfps, r_smp_backend, r_aaSamples"
+    Check ($j -and $j.phases.Count -eq 10 -and (($j.phases | ForEach-Object { $_.name }) -join ",") -eq ($names -join ",")) "JSON has the 10 phases in order"
+    $fieldsOk = $true
+    foreach ($p in $j.phases) {
+        foreach ($f in @("duration_s", "frames", "avg_fps", "low1_fps", "median_ms", "p95_ms", "p99_ms", "max_ms", "over33", "over50", "over100", "present_median_ms", "present_p95_ms", "present_max_ms", "jitter_stddev_ms", "jitter_over10pct", "hitches")) {
+            if ($null -eq $p.$f) { $fieldsOk = $false }
+        }
+        if ($p.frames -le 0 -or $p.avg_fps -le 0 -or $p.p95_ms -lt $p.median_ms -or $p.p99_ms -lt $p.p95_ms -or $p.max_ms -lt $p.p99_ms) { $fieldsOk = $false }
+    }
+    Check $fieldsOk "every JSON phase has all stats fields and consistent percentiles"
+    $sumFrames = ($j.phases | Measure-Object -Property frames -Sum).Sum
+    Check ($j -and $j.total.frames -eq $sumFrames -and $j.total.frames -gt 500) "JSON total frames equals the sum of the phases ($sumFrames)"
+    $csvPath = Join-Path $home1 "bench\bench-win1.csv"
+    $csv = @(Get-Content $csvPath)
+    Check ($csv.Count -ge 501 -and $csv[0] -eq "t_ms,phase,frame_ms,present_ms") "CSV header t_ms,phase,frame_ms,present_ms and data rows ($($csv.Count - 1))"
+    Check (($csv.Count - 1) -eq $sumFrames) "CSV rows equal JSON total frames ($($csv.Count - 1))"
+    Check ($csv[1] -match "^\d+\.\d+,idle,\d+\.\d+,\d+\.\d+$" -and $csv[-1] -match ",walkturn2,") "CSV rows: cumulative t_ms, phase name, frame_ms, present_ms; starts idle and ends walkturn2"
+    $recText = Get-Content (Join-Path $home1 "bench\rec1.rec") -Raw
+    Check ($recText -match "(?m)^cod2o-bench-rec 1\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header: map and fixed start"
+    $recFrames = [int]([regex]::Match($recText, "(?m)^frames (\d+)").Groups[1].Value)
+    Check ($recFrames -gt 500) "rec1.rec has $recFrames frames"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] bench:|\] testmenu:|error" } | Select-Object -First 60)
+
+    Write-Host "== bench: replay of rec1 (COD2O_BENCH_REPLAY=rec1), same fixed start"
+    $envReplay = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "rec1"; COD2O_BENCH_TAG = "win1-replay"; COD2O_BENCH_QUIT = "1" }
+    $r2 = Invoke-Game "home-bench-replay" $benchArgs $envReplay "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\rec1.rec" = $recText }
+    Check ($r2.Result -eq "exit:0") "replay ran and quit by itself ($($r2.Result))"
+    Check ($r2.Log -match "bench: enabled \(replay, tag win1-replay, recording rec1\)" -and $r2.Log -match "bench: loaded recording .*rec1\.rec \($recFrames frames\)") "replay loaded rec1.rec ($recFrames frames)"
+    Check ($r2.Log -match "bench: fixed start check ok: vieworg") "replay used the same fixed start commands"
+    $sp2 = Get-BenchPose $r2.Log "start"
+    Check ($sp2 -and [math]::Abs($sp2.x - $sp.x) -lt 0.1 -and [math]::Abs($sp2.y - $sp.y) -lt 0.1 -and [math]::Abs($sp2.z - $sp.z) -lt 0.1 -and [math]::Abs($sp2.yaw - $sp.yaw) -lt 0.1) "fixed spawn identical in both runs: scripted ($($sp.x), $($sp.y), $($sp.z), yaw $($sp.yaw)) vs replay ($($sp2.x), $($sp2.y), $($sp2.z), yaw $($sp2.yaw))"
+    Check ($r2.Log -match "bench: replay frame 0: move fwd=-?\d+ right=-?\d+ buttons=0x[0-9A-F]+") "replay started feeding recorded input (frame 0 marker)"
+    Check ($r2.Log -match "bench: replay: move fwd=127") "replay movement marker (fwd=127)"
+    Check ($r2.Log -match "bench: replay: buttons 0x[0-9A-F]+ -> 0x[0-9A-F]+ fire=1") "replay fire marker (attack button)"
+    Check ($r2.Log -match "bench: replay: zoom fov [\d.]+ -> [\d.]+") "replay zoom marker (fov drops when scoped)"
+    Check ($r2.Log -match "bench: replay: input done \(1 loops\)") "replay consumed the whole recording"
+    $secLines = ([regex]::Matches($r2.Log, "\] bench: replay \d+ s: \d+\.\d+ s, \d+ frames: avg")).Count
+    Check ($secLines -ge 30) "replay per-second lines ($secLines)"
+    Check ($r2.Log -match "\] bench: phase replay: \d+\.\d+ s, [1-9]\d* frames: avg [\d.]+ fps .* hitches \d+") "replay phase summary"
+    $ej = Get-Content (Join-Path $TestRoot "home-bench-replay\bench\bench-win1-replay.json") -Raw | ConvertFrom-Json
+    Check ($ej.mode -eq "replay" -and $ej.phases.Count -eq 1 -and $ej.phases[0].name -eq "replay") "replay JSON: one 'replay' phase"
+    Check ($ej.phases[0].frames -ge $recFrames -and $ej.phases[0].frames -le $recFrames + 10) "replay frames ($($ej.phases[0].frames)) match recorded frames ($recFrames)"
+    Check ($ej.total.frames -eq $ej.phases[0].frames) "replay JSON total equals the replay phase"
+    Check (Test-Path (Join-Path $TestRoot "home-bench-replay\bench\bench-win1-replay.csv")) "replay CSV written"
+    $ep2 = Get-BenchPose $r2.Log "end"
+    if ($ep -and $ep2) {
+        $dist = [math]::Sqrt(($ep.x - $ep2.x) * ($ep.x - $ep2.x) + ($ep.y - $ep2.y) * ($ep.y - $ep2.y))
+        $dyaw = [math]::Abs((($ep.yaw - $ep2.yaw + 540) % 360) - 180)
+        Write-Host "  replay end pose vs scripted end pose: scripted ($($ep.x), $($ep.y), $($ep.z), yaw $($ep.yaw), pitch $($ep.pitch)) replay ($($ep2.x), $($ep2.y), $($ep2.z), yaw $($ep2.yaw), pitch $($ep2.pitch)); distance $([math]::Round($dist, 1)), yaw diff $([math]::Round($dyaw, 1)) deg"
+        Check ($dist -lt 75 -and $dyaw -lt 10 -and [math]::Abs($ep.pitch - $ep2.pitch) -lt 5) "replay ends at about the same position/angles as the scripted run (distance $([math]::Round($dist, 1)) units, yaw diff $([math]::Round($dyaw, 1)) deg)"
+    } else { Check $false "end pose lines for both runs" }
+    Show-Log ($r2.Log -split "`n" | Where-Object { $_ -match "\] bench:|error" } | Select-Object -First 50)
 }
 
 # Main-thread sampling profiler (FIXES #29): on with COD2O_PROFILE=1 (a 12 s blocked main thread makes the run

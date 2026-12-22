@@ -21,7 +21,15 @@ namespace mod_menucursor  { void install(); }
 namespace mod_testmenu    { void install(); }  // COD2O_TESTMENU=1: joins a team and spawns by itself (testmenu.cpp)
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
 struct IDirect3D9;
-namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */ }  // vsync fix + fps/frame-time log (framepacing.cpp)
+namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */
+    // Bench hook (src/mod/bench.cpp): called by the Present hooks once per presented frame, after Present returned.
+    // frameMs = interval since the previous Present, presentMs = wall time inside this Present. No callback registered = no overhead.
+    void setFrameObserver(void (*fn)(double frameMs, double presentMs));
+    // Present/vsync state from the last device create/reset (bench JSON): r_swapInterval at that moment, requested and
+    // driver-reported PresentationInterval (0x80000000 IMMEDIATE, 1 ONE, ...), display refresh in Hz.
+    void presentInfo(int* swapInterval, unsigned* requested, unsigned* effective, int* displayHz);
+}
+namespace mod_bench        { void install(); void selfTest(); }  // COD2O_BENCH scripted Toujane benchmark + record/replay (bench.cpp)
 namespace mod_testmode    { void install(); bool active(); void offscreenPosition(int* x, int* y); IDirect3D9* wrapDirect3D(IDirect3D9* d3d); }
 namespace mod_msvcrt_memset { void install(); void selfTest(); }  // msvcrt!memset redirect + counters, opt-in: COD2O_MSVCRT_MEMSET=1|2|3 (msvcrt_memset.cpp)
 namespace mod_wine_dep     { void keepDepOn(); void selfTest(); }  // Wine only: keep DEP on (ProcessExecuteFlags 0x9), opt-out COD2O_DEP_KEEP=0 (wine_dep.cpp)

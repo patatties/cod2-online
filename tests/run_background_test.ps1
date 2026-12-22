@@ -451,6 +451,16 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
     Check ($st.Log -match "self-test: DEP keep rule ok \(Wine: on by default, off with COD2O_DEP_KEEP=0; Windows: untouched\)") "DEP keep rule: on under Wine by default, skipped with COD2O_DEP_KEEP=0, untouched on Windows"
     Check ($st.Log -match "self-test: ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve \(DEP keep under Wine\)") "ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve with GetProcAddress (not imported)"
+    Check ($st.Log -match "self-test: ssecull rule ok \(Wine: on by default, off with COD2O_SSECULL=0; Windows: off unless COD2O_SSECULL=1; COD2O_SSECULL_VERIFY=1 on\)") "SSE culling rule: on under Wine by default, off with COD2O_SSECULL=0; on Windows off unless COD2O_SSECULL=1"
+    Check ($st.Log -match "self-test: ssecull equivalence ok \(x87 vs SSE at 24-bit x87 precision, 20000 cases: 0x6300 [1-9]\d*/4000 culled, 0x64B0 [1-9]\d*/4000, 0x65C0 [1-9]\d*/4000, 0x7E10 [1-9]\d*/4000, 0x27930 [1-9]\d*/4000; results and marker bytes identical; sensitivity: [1-9]\d* cases differ at 53-bit precision\)") "SSE culling: the 5 SSE functions return the same result and write the same marker bytes as the original x87 code (gfx DLL mapped, not run) on 20000 cases incl. exact-zero and few-ulp dots; the cases are sensitive (some differ at 53-bit precision)"
+    Check ($st.Log -notmatch "self-test: ssecull[^\r\n]*(wrong|differs|cannot)") "no SSE culling self-test failure"
+    Check ($st.Log -match "self-test: ssefx rule ok \(Wine: on by default, off with COD2O_SSEFX=0; Windows: off unless COD2O_SSEFX=1; COD2O_SSEFX_VERIFY=1 on\)") "SSE FX rule: on under Wine by default, off with COD2O_SSEFX=0; on Windows off unless COD2O_SSEFX=1"
+    Check ($st.Log -match "self-test: ssefx code ok \(0x493750 89 B, 0x4937F0 92 B, 0x4938C0 135 B, 0x42A690 83 B match the 1\.3 exe\)") "SSE FX: all bytes of the 4 FX functions are the expected 1.3 code (install checks the same before patching)"
+    Check ($st.Log -match "self-test: ssefx equivalence ok \(original x87 vs SSE through the entry thunks at 24-bit x87 precision, 80000 cases: 0x493750 20000 \([1-9]\d* index moves, [1-9]\d* resets\), 0x4937F0 20000, 0x4938C0 20000, 0x42A690 20000; indexes, outputs, 80-bit st0 results, registers and x87 stack identical; [1-9]\d* cases went to the x87 code \(NaN/inf/denormal/overflow: 0x4937F0 [1-9]\d*, 0x4938C0 [1-9]\d*, 0x42A690 [1-9]\d*\); sensitivity: [1-9]\d* cases differ at 53-bit and [1-9]\d* at 64-bit precision\)") "SSE FX: the original x87 functions (called in place) and the SSE versions (through the entry thunks, same registers) give identical indexes, outputs and st0 results on 80000 random + edge cases (NaN/inf/denormal/overflow go to the x87 code); the cases are sensitive (many differ at 53/64-bit precision)"
+    Check ($st.Log -match "self-test: ssefx mutation test ok \(9/9 deliberate porting mistakes caught") "SSE FX mutation test: each of 9 deliberate porting mistakes (compare, order, association, precision, no fallback) makes cases differ"
+    Check ($st.Log -match "self-test: ssefx guard ok \(x87 precision 53/64-bit, rounding down, MXCSR DAZ or FTZ -> the original x87 code within 64 calls, results identical\)") "SSE FX guard: another x87 control word or MXCSR mode switches every call to the original x87 code"
+    Check ($st.Log -match "self-test: ssefx verify mode ok \(16000 calls, 0 differ, [1-9]\d* x87 fallbacks; the game keeps the original results\)") "SSE FX verify mode (COD2O_SSEFX_VERIFY=1): the verify thunks return the original's results and count calls, differences and fallbacks"
+    Check ($st.Log -notmatch "self-test: ssefx[^\r\n]*(wrong|differs)") "no SSE FX self-test failure"
     Check ($st.Log -notmatch "\] dep:") "no dep: line on Windows (the DEP call and its log are Wine only)"
     Check ($st.Log -match "self-test: own memset ok \(rep stos, 4-byte stores and SSE2 16-byte stores: sizes 0-64 B and odd sizes to 384 B, offsets 0-31, all 256 byte values, 4 MB \+ 37 B\)") "own memset (the COD2O_MSVCRT_MEMSET redirect targets: rep stos, 4-byte and SSE2 16-byte stores) fills correctly"
     Check ($st.Log -match "self-test: own memset counters ok \(\d+ calls, \d+ bytes, top 6 sizes, 0 other; 33 B x807, 4194341 B x3\)") "memset call/byte counters and size table match the self-test fills (33 B x807, 4 MB + 37 B x3)"
@@ -482,6 +492,7 @@ if (Want "selftest") {
         Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "retail: every patch site has the expected bytes"
         Check ($st.Log -match "self-test: bench engine sites ok \(21 sites" -and $st.Log -match "self-test: bench command-exact replay ok" -and $st.Log -match "self-test: bench usercmd wire ok") "retail: bench engine sites, the command-exact replay and the usercmd wire self-tests"
         Check ($st.Log -match "mode: lan \(exe: retail 1\.3, COD2ONLINE_MODE=steam\)" -and $st.Log -match "COD2ONLINE_MODE=steam ignored") "retail exe is always lan (COD2ONLINE_MODE=steam ignored)"
+        Check ($st.Log -match "self-test: ssefx code ok" -and $st.Log -match "self-test: ssefx equivalence ok" -and $st.Log -match "self-test: ssefx mutation test ok" -and $st.Log -notmatch "self-test: ssefx[^\r\n]*(wrong|differs)") "retail: the same 4 FX functions, SSE FX equivalence and mutation test"
         Show-Log $st.Log
     } else { Skip "self-test on the retail exe ($RetailExe missing or not the official 1.3 file)" }
 }
@@ -1520,13 +1531,26 @@ elseif (Want "fpslog") {
 
     # Commands come in through rcon, not "+wait N +exec cod2o_test.cfg": a waiting cfg blocks the command buffer the
     # hook's menu responses go through.
-    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3"
+    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3 + COD2O_SSECULL_VERIFY=1 + COD2O_SSEFX_VERIFY=1"
     $mapArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 100 +set cod2o_fpslog 2 +set net_port 28975 +set rcon_password cod2otest +map mp_toujane"
-    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3"; COD2O_SSECULL_VERIFY = "1"; COD2O_SSEFX_VERIFY = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
     Check (Wait-GameLog $s "testmenu: in game \(spawned\)" 60) "reached in-game (spawned)"
     Send-Rcon 28975 "cod2otest" "cod2o_menus"
     Send-Rcon 28975 "cod2otest" "cod2o_screenshot testmenu_spawned"
     Check (Wait-GameLog $s "profile: \d+ s, \d+ samples:" 20) "profiler window line (COD2O_PROFILE=1)"
+    Check (Wait-GameLog $s "ssecull verify: [1-9]\d* calls \(0x6300 [1-9]\d*, 0x64B0 \d+, 0x65C0 \d+, 0x7E10 \d+, 0x27930 \d+\), 0 differ" 25) "SSE culling verified in a real game: every call of the 5 culling functions also ran the original x87 code, 0 differ (COD2O_SSECULL_VERIFY=1)"
+    # Many FX on screen: the stock cgame command fxTest plays a smoke grenade effect in front of the player and again
+    # every second (fxSetTestPosition = where the player stands). Wait for two more 10 s verify lines, so at least one
+    # whole window has the smoke.
+    $fxLog = Join-Path $s.Home "cod2online.log"
+    $fxBefore = ([regex]::Matches((Get-Content $fxLog -Raw), "\] ssefx verify: ")).Count
+    Send-Rcon 28975 "cod2otest" "fxSetTestPosition"
+    Send-Rcon 28975 "cod2otest" "fxTest fx/props/american_smoke_grenade 1"
+    $fxEnd = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $fxEnd -and ([regex]::Matches((Get-Content $fxLog -Raw), "\] ssefx verify: ")).Count -lt $fxBefore + 2) { Start-Sleep -Milliseconds 500 }
+    $fxLines = @(Get-Content $fxLog | Where-Object { $_ -match "\] ssefx verify: " })
+    Check ($fxLines.Count -ge $fxBefore + 2 -and $fxLines[-1] -match "ssefx verify: [1-9]\d* calls \(0x493750 [1-9]\d*, 0x4937F0 [1-9]\d*, 0x4938C0 [1-9]\d*, 0x42A690 [1-9]\d*\), 0 differ, \d+ x87 fallbacks, 0 at another x87 control word/MXCSR, 0 off the main thread") "SSE FX verified in a real game with smoke grenade effects on screen (fxTest): every call of the 4 FX functions also ran the original x87 code, 0 differ, all at the 24-bit x87 control word, all on the main thread (COD2O_SSEFX_VERIFY=1)"
+    Send-Rcon 28975 "cod2otest" "cod2o_screenshot ssefx_smoke"
     Start-Sleep -Seconds 3   # the hook must stay quiet from here on
     Send-Rcon 28975 "cod2otest" "cod2o_menus"
     Send-Rcon 28975 "cod2otest" "quit"
@@ -1540,7 +1564,13 @@ elseif (Want "fpslog") {
     Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 640 * 480) "back-buffer screenshot testmenu_spawned.bmp"
     Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \(SSE2 16-byte stores, COD2O_MSVCRT_MEMSET=3\)") "msvcrt!memset redirected to the SSE2 16-byte store variant in a real game run (COD2O_MSVCRT_MEMSET=3)"
     Check ($r.Log -match "memset: \d+ s, [1-9]\d* calls, [\d.]+ MB zeroed, \d+ ms inside; top: \d+ B x[1-9]\d*") "memset statistics line in a real game run (10 s timer: calls, MB zeroed, ms inside, top sizes)"
-    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|\] memset:|error" })
+    Check ($r.Log -match "ssecull: on \(5 culling functions use SSE instead of x87; COD2O_SSECULL_VERIFY=1\), verify: every call is compared with the original x87 function") "SSE culling installed in verify mode (COD2O_SSECULL_VERIFY=1)"
+    Check ($r.Log -notmatch "ssecull verify: [^\r\n]*(differs|, [1-9]\d* differ)") "no x87/SSE culling difference in any verify line"
+    Check ($r.Log -match "ssefx: on \(4 FX curve/transform functions use SSE instead of x87; COD2O_SSEFX_VERIFY=1\), verify: every call is compared with the original x87 function") "SSE FX installed in verify mode (COD2O_SSEFX_VERIFY=1)"
+    Check ($r.Log -notmatch "ssefx verify: [^\r\n]*(differs|, [1-9]\d* differ)|ssefx: x87 control word") "no x87/SSE FX difference in any verify line, the FPU guard never tripped"
+    $shot = Join-Path $r.Home "ssefx_smoke.bmp"
+    Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 640 * 480) "back-buffer screenshot ssefx_smoke.bmp (the smoke grenade effects of the FX verify)"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|\] memset:|\] ssecull|\] ssefx|error" })
 
     Write-Host "== fpslog: +map mp_toujane without COD2O_TESTMENU (hook must stay off)"
     $s = Invoke-Game "home-testmenu-off" $mapArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
@@ -1551,6 +1581,8 @@ elseif (Want "fpslog") {
     $r = Complete-Game $s 20
     Check ($r.Result -eq "exit:0") "game quit by itself ($($r.Result))"
     Check ($r.Log -notmatch "\] testmenu:") "no testmenu lines when COD2O_TESTMENU is not set"
+    Check ($r.Log -match "ssecull: off \(Windows default, COD2O_SSECULL=1 turns it on; the renderer's culling tests stay x87\)" -and $r.Log -notmatch "ssecull: on") "SSE culling off by default on Windows (renderer untouched)"
+    Check ($r.Log -match "ssefx: off \(Windows default, COD2O_SSEFX=1 turns it on; the FX curve and transform functions stay x87\)" -and $r.Log -notmatch "ssefx: on") "SSE FX off by default on Windows (FX code untouched)"
     Check ($r.Log -match "cod2o_menus: 1 open \[serverinfo_dm\]") "still in the server info menu"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_menus|connect: in game|error" })
 }
@@ -2101,8 +2133,21 @@ elseif (Want "profile") {
     Write-Host "== profile: COD2O_PROFILE not set"
     $r = Invoke-Game "home-profileoff" $gameArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -eq "exit:0" -and $r.Log -match "patching done") "game ran the script and quit by itself ($($r.Result))"
-    Check ($r.Log -notmatch "profile( total| modules| top ctx)?:") "no profiler lines"
+    Check ($r.Log -notmatch "profile( total| modules| top ctx| dump)?:") "no profiler lines"
     Check ($r.Log -notmatch "memset: ") "no memset lines without COD2O_MSVCRT_MEMSET"
+    Check (-not (Test-Path (Join-Path $r.Home "profile"))) "no profile folder without COD2O_PROFILE"
+
+    Write-Host "== profile: COD2O_PROFILE=1 + COD2O_PROFILE_MS=5 + COD2O_PROFILE_DUMP=1 (per-sample CSV)"
+    $r = Invoke-Game "home-profiledump" $gameArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_PROFILE = "1"; COD2O_PROFILE_MS = "5"; COD2O_PROFILE_DUMP = "1"; COD2O_BENCH_TAG = "dumptest" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -eq "exit:0") "game ran the script and quit by itself ($($r.Result))"
+    Check ($r.Log -match "profile: sampler started, main thread tid \d+ \(interval 5 ms, COD2O_PROFILE_MS\)") "sampler at 5 ms (COD2O_PROFILE_MS=5)"
+    Check ($r.Log -match "profile dump: writing every sample to .+\\profile\\profile-dumptest\.csv \(interval 5 ms, up to 12 return addresses per sample\)" -and $r.Log -match "profile dump: [1-9]\d* samples written") "dump announced in the log, sample count per window"
+    $csv = Join-Path $r.Home "profile\profile-dumptest.csv"
+    $lines = if (Test-Path $csv) { @(Get-Content $csv) } else { @() }
+    $samples = @($lines | Where-Object { $_ -match "^s,\d+,-?\d+,[0-9A-F]+(,[0-9A-F]+){0,12}$" }).Count
+    $hasExe = @($lines | Where-Object { $_ -match "^m,00400000,[0-9A-F]{8},CoD2MP_s_retail\.exe$" }).Count -gt 0
+    $hasFpu = @($lines | Where-Object { $_ -match "^f,\d+,[0-9A-F]{4},[0-9A-F]{8}$" }).Count -gt 0
+    Check ($lines.Count -gt 0 -and $lines[0] -eq "# cod2o-profile-dump 1" -and $hasExe -and $hasFpu -and $samples -ge 1000) "profile-dumptest.csv: header, module list, FPU control words and $samples sample lines (>= 1000 at 5 ms)"
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

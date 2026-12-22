@@ -57,8 +57,15 @@
 #include "../core/patch.h"
 #include "../game/hooks.h"
 #include "mod.h"
+#include "sseport.h"
 
 namespace mod_ssecull {
+
+using sseport::decide;
+using sseport::envFlag;
+using sseport::isWine;
+using sseport::pickValue;
+using sseport::Rng;
 
 #pragma pack(push, 1)
 struct Plane {
@@ -349,9 +356,7 @@ static void restore(const std::vector<Region>& r, const std::vector<uint8_t>& in
     }
 }
 static void verifyLog() {
-    DWORD now = GetTickCount();
-    if (now - g_lastLog < 10000) return;
-    g_lastLog = now;
+    if (!sseport::every10s(g_lastLog)) return;
     log_info("ssecull verify: %lu calls (0x6300 %lu, 0x64B0 %lu, 0x65C0 %lu, 0x7E10 %lu, 0x27930 %lu), %lu differ",
              g_calls[0] + g_calls[1] + g_calls[2] + g_calls[3] + g_calls[4], g_calls[0], g_calls[1], g_calls[2],
              g_calls[3], g_calls[4], g_differ);
@@ -485,18 +490,7 @@ __declspec(naked) static void thunkD() {   // ecx planes, esi box
 }
 
 // ---------------------------------------------------------------- install
-static bool isWine() { return GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != NULL; }
-
-// 1 on, 0 off, -1 not set
-static int envFlag(const char* name) {
-    char v[8];
-    DWORD n = GetEnvironmentVariableA(name, v, sizeof(v));
-    if (n != 1) return -1;
-    return v[0] == '1' ? 1 : v[0] == '0' ? 0 : -1;
-}
-
-// Decision (pure, self-test): env 1 -> on, 0 -> off, unset -> on under Wine only; verify forces on.
-static bool decide(int env, bool wine, bool verify) { return verify || env == 1 || (env != 0 && wine); }
+// (on/off rule, environment flags: sseport.h, shared with ssefx.cpp)
 
 static bool sitesMatch(uintptr_t gfx, int* bad) {
     struct Site {
@@ -560,26 +554,7 @@ void install() {
 // ---------------------------------------------------------------- self-test
 // Runs the original x87 code (gfx_d3d_mp_x86_s.dll mapped with DONT_RESOLVE_DLL_REFERENCES: relocated and executable,
 // no DllMain, no imports; the five functions call nothing) and the SSE versions on the same random and edge cases,
-// with the x87 precision control at 24 bits like the game's main thread.
-struct Rng {
-    uint32_t s;
-    uint32_t next() {
-        s = s * 1664525u + 1013904223u;
-        return s >> 8;
-    }
-    float unit() { return (float)next() / 16777216.0f; }   // [0, 1)
-    int range(int lo, int hi) { return lo + (int)(next() % (uint32_t)(hi - lo + 1)); }
-};
-
-static float pickValue(Rng& r, float scale) {
-    switch (r.range(0, 19)) {
-    case 0: return 0.0f;
-    case 1: return -0.0f;
-    case 2: return (float)r.range(-64, 64);
-    case 3: return (float)r.range(-4, 4) * 0.5f;
-    default: return (r.unit() * 2.0f - 1.0f) * scale;
-    }
-}
+// with the x87 precision control at 24 bits like the game's main thread. (Rng, pickValue: sseport.h)
 
 // The corner a plane test reads: p-vertex (box + off) for 0x6300/0x64B0/0x27930, n-vertex (box + 0xC/0x14/0x1C - off)
 // for 0x65C0.

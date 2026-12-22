@@ -304,4 +304,5 @@ up to 12 return addresses, x87/SSE control words) goes to `<home>\profile\profil
 usual `profile:` lines; the format is in docs/FIXES.md "Main-thread profiler". The `bench: phase` lines in
 `cod2online.log` give the time span of each phase (`t_ms` in the CSV counts from the sampler start, logged as
 `profile: sampler started`). A/B of the SSE culling (fix 38) on a Mac: the same run with `COD2O_SSECULL=0` and
-without it.
+without it. A/B of both SSE ports (fixes 38 and 39): A with `COD2O_SSECULL=0 COD2O_SSEFX=0` (all x87), B with the
+defaults (both on under Wine), alternating A B A B A B; `COD2O_SSEFX=0` alone isolates the FX part.

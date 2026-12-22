@@ -69,6 +69,9 @@ static LARGE_INTEGER g_freq = {};
 static LARGE_INTEGER g_last = {};
 static bool g_haveLast = false;
 
+static void (*g_frameObserver)(double frameMs, double presentMs) = NULL;   // bench.cpp, NULL when the bench is off
+static double g_lastFrameMs = 0;        // interval between the last two Presents (frameTick)
+
 static int g_displayHz = 0;             // display refresh at device creation
 static UINT g_reqInterval = 0;          // PresentationInterval requested (after our fix)
 static BOOL g_reqWindowed = -1;
@@ -207,7 +210,9 @@ static void recordPresent(LONGLONG ticks) {
     g_winPresentMs += ms;
     g_winPresents++;
     if (ms > g_winPresentMax) g_winPresentMax = ms;
+    double frameMs = g_lastFrameMs;
     unlock();
+    if (g_frameObserver && frameMs > 0) g_frameObserver(frameMs, ms);
 }
 
 static void frameTick(const char* via) {
@@ -221,7 +226,10 @@ static void frameTick(const char* via) {
     double ms = 0;
     if (g_haveLast) {
         ms = ticksToMs(now.QuadPart - g_last.QuadPart);
-        if (ms > 0 && ms < 5000) recordFrame(ms);
+        if (ms > 0 && ms < 5000) {
+            g_lastFrameMs = ms;
+            recordFrame(ms);
+        }
     }
     g_last = now;
     g_haveLast = true;
@@ -654,6 +662,17 @@ bool onDirect3D(IDirect3D9* d3d) {
     }
     log_error("framepacing: CreateDevice not hooked (%lu)", GetLastError());
     return false;
+}
+
+void setFrameObserver(void (*fn)(double frameMs, double presentMs)) { g_frameObserver = fn; }
+
+void presentInfo(int* swapInterval, unsigned* requested, unsigned* effective, int* displayHz) {
+    lock();
+    if (swapInterval) *swapInterval = g_reqSwap;
+    if (requested) *requested = g_reqInterval;
+    if (effective) *effective = g_effInterval;
+    if (displayHz) *displayHz = g_displayHz;
+    unlock();
 }
 
 void selfTest() {

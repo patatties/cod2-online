@@ -58,7 +58,7 @@ Call of Duty 2\
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |
-| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log), framepacing (vsync fix at device creation/reset, r_gpuSync off under Wine + fps and frame-time log), testmenu (`COD2O_TESTMENU=1`: answers the join menus until the player has spawned), msvcrt_memset (`COD2O_MSVCRT_MEMSET=1|2|3`: in-memory redirect of msvcrt.dll!memset to our own fill, Wine/macOS start-up workaround, with call/byte/time/size counters and a `memset:` statistics line every 10 s), wine_dep (Wine only: keeps DEP on with `NtSetInformationProcess(ProcessExecuteFlags -> 0x9)`, the confirmed fix for the slow Mac/Rosetta 2 start-up (FIXES #34), `dep: kept on under Wine ...` line, test/diagnostic opt-out `COD2O_DEP_KEEP=0`) |
+| `src/mod/*.cpp` | the actual features: fixes, homepath, punkbuster, renderer, version, commands, steam (Steam layer + browser tab), sensitivity (typed mouse sensitivity), widescreen (aspect ratio, FOV, native mode, r_customMode), menucursor (menu cursor = Windows cursor, test-only cursor/key injection), testmode (offscreen background tests, back-buffer screenshots), mode (play mode steam/lan, retail exe detection), connlog (connect/load log lines, connect timeout, main-thread watchdog, console_mp.log), framepacing (vsync fix at device creation/reset, r_gpuSync off under Wine + fps and frame-time log), testmenu (`COD2O_TESTMENU=1`: answers the join menus until the player has spawned), msvcrt_memset (`COD2O_MSVCRT_MEMSET=1|2|3`: in-memory redirect of msvcrt.dll!memset to our own fill, Wine/macOS start-up workaround, with call/byte/time/size counters and a `memset:` statistics line every 10 s), wine_dep (Wine only: keeps DEP on with `NtSetInformationProcess(ProcessExecuteFlags -> 0x9)`, the confirmed fix for the slow Mac/Rosetta 2 start-up (FIXES #34), `dep: kept on under Wine ...` line, test/diagnostic opt-out `COD2O_DEP_KEEP=0`), bench (`COD2O_BENCH=1` / console `cod2o_bench`: scripted Toujane loop with per-phase fps/frametime/present/jitter stats in log + `bench/bench-<tag>.json` + per-frame CSV, fixed start, `cod2o_bench_record`/`cod2o_bench_replay` of the real usercmd stream via a `CL_CreateCmd` call-site hook; docs/BENCH.md) |
 
 ## Hook framework (for the next agent: Steam lobbies, "Steam" tab)
 
@@ -224,6 +224,8 @@ variables understood by the DLL: `COD2ONLINE_HOME` (home folder override),
 `COD2O_TESTMENU=1` (test hook: joins a team and spawns without input after `+map`, `testmenu:` lines in the log; src/mod/testmenu.cpp),
 `COD2O_MSVCRT_MEMSET=1|2|3` (opt-in workaround for Wine on macOS: patch the loaded `msvcrt.dll!memset` export to our own fill, 1 = rep stos / 2 = 4-byte stores / 3 = SSE2 16-byte `movdqa` stores; with counters and a `memset: <N> s, <calls> calls, <MB> MB zeroed, <ms> ms inside; top: <size> B x<count>, ...` line every 10 s while it is called, plus `; in progress: <n> call(s) (<size> B at <ptr>, <ms> ms)` (destination pointer and elapsed ms of the most recently started in-progress call) while a call is stuck inside a fill, and a one-time `memset: slow call, <size> B at <ptr>, still running after <ms> ms` line after 2 s; see docs/FIXES.md "Wine msvcrt memset redirect"; src/mod/msvcrt_memset.cpp),
 `COD2O_DEP_KEEP=0` (Wine only, default on: test/diagnostic opt-out that skips keeping DEP on under Wine, so DEP stays off and the old slow start-up comes back; logs `dep: skipped (COD2O_DEP_KEEP=0); DEP stays off under Wine`; on Windows nothing is called or logged, see docs/FIXES.md "Wine DEP kept on"; src/mod/wine_dep.cpp),
+`COD2O_BENCH=1` (scripted mp_toujane benchmark, tag `COD2O_BENCH_TAG` or timestamp, optional `COD2O_BENCH_QUIT=1`, `COD2O_BENCH_SETTLE_MS`, `COD2O_BENCH_SHOTS=1`), `COD2O_BENCH_RECORD=<tag>` (record the real usercmd stream until `cod2o_bench_record_stop` or `COD2O_BENCH_RECORD_SECONDS`), `COD2O_BENCH_REPLAY=<tag>` (+ optional `COD2O_BENCH_REPLAY_LOOPS`), or in the console `cod2o_bench [tag]`, `cod2o_bench_record <tag>`, `cod2o_bench_record_stop`, `cod2o_bench_replay <tag>`; off without these (no frame hook attached). Files in `<home>\bench\`; see docs/BENCH.md and FIXES row 37; src/mod/bench.cpp)
+
 `COD2ONLINE_DUMPIMAGE=<file>` (dev aid: write the unpacked exe image as a PE for `dumpbin /disasm`, then exit; in DllMain before the DRM check, no Steam needed).
 `COD2ONLINE_TESTMODE=1` (tests only: game window offscreen as a non-activating tool window, focus/capture/cursor imports disabled, `cod2o_screenshot <name>` writes `<home>\<name>.bmp` from the back buffer; src/mod/testmode.cpp); also enables the test-only commands `cod2o_testcursor`, `cod2o_testkey`, `cod2o_testchar` (injected menu cursor position and key/char events through Sys_QueEvent, never real input; src/mod/menucursor.cpp). With `COD2ONLINE_TEST_D3DWRAP=1` (also test mode only) the second and later `Direct3DCreate9` results are wrapped in a forwarding IDirect3D9 like the Steam overlay's, for the vid_restart regression case.
 `COD2ONLINE_VFS_EXE=<repack exe>` and `COD2ONLINE_VFS_ROOT=<loader folder>` (set by the full VFS repack launcher; absent in the TwoFly/loose-mod paths so the game reads from the real game folder): `vfs::install` reads the trailer/index from the repack exe, opens the `.bin` parts and hooks the main module's kernel32 file APIs (`CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`, `GetFileSize(Ex)`, `GetFileInformationByHandle`, `CloseHandle`, `CreateFileMappingA/W`, `MapViewOfFile(Ex)`, `UnmapViewOfFile`, `GetFileAttributesA/W/ExA/ExW`, `FindFirstFileA/W`, `FindNextFileA/W`, `FindClose`, `CreateDirectoryA/W`). Virtual handles are real disk handles (a CreateFile on the repack exe, not an Event); physical files in the loader folder win over archive entries; `FindFirstFile` merges physical and virtual children (so the generated `main\zz_cod2online.iwd` is seen next to the virtual stock iwds); write-opens inside the loader folder materialize the archive file into the temp folder; everything else (`fs_homepath` = `Documents\My Games\CoD2-Online`) is real disk. Only the main module's IAT is patched (no Toolhelp sweep of all modules). Log: `vfs active: root ..., N files, M bins, repack X, mod Y` and `vfs open <rel> (<size> bytes)` for the first unique opens. Every 500 virtual opens, and once per map load with ` [map loaded]` appended: `vfs: N virtual opens (hooks A ms total: read B ms / C calls / D MB, disk reads R, cache hits H, open E ms, other F ms)`. The values are cumulative since the start: wall time inside our own hook handling, summed over all threads (so it can exceed elapsed time when threads overlap). The original API call for a real file is not included, only our lookup before it; calls and MB count `ReadFile` on virtual files only. Read-ahead: every open virtual file has its own 64 KiB buffer (`kReadAhead`, allocated on the first small read, freed on close). A `ReadFile` that lies fully inside the buffer is a cache hit (H); any other read smaller than the buffer refills it from the current file position, and reads of 64 KiB or more go straight to the `.bin`. A seek only moves the position. R counts the real reads from the `.bin` parts (including mapped views and files materialized for writing); empty reads and reads at the end of the file are neither a hit nor a disk read, so R need not equal C - H.
@@ -261,6 +263,41 @@ name RVA and crashed with 0xC0000005 right after `vfs active` in Steam mode (the
 * Log: `game window created: 1470x956 borderless (requested 2560x1664 does not fit the display 1470x956)`;
   `self-test: windowed clamp rule ok (...)` covers the decision in `COD2ONLINE_SELFTEST=1`. Full text:
   `docs\FIXES.md` row 36.
+
+## Toujane benchmark (bench.cpp, FIXES row 37)
+
+`mod_bench::install()` registers the console commands (`cod2o_bench`, `cod2o_bench_record`,
+`cod2o_bench_record_stop`, `cod2o_bench_replay`) on `CL_Init`; with `COD2O_BENCH=1`, `COD2O_BENCH_RECORD` or
+`COD2O_BENCH_REPLAY` set it activates directly. The frame observer is `mod_framepacing::setFrameObserver`
+(same Present timing as `cod2o_fpslog`, present time from the `framepacing` Present hook) and the per-frame
+driver is `hooks::onFrame`; both are attached only after `activate()`.
+
+The fixed start (`sendFixedStart`): `sv_cheats` via the dvar API (both the `Dvar_FindVar` dvar and the game's
+own pointer at exe `0x01897DEC`), then one engine command per ~350 ms via `Cbuf_AddText`:
+`give enfield_scope_mp`, `give ammo`, `setviewpos 921 1646 216 0`; viewangles pitch 0 / yaw 0. `setviewpos`
+(`exe 0x00503730` -> `0x0051BAF0`) writes `gclient->ps.origin` and leaves `EF_TELEPORT_BIT` (`ps.eFlags` bit
+1, at `gclient+0xA0`) set; while that bit is on the client does not apply movement input, so the settle
+code clears it each frame after the teleport. The active weapon is verified against
+`0x00513B70("enfield_scope_mp")` (`0x005D9F80 + cur*0x2C`); the `give` command cannot replace an occupied
+primary slot, so the join menu must supply the Scoped Lee-Enfield (the `COD2O_TESTMENU=1` hook does; manual
+players pick it in the weapon menu and the log says `fixed start weapon check FAILED` otherwise).
+
+The scripted loop is `kPhases[]` (10 phases, 41000 ms; `+forward`/`+moveright`/`+moveleft`/`+back`/`+right`,
+`cl_yawspeed` 90/60/20, `toggleads`/`leaveads`, `+attack` events with `bench: shoot: ...` markers). Frame
+data goes to `g_phaseFrames`/`g_phasePresent`; phases end on accumulated wall time (41000 ms total, not a
+frame count). Output: `bench: phase <name>: ...`, `bench: summary: ...`, `bench: phase <name> pose ...`
+(vieworg/angles/fov/minfov/maxfov/yawrange prove move/turn/zoom/shoot), JSON `bench/bench-<tag>.json`
+(`version 1`, resolution, dvars incl. `r_swapInterval` + PresentationInterval requested/effective, total and
+per-phase stats) and per-frame CSV `bench/bench-<tag>.csv` (`t_ms,phase,frame_ms,present_ms`).
+
+Record/replay: `ensureInputHook` patches the `call CL_CreateCmd` at `0x00408BD5` (target `0x00408B00`) with a
+naked thunk; each `CL_CreateCmd` result is recorded (15 fields + `serverTime` delta, header
+`cod2o-bench-rec 1`, `map`, `start`, `frames`) to `bench/<tag>.rec`. Replay applies the recorded `buttons`,
+`angles`, `forwardmove`, `rightmove`, `b8/b9/b1a/b1b`, viewangles and `cmd->serverTime` (reconstructed from
+the recorded per-frame `serverTime` deltas) per frame and measures the whole run as one `replay` phase plus
+per-second lines; no OS input is used. Self-test (`mod_bench::selfTest`): phase table, stats math (1..100 ms
+sample: median/p95/p99/max/1% low/jitter/hitches), log/JSON formatting, rec line round-trip, and the
+`CL_CreateCmd` site. Tests: `-Mode bench` in `tests/run_background_test.ps1`. Full text: `docs/BENCH.md`.
 
 ## Log files (what to collect)
 

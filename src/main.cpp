@@ -73,6 +73,7 @@ static void modInit() {
     mod_connlog::install();
     mod_framepacing::install();
     mod_testmenu::install();   // COD2O_TESTMENU=1 only
+    mod_bench::install();      // COD2O_BENCH / COD2O_BENCH_RECORD / COD2O_BENCH_REPLAY only (bench.cpp)
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 
@@ -137,6 +138,7 @@ static void selfTest(HMODULE self) {
     mod_renderer::selfTest(paths::exeDir());
     mod_widescreen::selfTest(paths::exeDir());
     mod_framepacing::selfTest();
+    mod_bench::selfTest();
     mod_msvcrt_memset::selfTest();
     mod_wine_dep::selfTest();
     int failed = patch::failures() + unresolved;

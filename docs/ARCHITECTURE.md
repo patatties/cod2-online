@@ -240,9 +240,27 @@ name RVA and crashed with 0xC0000005 right after `vfs active` in Steam mode (the
 ## TwoFly game settings (launcher + prelauncher, fix 35)
 
 * `TWOFLY_COD2_SETTINGS` (env; TwoFly's macOS side, `twofly/macos/TwoFly.sh`, exports it for `CoD2Online.exe`): space-separated `dvar=value` pairs, first set `r_fullscreen=0 com_maxfps=0`. Parsed by `launcher/twoflysettings.h` in `launcher.cpp` and `prelauncher.cpp`: names `[a-z0-9_]+`, values `[A-Za-z0-9._]+` (no quotes, `+`, `;` or spaces); allow-list `r_fullscreen` and `com_maxfps`; unknown names and malformed pairs are logged (`twofly settings: ignored ...`) and ignored; a duplicate name keeps the last value. The text is never treated as a command line.
-* Launcher argument building (`run()` in `launcher.cpp`): `Quote(exe)` + payload args + `extra` (`+set fs_cdpath`) + user/prelauncher args (`pass`) +, for client starts only (`!sp`, not `IsDedicatedCmd`), `+set <name> <value>` for every accepted TwoFly setting, so they come last and win (CoD2 executes `+set` commands left to right). Dedicated servers and `--sp` never get them. Works for direct starts (TwoFly JOIN/HOST) and prelauncher sessions alike.
-* Prelauncher (`common.h`, `prelauncher.cpp`, `gamesettings.h`): `AppendFullscreenArgs` omits its `+set r_fullscreen 1` when TwoFly sets `r_fullscreen`; `StartSession` appends TwoFly's settings after all other prelauncher arguments of a client session (`AppendTwoFlyArgs`; dedicated starts excluded; the launcher appends them once more at the very end, so a new prelauncher also works with an older launcher); the SETTINGS tab shows overridden rows read-only with TwoFly's hint (`Borderless fullscreen (set by TwoFly on this Mac)`, `No frame-rate limit (set by TwoFly on this Mac)`) and refuses a new value. Without the variable nothing changes (same command line, same UI, no log lines).
-* Log: launcher `twofly settings: r_fullscreen=0 com_maxfps=0 appended to the game command line (after all other arguments)` and the `start (<mode> mode): ...` line with the settings at the end; prelauncher `twofly settings: r_fullscreen=0 com_maxfps=0 (set by TwoFly for this start)` and `twofly settings: ignored ...`.
+* Launcher argument building (`run()` in `launcher.cpp`): `Quote(exe)` + payload args + `extra` (`+set fs_cdpath`) + user/prelauncher args (`pass`) +, for client starts only (`!sp`, not `IsDedicatedCmd`), `+set <name> <value>` for every accepted TwoFly setting, so they come last and win (CoD2 executes `+set` commands left to right). Dedicated servers and `--sp` never get them. Works for direct starts (TwoFly JOIN/HOST) and prelauncher sessions alike. Exactly once: when the command line already ends with the same `+set <name> <value>` pairs (the prelauncher put them at the end of its session arguments), `twofly::ArgsEndWithSettings` in `twoflysettings.h` detects it and the launcher does not append a second copy (`twofly settings: r_fullscreen=0 com_maxfps=0 already at the end of the game arguments (prelauncher); not appended again`). Direct starts and sessions from prelaunchers before 0.3.10 still get them appended by the launcher (fix 36).
+* Prelauncher (`common.h`, `prelauncher.cpp`, `gamesettings.h`): `AppendFullscreenArgs` omits its `+set r_fullscreen 1` when TwoFly sets `r_fullscreen`; `StartSession` appends TwoFly's settings after all other prelauncher arguments of a client session (`AppendTwoFlyArgs`, which adds nothing when the arguments already end with the same pairs; dedicated starts excluded); the SETTINGS tab shows overridden rows read-only with TwoFly's hint (`Borderless fullscreen (set by TwoFly on this Mac)`, `No frame-rate limit (set by TwoFly on this Mac)`) and refuses a new value. Without the variable nothing changes (same command line, same UI, no log lines).
+* Log: launcher `twofly settings: r_fullscreen=0 com_maxfps=0 appended to the game command line (after all other arguments)` (or `... already at the end of the game arguments (prelauncher); not appended again` when the prelauncher already put them there) and the `start (<mode> mode): ...` line with the settings at the end; prelauncher `twofly settings: r_fullscreen=0 com_maxfps=0 (set by TwoFly for this start)` and `twofly settings: ignored ...`.
+
+## Windowed size clamp (renderer.cpp, fix 36)
+
+* On a Mac, TwoFly starts CoD2 with `r_fullscreen=0` (borderless windowed fullscreen). Wine's desktop is smaller than a
+  stale `r_mode` from the config can be (e.g. `r_mode "2560x1664"` on a 1470x956 Retina desktop after fullscreen
+  sessions): the renderer created a 2560x1664 windowed window with a 2560x1664 back buffer, macOS shrank only the window
+  and the picture was drawn in a small corner of it.
+* `createWindow` (the `R_CreateWindow` replacement, `src/mod/renderer.cpp`) now applies the pure rule
+  `planWindowed(reqW, reqH, monW, monH)` for windowed starts on the monitor the window position is on
+  (`GetMonitorInfoA(MonitorFromPoint(..., MONITOR_DEFAULTTONEAREST))`): a request that fits stays a normal window
+  (borderless when it equals the monitor, fix 8); a request wider or taller than the monitor is replaced by the
+  monitor rect (width, height, origin) and goes through the borderless `WS_POPUP` path. Those parms are the same ones
+  `R_CreateDevice` / `R_BuildPresentParms` and `R_SetVidInfo` use, so back buffer, client area, window, viewport and
+  vidConfig aspect all have the clamped size. The `r_mode` dvar is not rewritten (the clamp repeats on every start /
+  `vid_restart`). Fullscreen and the offscreen test mode (requested size, `(test mode)` log note) are unchanged.
+* Log: `game window created: 1470x956 borderless (requested 2560x1664 does not fit the display 1470x956)`;
+  `self-test: windowed clamp rule ok (...)` covers the decision in `COD2ONLINE_SELFTEST=1`. Full text:
+  `docs\FIXES.md` row 36.
 
 ## Log files (what to collect)
 

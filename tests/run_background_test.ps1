@@ -429,6 +429,7 @@ if (Want "selftest") {
     Check ($st.Log -match [regex]::Escape("CoD2Online v$version loaded")) "DLL loaded marker (v$version)"
     Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "all 364 Miles exports resolve"
     Check ($st.Log -match "self-test: Direct3DCreate9 import slot ok") "renderer DLL import slot"
+    Check ($st.Log -match "self-test: windowed clamp rule ok \(fits: normal window unchanged; equals display: borderless; larger: display size borderless\)") "windowed clamp rule: a request that fits stays a window, one larger than the display becomes the display size borderless"
     Check ($st.Log -match "wine: (not Wine|running under Wine \S+)") "Wine detection logged"
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
@@ -649,6 +650,11 @@ if (Want "launcher") {
     $m = Start-Mode $fake "+set r_fullscreen 1 +connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
     Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -match "\+set r_fullscreen 1 \+connect 127\.0\.0\.1:28960 \+set r_fullscreen 0 \+set com_maxfps 0$") "env set: settings appended after every other argument (after '+set r_fullscreen 1' too)"
     Check ($m.Log -match "twofly settings: r_fullscreen=0 com_maxfps=0 appended to the game command line \(after all other arguments\)" -and $m.Log -match "start \(steam mode\): .*\+set r_fullscreen 0 \+set com_maxfps 0") "env set: the appended settings are in the launcher log"
+    # a prelauncher session already ends with the same settings (AppendTwoFlyArgs): the launcher must not add a second copy
+    $m = Start-Mode $fake "+set r_fullscreen 1 +connect 127.0.0.1:28960 +set r_fullscreen 0 +set com_maxfps 0" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
+    $cmd = CmdLine $m.Args
+    Check ($m.Res -eq "exit:7" -and $cmd.EndsWith("+set r_fullscreen 1 +connect 127.0.0.1:28960 +set r_fullscreen 0 +set com_maxfps 0") -and ([regex]::Matches($cmd, [regex]::Escape("+set r_fullscreen 0")).Count -eq 1) -and ([regex]::Matches($cmd, [regex]::Escape("+set com_maxfps 0")).Count -eq 1)) "prelauncher session (settings already at the end): on the game command line once, not twice"
+    Check ($m.Log.Contains("twofly settings: r_fullscreen=0 com_maxfps=0 already at the end of the game arguments (prelauncher); not appended again") -and ([regex]::Matches($m.Log, [regex]::Escape("+set r_fullscreen 0 +set com_maxfps 0")).Count -eq 1)) "prelauncher session: launcher logs that it did not append a second copy, start line has the settings once"
     $m = Start-Mode $fake "+set dedicated 1 +map mp_toujane" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
     Check ($m.Res -eq "exit:7" -and (CmdLine $m.Args) -notmatch "twofly|r_fullscreen 0|com_maxfps" -and $m.Log -notmatch "appended to the game command line") "dedicated server (+set dedicated 1): TwoFly settings never appended"
     $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0;+quit r_gamma=2 r_fullscreen R_FULLSCREEN=0 r_fullscreen=0 com_maxfps=0" }
@@ -1100,8 +1106,10 @@ if (Want "prelauncher") {
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
         # TwoFly settings (env TWOFLY_COD2_SETTINGS): logged at start, unknown names logged and ignored, no forced r_fullscreen 1
         $t = Retry-Case "twofly" "0" 300 "" @{ TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0 com_maxfps=0" }
+        Check (([regex]::Matches($t.Runs[0], [regex]::Escape("+set r_fullscreen 0")).Count -eq 1) -and ([regex]::Matches($t.Runs[0], [regex]::Escape("+set com_maxfps 0")).Count -eq 1)) "TwoFly settings: the prelauncher's session arguments carry '+set r_fullscreen 0 +set com_maxfps 0' exactly once"
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Runs[0] -notmatch "r_fullscreen 1" -and $t.Runs[0] -match "\+set r_fullscreen 0 \+set com_maxfps 0$" -and
-               $t.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $t.Log -match "twofly settings: r_fullscreen=0 com_maxfps=0 \(set by TwoFly for this start\)") "TwoFly settings: logged, unknown ignored, client start carries '+set r_fullscreen 0 +set com_maxfps 0' instead of the forced r_fullscreen 1"
+               ([regex]::Matches($t.Runs[0], "\+set r_fullscreen 0").Count -eq 1) -and ([regex]::Matches($t.Runs[0], "\+set com_maxfps 0").Count -eq 1) -and
+               $t.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $t.Log -match "twofly settings: r_fullscreen=0 com_maxfps=0 \(set by TwoFly for this start\)") "TwoFly settings: logged, unknown ignored, client start carries '+set r_fullscreen 0 +set com_maxfps 0' once instead of the forced r_fullscreen 1"
         $t = Retry-Case "winecode" "C0000029,0" 300 "" @{ COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = "Software\CoD2OnlineSelftest\Wine" }
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 2 -and $t.Exits -eq "3221225513,0" -and $t.Log -match "retrying \(1/5\)") "under Wine another crash code in the start-up window (0xC0000029) is retried too"
         $t = Retry-Case "winecode-nowine" "C0000029" 300 "" @{}

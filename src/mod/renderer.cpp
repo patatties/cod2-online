@@ -1,6 +1,8 @@
 // Fixes inside gfx_d3d_mp_x86_s.dll (patched right after the DLL is loaded, before R_Init).
 //  - windowed mode allowed (r_fullscreen was read-only), borderless when the window size
-//    equals the monitor size, windows never created off-screen
+//    equals the monitor size, a windowed size larger than the monitor is clamped to the
+//    current display as a borderless window (stale r_mode on macOS/Wine), windows never
+//    created off-screen
 //  - lost-device recovery only on the main thread (alt-tab crash with r_smp_backend)
 //  - display mode list trimmed to the 256 entries the renderer can hold, so the native
 //    resolution of high-refresh monitors is not cut off
@@ -23,10 +25,33 @@ namespace mod_renderer {
 
 static uintptr_t g_gfx = 0;
 
+// What a windowed start does with its requested client size on a display of monW x monH:
+//  - the request fits and equals the display -> borderless popup at the monitor origin (as before);
+//  - the request fits but is smaller        -> normal window with a title bar (as before);
+//  - the request does NOT fit (wider or taller than the display: e.g. a stale r_mode "2560x1664" on a
+//    1470x956 Wine desktop on a MacBook Retina, where macOS shrinks only the window and the back buffer stays
+//    at 2560x1664 -> the picture is drawn in a small corner) -> the display's size as a borderless
+//    monitor-filling window. Client size, window, back buffer, viewport and vidConfig then all have the
+//    display's size (p is the same parms struct R_CreateDevice and R_SetVidInfo read afterwards).
+// Plain integers, so the self-test covers the decision without a monitor.
+struct WindowedPlan {
+    int width, height;
+    bool borderless;  // WS_POPUP at the monitor origin
+    bool clamped;     // requested size did not fit and was replaced by the display size
+};
+
+static WindowedPlan planWindowed(int reqW, int reqH, int monW, int monH) {
+    if (monW <= 0 || monH <= 0) return {reqW, reqH, false, false};  // no monitor info: leave the request alone
+    if (reqW > monW || reqH > monH) return {monW, monH, true, true};
+    if (reqW == monW && reqH == monH) return {reqW, reqH, true, false};
+    return {reqW, reqH, false, false};
+}
+
 // ================================================================ window creation
 // Replaces R_CreateWindow (gfx+0x12A80, parms in esi, returns bool in al). Same window
 // class/title/styles as the original, plus: borderless window when windowed at monitor
-// resolution, and saved positions outside every monitor are moved to the primary monitor.
+// resolution, a larger windowed request clamped to the display (borderless), and saved
+// positions outside every monitor are moved to the primary monitor.
 static bool __cdecl createWindow(gfx::WindowParms* p) {
     // The stock R_SetWndParms (gfx+0x12C50) always sets fullscreen = 1, whatever r_fullscreen says. The same parms
     // (esi) then go to the device creation, so setting the flag here also makes the D3D device windowed.
@@ -43,6 +68,9 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
         log_info("game window created: %dx%d offscreen at (%d, %d) (test mode)", p->width, p->height, p->x, p->y);
         return hwnd != NULL;
     }
+    const int reqW = p->width, reqH = p->height;
+    int monW = 0, monH = 0;
+    bool clamped = false;
     DWORD exStyle, style;
     if (p->fullscreen) {
         Com_Printf("Attempting %i x %i fullscreen with 32 bpp at %i hz\n", p->width, p->height, p->hz);
@@ -53,12 +81,29 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
         style = WS_CAPTION | WS_SYSMENU;
         POINT pt = {p->x, p->y};
         MONITORINFO mi = {sizeof(mi)};
-        if (GetMonitorInfoA(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi) &&
-            mi.rcMonitor.right - mi.rcMonitor.left == p->width && mi.rcMonitor.bottom - mi.rcMonitor.top == p->height) {
-            style = WS_POPUP;  // borderless "fullscreen window": instant alt-tab
-            p->x = mi.rcMonitor.left;
-            p->y = mi.rcMonitor.top;
-            Com_Printf("Attempting %i x %i borderless window at (%i, %i)\n", p->width, p->height, p->x, p->y);
+        if (GetMonitorInfoA(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+            monW = mi.rcMonitor.right - mi.rcMonitor.left;
+            monH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            WindowedPlan plan = planWindowed(reqW, reqH, monW, monH);
+            if (plan.clamped) {
+                // Windowed request larger than the display: use the current display mode/rect for the window and
+                // the back buffer, as a borderless monitor-filling window (no title bar, nothing for the OS to shrink).
+                p->width = plan.width;
+                p->height = plan.height;
+                p->x = mi.rcMonitor.left;
+                p->y = mi.rcMonitor.top;
+                style = WS_POPUP;
+                clamped = true;
+                Com_Printf("Attempting %i x %i borderless window at (%i, %i) (requested %i x %i does not fit the display)\n",
+                           p->width, p->height, p->x, p->y, reqW, reqH);
+            } else if (plan.borderless) {
+                style = WS_POPUP;  // borderless "fullscreen window": instant alt-tab
+                p->x = mi.rcMonitor.left;
+                p->y = mi.rcMonitor.top;
+                Com_Printf("Attempting %i x %i borderless window at (%i, %i)\n", p->width, p->height, p->x, p->y);
+            } else {
+                Com_Printf("Attempting %i x %i window at (%i, %i)\n", p->width, p->height, p->x, p->y);
+            }
         } else {
             Com_Printf("Attempting %i x %i window at (%i, %i)\n", p->width, p->height, p->x, p->y);
         }
@@ -89,8 +134,12 @@ static bool __cdecl createWindow(gfx::WindowParms* p) {
         return false;
     }
     Com_Printf("Game window successfully created.\n");
-    log_info("game window created: %dx%d %s", p->width, p->height,
-             p->fullscreen ? "fullscreen" : (style == WS_POPUP ? "borderless" : "windowed"));
+    if (clamped)
+        log_info("game window created: %dx%d borderless (requested %dx%d does not fit the display %dx%d)",
+                 p->width, p->height, reqW, reqH, monW, monH);
+    else
+        log_info("game window created: %dx%d %s", p->width, p->height,
+                 p->fullscreen ? "fullscreen" : (style == WS_POPUP ? "borderless" : "windowed"));
     return true;
 }
 
@@ -348,6 +397,31 @@ static void onGfxLoaded(HMODULE module) {
 void install() { hooks::onGfxLoaded(onGfxLoaded); }
 
 void selfTest(const char* gameDir) {
+    // Windowed size rule (planWindowed, no monitor needed): a request that fits stays a normal window (borderless
+    // when it equals the display); a request larger than the display is clamped to the display as a borderless
+    // window (the macOS/Wine case: stale r_mode 2560x1664 on a 1470x956 desktop).
+    const WindowedPlan stale = planWindowed(2560, 1664, 1470, 956);
+    const WindowedPlan exact = planWindowed(1470, 956, 1470, 956);
+    const WindowedPlan tiny = planWindowed(960, 600, 1470, 956);   // not "small": a Windows header macro
+    const WindowedPlan mid = planWindowed(1280, 800, 1470, 956);
+    const WindowedPlan tall = planWindowed(1280, 1200, 1470, 956);
+    const WindowedPlan wide = planWindowed(2560, 1440, 3440, 1440);
+    const WindowedPlan wideExact = planWindowed(3440, 1440, 3440, 1440);
+    const WindowedPlan noMonitor = planWindowed(2560, 1664, 0, 0);
+    bool clamp = stale.width == 1470 && stale.height == 956 && stale.borderless && stale.clamped &&
+                 exact.width == 1470 && exact.height == 956 && exact.borderless && !exact.clamped &&
+                 tiny.width == 960 && tiny.height == 600 && !tiny.borderless && !tiny.clamped &&
+                 mid.width == 1280 && mid.height == 800 && !mid.borderless && !mid.clamped &&
+                 tall.width == 1470 && tall.height == 956 && tall.borderless && tall.clamped &&
+                 wide.width == 2560 && wide.height == 1440 && !wide.borderless && !wide.clamped &&
+                 wideExact.width == 3440 && wideExact.height == 1440 && wideExact.borderless && !wideExact.clamped &&
+                 noMonitor.width == 2560 && noMonitor.height == 1664 && !noMonitor.borderless && !noMonitor.clamped;
+    if (clamp)
+        log_info("self-test: windowed clamp rule ok (fits: normal window unchanged; equals display: borderless; "
+                 "larger: display size borderless)");
+    else
+        log_error("self-test: windowed clamp rule wrong");
+
     char path[MAX_PATH];
     _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\gfx_d3d_mp_x86_s.dll", gameDir);
     HMODULE image = LoadLibraryExA(path, NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE);

@@ -61,7 +61,16 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
 `COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes"),
 start-up guard test fakes `COD2O_TEST_WINE`, `COD2O_TEST_WINE_REG`, `COD2O_TEST_CRASH_WINDOW_MS`, `COD2O_TEST_STARTUP_MS`, `COD2O_TEST_GAMELOG` (see "Start-up guard under Wine").
-`TWOFLY_COD2_SETTINGS` (set by TwoFly on macOS): game settings for this start, e.g. `r_fullscreen=0 com_maxfps=0`; allow-list `r_fullscreen` and `com_maxfps`, appended as `+set <name> <value>` after every other game argument for client starts (never dedicated servers or `--sp`). Without it nothing changes. See `docs\ARCHITECTURE.md` "TwoFly game settings".
+`TWOFLY_COD2_SETTINGS` (set by TwoFly on macOS): game settings for this start, e.g. `r_fullscreen=0 com_maxfps=0`; allow-list `r_fullscreen` and `com_maxfps`, appended as `+set <name> <value>` after every other game argument for client starts (never dedicated servers or `--sp`). Exactly once: when the prelauncher's session arguments already end with the same `+set` pairs the launcher skips its own append (`twofly settings: ... already at the end of the game arguments (prelauncher); not appended again`); direct starts and older prelaunchers still get them appended here (fix 36). Without it nothing changes. See `docs\ARCHITECTURE.md` "TwoFly game settings".
+
+## Windowed size clamp (fix 36)
+With `r_fullscreen 0` (TwoFly on macOS, or a player's own windowed start) a requested `r_mode` / `r_customMode` that is
+wider or taller than the monitor (e.g. a stale `r_mode "2560x1664"` on a 1470x956 Wine desktop) is clamped to the monitor
+rect: the game window becomes a borderless `WS_POPUP` window at the monitor origin with the monitor's width x height,
+and the D3D9 back buffer, viewport and aspect use that size too (no mini picture). A windowed size that fits stays a
+normal window (borderless when it equals the monitor); fullscreen is untouched. Log: `game window created: 1470x956
+borderless (requested 2560x1664 does not fit the display 1470x956)`. Details: `docs\FIXES.md` row 36, `docs\ARCHITECTURE.md`
+"Windowed size clamp".
 
 ## Start-up guard under Wine (launcher 0.3.3+)
 On a Mac (Wine 11.23 on Apple Silicon through Rosetta 2) a direct start (TwoFly host/join, the command line; anything that does

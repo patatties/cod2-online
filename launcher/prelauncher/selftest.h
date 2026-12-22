@@ -126,6 +126,21 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         check("twofly settings: client starts carry TwoFly's settings after their other arguments", tf.size() == 8 && tf[0] == L"+connect" && tf[1] == L"127.0.0.1:28960" &&
               tf[2] == L"+set" && tf[3] == L"r_fullscreen" && tf[4] == L"0" && tf[5] == L"+set" && tf[6] == L"com_maxfps" && tf[7] == L"0",
               tf.size() == 8 ? A(tf.back()) : Fmt("%zu args", tf.size()));
+        AppendTwoFlyArgs(tf);   // a second call must not add another copy
+        check("twofly settings: settings appended exactly once (a second append adds nothing)", tf.size() == 8 && tf[7] == L"0", Fmt("%zu args", tf.size()));
+        {
+            const std::vector<twofly::Setting> act = {{"r_fullscreen", "0"}, {"com_maxfps", "0"}};
+            std::vector<twofly::Setting> other = {{"r_fullscreen", "1"}, {"com_maxfps", "0"}};
+            check("twofly settings: settings already at the end of the arguments are recognised",
+                  twofly::ArgsEndWithSettings(L"+connect 1.2.3.4:28960 +set r_fullscreen 0 +set com_maxfps 0", act) &&
+                  twofly::ArgsEndWithSettings(L"+set r_fullscreen 0 +set com_maxfps 0", act) &&
+                  !twofly::ArgsEndWithSettings(L"+connect 1.2.3.4:28960 +set r_fullscreen 0", act) &&
+                  !twofly::ArgsEndWithSettings(L"+set r_fullscreen 0 +set com_maxfps 0 extra", act) &&
+                  !twofly::ArgsEndWithSettings(L"x+set r_fullscreen 0 +set com_maxfps 0", act) &&
+                  !twofly::ArgsEndWithSettings(L"+set r_fullscreen 0 +set com_maxfps 0", other) &&
+                  !twofly::ArgsEndWithSettings(L"", act),
+                  "tail cases");
+        }
         check("twofly settings: SETTINGS rows are read-only with TwoFly's hint",
               gamesettings::Hint("r_fullscreen") == "Borderless fullscreen (set by TwoFly on this Mac)" && gamesettings::Hint("com_maxfps") == "No frame-rate limit (set by TwoFly on this Mac)" &&
               gamesettings::TypeOf("r_fullscreen", "0") == gamesettings::Type::ReadOnly && gamesettings::TypeOf("com_maxfps", "85") == gamesettings::Type::ReadOnly &&

@@ -6,6 +6,9 @@ Games/CoD2 Online next to this folder.
 
 - In TwoFly on the Mac, press PLAY on the Call of Duty 2 Online card as usual.
 - The first PLAY downloads the runtime once (about 115 MB).
+- The first time, macOS asks whether "wine" may access files managed by OneDrive: choose Allow
+  (Wine reads the game from the shared folder). If you chose Don't Allow: System Settings >
+  Privacy & Security > Files & Folders > wine, then press PLAY again.
 - Settings, saves and your CD key are the same as before (My Games/CoD2-Online).
 - Same game, protocol and ports as on Windows, so LAN games with Windows players stay the same.
 - On an Intel Mac or an older macOS, TwoFly keeps starting the game the usual way.

@@ -17,7 +17,8 @@
   "exe": "../../Games/CoD2 Online/CoD2Online.exe",
   "args": [],
   "env": {
-    "TWOFLY_MAC": "1"
+    "TWOFLY_MAC": "1",
+    "MTLD3D_CONFIG": "present.maxFrameLatency=1"
   },
   "settings": {
     "env": "TWOFLY_COD2_SETTINGS",

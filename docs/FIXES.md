@@ -52,6 +52,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 35 | On a Mac (Wine 11.23, DXVK 1.10.3, MoltenVK 1.4.2, Rosetta 2, Apple M4) a fresh `My Games\CoD2-Online` (wiped profile) starts exclusive fullscreen at 3440x1440 with stock dvars (`r_fullscreen 1`, `com_maxfps 85`, `r_displayRefresh "60 Hz"` on a 100 Hz panel): 58-63 fps in game, present avg 10-12 ms, 1% low ~4 fps, spikes 225-590 ms, the window starts minimized and the panel is switched to 60 Hz. The same 3440x1440 as a borderless window runs ~120 fps avg (1% low ~58, present avg 5.3-6.7 ms, max frame 14-18 ms) and vsync on works (60.0 fps tight). On a Mac under Wine the exclusive-fullscreen path (display mode switch / flips) is the problem; Mac-optimal settings must not live only in My Games (a fresh or other Mac, or a wiped My Games, must still play optimally), and resolution is excluded (it changes with the display) | Launcher 0.3.4 + prelauncher 0.3.10 accept TwoFly's settings from the environment variable `TWOFLY_COD2_SETTINGS` (space-separated `dvar=value` pairs, contract with TwoFly's `macos/TwoFly.sh`; first set `r_fullscreen=0 com_maxfps=0`). Strict parse and allow-list (`r_fullscreen`, `com_maxfps` only; names `[a-z0-9_]+`, values `[A-Za-z0-9._]+`, never a command line; unknown names and malformed pairs logged and ignored). The launcher appends `+set <dvar> <value>` after every other game argument for client starts on both paths (direct starts and prelauncher sessions, also after an older prelauncher's `+set r_fullscreen 1`), never for dedicated servers (`+set dedicated 1\|2`) or `--sp`. The prelauncher no longer adds `+set r_fullscreen 1` when TwoFly sets `r_fullscreen`, passes TwoFly's settings at the end of every client session's arguments, and its SETTINGS tab shows those rows read-only with TwoFly's hint and refuses a new value. Without the variable (Windows) nothing changes: same command line, same settings UI, no new log lines | `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/gamesettings.h`, `launcher/prelauncher/prelauncher.cpp`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac measurements 2026-12-21/22 (mod 0.2.23, TwoFly 0.4.22; `work\notes\cod2-mac-optimal-settings.md`); Peter 2026-12-22 |
 | 36 | Windowed play (`r_fullscreen 0`, e.g. TwoFly's settings on macOS) with a stale `r_mode` from the config: on Peter's MacBook Air M4 Retina (Wine desktop/adapter 1470x956 60 Hz) `config_mp.cfg` still had `r_mode "2560x1664"` (from fullscreen sessions on that display / an external 3440x1440 monitor). CoD2 created a 2560x1664 windowed window with a 2560x1664 back buffer; macOS shrank only the window to the 1470x956 desktop (title bar added), the 3D image was drawn in the top-left ~58% x 63% rectangle (a mini picture) and the rest was clear colour while the HUD was spread over the whole window. With the external 3440x1440 monitor it worked (r_mode matched the desktop). Also the game command line carried `+set r_fullscreen 0 +set com_maxfps 0` twice (prelauncher and launcher both appended them): `Com_Init command line: +set r_fullscreen 0 +set com_maxfps 0 +set r_fullscreen 0 +set com_maxfps 0` | `R_CreateWindow` (`src/mod/renderer.cpp`) clamps a windowed request that does not fit the monitor: a pure rule (`planWindowed`) compares the requested client size with the monitor rect of the monitor the window is on (`GetMonitorInfoA` of `MonitorFromPoint`, 1470x956 here). If the request is wider or taller than the monitor, `p->width`/`p->height` become the monitor size, `p->x`/`p->y` the monitor origin and the existing borderless `WS_POPUP` path is used; the same parms go on to `R_CreateDevice` / `R_BuildPresentParms` and `R_SetVidInfo`, so back buffer, client, window, viewport and aspect all use the clamped size. A windowed request that fits stays a normal window as before (borderless when equal to the monitor); fullscreen and the offscreen test mode (`game window created: ... offscreen ... (test mode)`) are untouched. Log: `game window created: 1470x956 borderless (requested 2560x1664 does not fit the display 1470x956)`, then `aspect ratio: 1470x956 -> 1.5377 (...)`. TwoFly settings are appended exactly once: `twofly::ArgsEndWithSettings` detects the pair sequence the prelauncher put at the end of its session arguments and the launcher then logs `twofly settings: ... already at the end of the game arguments (prelauncher); not appended again` instead of appending a second copy; direct starts and older prelaunchers still get them appended once by the launcher | `src/mod/renderer.cpp`, `launcher/twoflysettings.h`, `launcher/launcher.cpp`, `launcher/prelauncher/common.h`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1` | Mac log + screenshot 2026-12-22 (mod 0.2.24, TwoFly 0.4.24); own analysis |
 | 37 | Frame tears / low fps on higher resolutions and jitter while moving and turning could not be weighed against a repeatable measurement (Peter, 2026-12-22): a Toujane benchmark with recording of his own play; then (Peter, 2026-12-22) "recordstart peter1 en recordstop. Meer niet." and a replay that holds at any frame rate (he records at 60 Hz with vsync, replays run at 100-800 fps) | `src/mod/bench.cpp`: the only console commands are `recordstart [name]` and `recordstop`. `recordstart` in the main menu starts the player's own record server (g_gametype tdm through the dvar API, put back once the server runs; `devmap mp_toujane` = the engine's own cheats-on map command; not advertised as a Steam lobby), answers the join menus (allies, Scoped Lee-Enfield; `testmenu.cpp` start()), applies the fixed start and records the client's own usercmd stream (CL_CreateCmd call-site hook) with an on-screen line `Recording <name> - type recordstop to finish` (iprintlnbold path); on the record server again it records anew from the fixed start; on someone else's server, while hosting with other players or in a normal match it refuses and changes nothing. Names letters/digits/-/_ (default rec-YYYYMMDD-HHMMSS), an existing bench/<name>.rec gets -2, -3. `recordstop` writes bench/<name>.rec (version 2: duration, attack presses, shots from the ammo count, end pose) and prints `Saved <name> (N s, N frames) to Documents/My Games/CoD2-Online/bench`; the player stays in the game. The scripted 41 s loop (idle, walk, strafe, turn, walkturn, zoom, shoot, walkback, walkturn2; per-phase fps/1% low/percentiles/present/jitter/hitches in log, JSON, CSV) and replays run only from the environment (`COD2O_BENCH`, `COD2O_BENCH_TAG`, `COD2O_BENCH_QUIT`, `COD2O_BENCH_SETTLE_MS`, `COD2O_BENCH_SHOTS`, `COD2O_BENCH_REPLAY`, `COD2O_BENCH_REPLAY_LOOPS`, `COD2O_BENCH_RECORD`, `COD2O_BENCH_RECORD_SECONDS`). Replays are time-based: the engine's own `serverTime` is kept, the input in effect at that time of the recording is applied (movement/held buttons from the covering frame, view and usercmd angles interpolated the short way round, every recorded press exactly once, holds for their recorded length, frames with the same serverTime repeat the last input), and a summary compares duration, attack presses, shots and end pose with the recording. Fixed start (`give enfield_scope_mp`, `give ammo`, `setviewpos 921 1646 216 0`, view angles held at the start angles from before the teleport so delta_angles is the same in every run, `EF_TELEPORT_BIT` cleared) only on the listen server of this game with nobody else on it, on mp_toujane; on a plain `map` server sv_cheats is on for the fixed start only and restored right after. docs/BENCH.md; tests -Mode bench (record at 60 fps, replays at 0 and 125), -Mode recordstart, self-test | `src/mod/bench.cpp`, `src/mod/testmenu.cpp`, `src/mod/steam.cpp`, `src/core/log.cpp`, `src/game/cod2.h`, `src/mod/framepacing.cpp`, `src/mod/mod.h`, `src/main.cpp`, `build.bat`, `tests/run_background_test.ps1`, `docs/BENCH.md` | own analysis (setviewpos 0x00503730 / 0x0051BAF0, SetClientViewAngle 0x004FDA90, CL_CreateCmd 0x00408BD5, give 0x00501970 / BG_GetWeaponIndexForName 0x00513B70, SV_Map_f devmap 0x00451B60, SV_Status_f 0x00452520, SV_UserMove 0x004562D6, SV_SendServerCommand 0x0045A670 / iprintlnbold 0x00504B30, getammocount 0x00505370) |
+| 38 | On a Mac (MacBook Air M4, Rosetta 2, Wine 11.23, DXVK 1.10.3) the Toujane bench runs about 105 fps with 36% of the frames over 10 ms (Peter's fixed 100 Hz panel), at any resolution; one thread, the game's main thread, is at ~100% CPU inside CoD2's own 32-bit code (CoD2MP_s_retail.exe ~50-70%, gfx_d3d_mp_x86_s.dll ~20-45% of its samples), and no Wine/DXVK/MoltenVK/dvar setting changes that (sweep of 2026-12-22). Rosetta 2 translates integer and SSE code to native code but emulates x87 floating point, and CoD2 (MSVC 7.1) does all its float math with x87 | `src/mod/ssecull.cpp`: the renderer's five box/polygon-vs-plane culling tests in gfx_d3d_mp_x86_s.dll (RVAs 0x6300, 0x64B0, 0x65C0, 0x7E10, 0x27930; frustum, portal/occluder and shadow planes; the hottest renderer functions in the Mac profiles) are replaced by SSE versions with exactly the same results (same single-precision operations in the same order at the game's 24-bit x87 precision; a self-test runs the original x87 code against them, `COD2O_SSECULL_VERIFY=1` compares every call in a running game). On by default under Wine, off on Windows (unchanged); `COD2O_SSECULL=0` turns it off, `=1` on. Diagnosis tools: `COD2O_PROFILE_MS` and `COD2O_PROFILE_DUMP=1` (per-sample CSV with return addresses and FPU control words for a function-level analysis), see "SSE culling under Wine" and "Main-thread profiler" | `src/mod/ssecull.cpp`, `src/mod/profiler.cpp` | own |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -206,6 +207,19 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   `ntdll.dll`, so waiting, file I/O and 64-bit driver code all end up there. Code outside any module is a bare `0x`
   address (module `?`).
 * The last, incomplete window before the game exits is not logged.
+* `COD2O_PROFILE_MS=<1..1000>` (only with `COD2O_PROFILE=1`): sample every N ms instead of 20 (the log lines stay
+  per 10 s); the start line then reads `profile: sampler started, main thread tid <tid> (interval <N> ms,
+  COD2O_PROFILE_MS)`. An invalid value logs `profile: COD2O_PROFILE_MS ignored (1..1000 ms), sampling every 20 ms`.
+* `COD2O_PROFILE_DUMP=1` (only with `COD2O_PROFILE=1`): also writes every sample to
+  `<home>\profile\profile-<tag>.csv` (tag = `COD2O_BENCH_TAG`, else the local start time) for an offline,
+  function-level analysis. Lines: `# ...` header (version, mod version, interval, start time, main thread, stack
+  range); `m,<base>,<size>,<module>` the loaded modules (again whenever the list changes);
+  `f,<t_ms>,<x87 control word>,<mxcsr>` the main thread's FPU control words (first sample, then on change; 007F =
+  24-bit x87 precision); `s,<t_ms>,<client state>,<eip>[,<ret>...]` one sample with up to 12 stack values that look
+  like return addresses (inside a module, right after a call instruction; innermost first; may contain a stale
+  value). Written in blocks (at least once a second) and at exit; log: `profile dump: writing every sample to
+  <file> (...)` once and `profile dump: <n> samples written (<file>)` per 10 s window. The main thread is only
+  suspended for the register read and one copy of up to 2 KB of its stack; everything else runs after the resume.
 * Test: `tests\run_background_test.ps1 -Mode profile`.
 
 ## Test hook: auto-start into gameplay (`COD2O_TESTMENU=1`, fix 32)
@@ -445,6 +459,56 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   (expected: borderless 1470x956 fullscreen window, picture and HUD filling the whole screen). Background tests run the
   game only in the offscreen test mode (which keeps the requested size by design), so the real windowed clamp path is
   covered by the pure self-test case and the code path, not by a Windows run with a visible window.
+
+## SSE culling under Wine (fix 38)
+
+* Why: on a Mac the game's main thread is the bottleneck (one core at ~100%, the rest idle) and it runs CoD2's own
+  32-bit code through Rosetta 2. Rosetta translates integer and SSE instructions to native ARM code, but x87
+  floating point is emulated and costs many times more. CoD2 is built with MSVC 7.1 and uses x87 for all float
+  math (exe: 45875 x87 vs 327 SSE instructions; gfx DLL: 22619 vs 659). A per-sample profile of the Toujane bench
+  on Windows (`COD2O_PROFILE_DUMP=1`), weighted with the x87 share of each function, and the Mac profiles point at
+  the same functions; the renderer's culling tests are the hottest renderer code there.
+* What: five functions in `gfx_d3d_mp_x86_s.dll` are replaced through a 5-byte `jmp` at their entry (the
+  originals stay callable through trampolines):
+  * `0x6300` and `0x64B0`: an AABB (6 floats) against the view-frustum planes (p-vertex picked per axis by the
+    plane's byte offsets, `dot <= 0` = outside) and then against the occluder/portal plane sets; they update the
+    per-plane marker byte (0xFF, or the level for planes the box is fully behind) exactly like the original.
+  * `0x65C0`: the n-vertex test (`dot >= 0` -> the children skip that plane) plus the occluder-set level check.
+  * `0x7E10`: all points of a polygon behind one of the planes -> culled.
+  * `0x27930`: an AABB against the 5 shadow-volume planes.
+* Same results: the C++ versions do the same single-precision multiplies and adds in the same order and the same
+  compares (NaN included) as the x87 code. The main thread's x87 control word is 0x007F (24-bit precision) on
+  Windows from start-up (profile dump `f,` lines); at 24-bit precision an x87 add/multiply of floats rounds exactly
+  like the SSE instruction. Render-only: these functions only decide what is drawn; no game logic, movement,
+  prediction or server code uses them.
+* Default: on under Wine (`ntdll!wine_get_version` present), off on Windows (Windows behaviour unchanged).
+  `COD2O_SSECULL=0` = off (A/B baseline, opt-out), `COD2O_SSECULL=1` = on (also on Windows).
+  `COD2O_SSECULL_VERIFY=1` (tests; implies on): every call also runs the original x87 function on the same input
+  (with the plane arrays saved and restored) and compares the result and every marker byte; the game keeps the
+  original's result. Log every 10 s: `ssecull verify: <calls> calls (0x6300 <n>, 0x64B0 <n>, 0x65C0 <n>, 0x7E10
+  <n>, 0x27930 <n>), <n> differ`; the first 10 differences each get an error line.
+* Safety: before patching, the five entry sequences and seven loop-body byte sequences must match the 1.3 DLL;
+  otherwise nothing is changed and `ssecull: <n> code site(s) of gfx_d3d_mp_x86_s.dll differ, culling left
+  unchanged` is logged.
+* Log: `ssecull: on (5 culling functions use SSE instead of x87; Wine default)` (or `COD2O_SSECULL=1` /
+  `COD2O_SSECULL_VERIFY=1`), `ssecull: off (Windows default, COD2O_SSECULL=1 turns it on; the renderer's culling
+  tests stay x87)`, `ssecull: off (COD2O_SSECULL=0; ...)`.
+* Measured on Windows (RTX 4070 PC, offscreen Toujane bench, `COD2O_PROFILE_MS=2`, `COD2O_PROFILE_DUMP=1`): the
+  five functions take 3.9% (1920x1080) to 9.1% (3440x1440) of the busy main-thread samples with x87; with
+  `COD2O_SSECULL=1` they are gone from the profile and the SSE code takes about 0.6x their native time. In-game
+  verify runs at 1920x1080, 2560x1080 and 3440x1440: about 100 million calls per run, 0 differ. Back-buffer
+  screenshots x87 vs SSE differ in the same range as two x87 runs or two SSE runs among themselves (0.05-6.4% vs
+  0.1-5.5% of the pixels by more than 32 levels at 1920x1080; the bench is time-based, not frame-exact). Frame
+  rates on Windows: within run-to-run noise (x87 is native there).
+* Expected on a Mac: the Windows profile weighted with the x87 cost predicts these functions at 10-16% of the
+  main thread under Rosetta, so up to about 10-18% more frames per second when the main thread is the limit.
+  A/B: the same bench twice with `COD2O_SSECULL=0` and without it (plus `COD2O_PROFILE=1`): compare `bench:
+  summary` (avg fps, frames over 10 ms) and the `gfx_d3d_mp_x86_s.dll` share in `profile modules:`; one run with
+  `COD2O_SSECULL_VERIFY=1` must log `0 differ`, and a `COD2O_PROFILE_DUMP=1` run shows the x87 control word
+  under Wine (`f,` lines; 007F expected).
+* Test: `tests\run_background_test.ps1 -Mode selftest` (rule; equivalence of the five SSE functions with the
+  original x87 code, the DLL mapped without running it, 20000 cases incl. exact-zero and few-ulp dots) and
+  `-Mode fpslog` (verify in a real match, 0 differ; off by default on Windows).
 
 ## Statelessness (home folder)
 

@@ -441,6 +441,9 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
     Check ($st.Log -match "self-test: DEP keep rule ok \(Wine: on by default, off with COD2O_DEP_KEEP=0; Windows: untouched\)") "DEP keep rule: on under Wine by default, skipped with COD2O_DEP_KEEP=0, untouched on Windows"
     Check ($st.Log -match "self-test: ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve \(DEP keep under Wine\)") "ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve with GetProcAddress (not imported)"
+    Check ($st.Log -match "self-test: ssecull rule ok \(Wine: on by default, off with COD2O_SSECULL=0; Windows: off unless COD2O_SSECULL=1; COD2O_SSECULL_VERIFY=1 on\)") "SSE culling rule: on under Wine by default, off with COD2O_SSECULL=0; on Windows off unless COD2O_SSECULL=1"
+    Check ($st.Log -match "self-test: ssecull equivalence ok \(x87 vs SSE at 24-bit x87 precision, 20000 cases: 0x6300 [1-9]\d*/4000 culled, 0x64B0 [1-9]\d*/4000, 0x65C0 [1-9]\d*/4000, 0x7E10 [1-9]\d*/4000, 0x27930 [1-9]\d*/4000; results and marker bytes identical; sensitivity: [1-9]\d* cases differ at 53-bit precision\)") "SSE culling: the 5 SSE functions return the same result and write the same marker bytes as the original x87 code (gfx DLL mapped, not run) on 20000 cases incl. exact-zero and few-ulp dots; the cases are sensitive (some differ at 53-bit precision)"
+    Check ($st.Log -notmatch "self-test: ssecull[^\r\n]*(wrong|differs|cannot)") "no SSE culling self-test failure"
     Check ($st.Log -notmatch "\] dep:") "no dep: line on Windows (the DEP call and its log are Wine only)"
     Check ($st.Log -match "self-test: own memset ok \(rep stos, 4-byte stores and SSE2 16-byte stores: sizes 0-64 B and odd sizes to 384 B, offsets 0-31, all 256 byte values, 4 MB \+ 37 B\)") "own memset (the COD2O_MSVCRT_MEMSET redirect targets: rep stos, 4-byte and SSE2 16-byte stores) fills correctly"
     Check ($st.Log -match "self-test: own memset counters ok \(\d+ calls, \d+ bytes, top 6 sizes, 0 other; 33 B x807, 4194341 B x3\)") "memset call/byte counters and size table match the self-test fills (33 B x807, 4 MB + 37 B x3)"
@@ -1497,13 +1500,14 @@ elseif (Want "fpslog") {
 
     # Commands come in through rcon, not "+wait N +exec cod2o_test.cfg": a waiting cfg blocks the command buffer the
     # hook's menu responses go through.
-    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3"
+    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3 + COD2O_SSECULL_VERIFY=1"
     $mapArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 100 +set cod2o_fpslog 2 +set net_port 28975 +set rcon_password cod2otest +map mp_toujane"
-    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3"; COD2O_SSECULL_VERIFY = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
     Check (Wait-GameLog $s "testmenu: in game \(spawned\)" 60) "reached in-game (spawned)"
     Send-Rcon 28975 "cod2otest" "cod2o_menus"
     Send-Rcon 28975 "cod2otest" "cod2o_screenshot testmenu_spawned"
     Check (Wait-GameLog $s "profile: \d+ s, \d+ samples:" 20) "profiler window line (COD2O_PROFILE=1)"
+    Check (Wait-GameLog $s "ssecull verify: [1-9]\d* calls \(0x6300 [1-9]\d*, 0x64B0 \d+, 0x65C0 \d+, 0x7E10 \d+, 0x27930 \d+\), 0 differ" 25) "SSE culling verified in a real game: every call of the 5 culling functions also ran the original x87 code, 0 differ (COD2O_SSECULL_VERIFY=1)"
     Start-Sleep -Seconds 3   # the hook must stay quiet from here on
     Send-Rcon 28975 "cod2otest" "cod2o_menus"
     Send-Rcon 28975 "cod2otest" "quit"
@@ -1517,7 +1521,9 @@ elseif (Want "fpslog") {
     Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 640 * 480) "back-buffer screenshot testmenu_spawned.bmp"
     Check ($r.Log -match "memset: redirected msvcrt\.dll\+0x[0-9A-F]+ \(was [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2} [0-9A-F]{2}\) to the mod's own implementation \(SSE2 16-byte stores, COD2O_MSVCRT_MEMSET=3\)") "msvcrt!memset redirected to the SSE2 16-byte store variant in a real game run (COD2O_MSVCRT_MEMSET=3)"
     Check ($r.Log -match "memset: \d+ s, [1-9]\d* calls, [\d.]+ MB zeroed, \d+ ms inside; top: \d+ B x[1-9]\d*") "memset statistics line in a real game run (10 s timer: calls, MB zeroed, ms inside, top sizes)"
-    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|\] memset:|error" })
+    Check ($r.Log -match "ssecull: on \(5 culling functions use SSE instead of x87; COD2O_SSECULL_VERIFY=1\), verify: every call is compared with the original x87 function") "SSE culling installed in verify mode (COD2O_SSECULL_VERIFY=1)"
+    Check ($r.Log -notmatch "ssecull verify: [^\r\n]*(differs|, [1-9]\d* differ)") "no x87/SSE culling difference in any verify line"
+    Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|\] memset:|\] ssecull|error" })
 
     Write-Host "== fpslog: +map mp_toujane without COD2O_TESTMENU (hook must stay off)"
     $s = Invoke-Game "home-testmenu-off" $mapArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
@@ -1528,6 +1534,7 @@ elseif (Want "fpslog") {
     $r = Complete-Game $s 20
     Check ($r.Result -eq "exit:0") "game quit by itself ($($r.Result))"
     Check ($r.Log -notmatch "\] testmenu:") "no testmenu lines when COD2O_TESTMENU is not set"
+    Check ($r.Log -match "ssecull: off \(Windows default, COD2O_SSECULL=1 turns it on; the renderer's culling tests stay x87\)" -and $r.Log -notmatch "ssecull: on") "SSE culling off by default on Windows (renderer untouched)"
     Check ($r.Log -match "cod2o_menus: 1 open \[serverinfo_dm\]") "still in the server info menu"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "cod2o_menus|connect: in game|error" })
 }
@@ -1790,8 +1797,21 @@ elseif (Want "profile") {
     Write-Host "== profile: COD2O_PROFILE not set"
     $r = Invoke-Game "home-profileoff" $gameArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
     Check ($r.Result -eq "exit:0" -and $r.Log -match "patching done") "game ran the script and quit by itself ($($r.Result))"
-    Check ($r.Log -notmatch "profile( total| modules| top ctx)?:") "no profiler lines"
+    Check ($r.Log -notmatch "profile( total| modules| top ctx| dump)?:") "no profiler lines"
     Check ($r.Log -notmatch "memset: ") "no memset lines without COD2O_MSVCRT_MEMSET"
+    Check (-not (Test-Path (Join-Path $r.Home "profile"))) "no profile folder without COD2O_PROFILE"
+
+    Write-Host "== profile: COD2O_PROFILE=1 + COD2O_PROFILE_MS=5 + COD2O_PROFILE_DUMP=1 (per-sample CSV)"
+    $r = Invoke-Game "home-profiledump" $gameArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_PROFILE = "1"; COD2O_PROFILE_MS = "5"; COD2O_PROFILE_DUMP = "1"; COD2O_BENCH_TAG = "dumptest" } "cod2otest" 7 $null "wait 100`r`ncod2o_teststall 12`r`nwait 30`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Result -eq "exit:0") "game ran the script and quit by itself ($($r.Result))"
+    Check ($r.Log -match "profile: sampler started, main thread tid \d+ \(interval 5 ms, COD2O_PROFILE_MS\)") "sampler at 5 ms (COD2O_PROFILE_MS=5)"
+    Check ($r.Log -match "profile dump: writing every sample to .+\\profile\\profile-dumptest\.csv \(interval 5 ms, up to 12 return addresses per sample\)" -and $r.Log -match "profile dump: [1-9]\d* samples written") "dump announced in the log, sample count per window"
+    $csv = Join-Path $r.Home "profile\profile-dumptest.csv"
+    $lines = if (Test-Path $csv) { @(Get-Content $csv) } else { @() }
+    $samples = @($lines | Where-Object { $_ -match "^s,\d+,-?\d+,[0-9A-F]+(,[0-9A-F]+){0,12}$" }).Count
+    $hasExe = @($lines | Where-Object { $_ -match "^m,00400000,[0-9A-F]{8},CoD2MP_s_retail\.exe$" }).Count -gt 0
+    $hasFpu = @($lines | Where-Object { $_ -match "^f,\d+,[0-9A-F]{4},[0-9A-F]{8}$" }).Count -gt 0
+    Check ($lines.Count -gt 0 -and $lines[0] -eq "# cod2o-profile-dump 1" -and $hasExe -and $hasFpu -and $samples -ge 1000) "profile-dumptest.csv: header, module list, FPU control words and $samples sample lines (>= 1000 at 5 ms)"
 }
 
 # LAN browser + direct IP connect, per mode: a dedicated server (invisible desktop) on 28962 (the stock "Local" source

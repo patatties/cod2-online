@@ -296,3 +296,12 @@ resting height differs a fraction of a unit with the frame rate).
 Not verified: a Mac/Wine run, Peter's own recording (the tests record no input or the scripted loop), a live
 refusal on someone else's server or with other players on the server (connecting to another server needs a CD
 key the test machine does not have; the self-test covers those rules).
+
+## Function-level profile of a run
+
+Add `COD2O_PROFILE=1 COD2O_PROFILE_MS=2 COD2O_PROFILE_DUMP=1` to any run above: every main-thread sample (address,
+up to 12 return addresses, x87/SSE control words) goes to `<home>\profile\profile-<COD2O_BENCH_TAG>.csv` next to the
+usual `profile:` lines; the format is in docs/FIXES.md "Main-thread profiler". The `bench: phase` lines in
+`cod2online.log` give the time span of each phase (`t_ms` in the CSV counts from the sampler start, logged as
+`profile: sampler started`). A/B of the SSE culling (fix 38) on a Mac: the same run with `COD2O_SSECULL=0` and
+without it.

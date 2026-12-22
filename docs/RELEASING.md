@@ -12,10 +12,13 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 | `CoD2Online-Prelauncher.exe` | the prelauncher (our own exe, `launcher\prelauncher`); `manifest.json` names it under `prelauncher` (file, version, size, SHA-256). Prelaunchers update themselves from it (docs\PRELAUNCHER.md). Must contain the Discord webhook: `secrets\discord_webhook.txt` present at build time (`build.bat` warns if not). |
 | `CoD2Online-Launcher.exe` | the bare launcher stub (`build\launcher\launcher.exe`, no payload); `manifest.json` names it under `launcher`. Every `CoD2Online.exe` (launcher 0.2.2+) rebuilds itself around it when it is newer (docs\LAUNCHER.md "Launcher self-update"). A launcher change: bump `launcher\version.h`. |
 | `twofly.json` | the TwoFly manifest (id, title, type, version, entry, update, save_dir, multiplayer). Kept in the repo root (`twofly.json`) and uploaded with every release, like `checksums.txt`. |
-| `twofly-mac.json` | the GamesMac package manifest for TwoFly on a Mac (a copy of `mac\GamesMac\CoD2 Online\twofly.json`, see "GamesMac package" below). Uploaded with every release. |
-| `checksums.txt` | `<sha256> *<asset>` (lowercase hex), one line per other asset. TwoFly for Mac uses only a `twofly-mac.json` that is listed here with its SHA-256. |
+| `twofly-mac.json` | the manifest of the Mac app `Call of Duty 2.app` (a copy of `mac\app\twofly.json`, see "Mac app" below); the app and TwoFly for Mac read it. Uploaded with every release. |
+| `cod2-mac-launcher.sh` | the Mac app's launcher (`mac\app\launcher.sh`); installed apps take a newer one from here (see "Mac app"). Uploaded with every release. |
+| `CoD2Online-mac-app.zip` | `Call of Duty 2.app` without the game's icon (`mac\app\build.py`): our own files only. Uploaded with every release. |
+| `checksums.txt` | `<sha256> *<asset>` (lowercase hex), one line per other asset. The Mac app and TwoFly for Mac use `twofly-mac.json` and `cod2-mac-launcher.sh` only when they are listed here with their SHA-256. |
 
-Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (+ `CoD2Online.bin*`, game inside).
+Never in a release: any Activision file, `steam_api.dll`, `mss32_orig.dll`, the private `CoD2Online.exe` (+ `CoD2Online.bin*`, game inside),
+an app icon made from the game's exe (`AppIcon.icns`).
 Never an iwd or a (stock or edited) menu: those are Activision-derived; the launcher builds `zz_cod2online.iwd` itself.
 The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest, whatever it says.
 
@@ -26,15 +29,18 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    It refuses to run if `mss32.dll` does not contain the VERSION string (stale build) or if a file is missing.
 4. Test offline first: `powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -Mode update` and `-Mode prelauncher`.
    A new prelauncher version: bump `launcher\prelauncher\version.h` (the manifest takes the version from the exe).
-   The Mac package: `powershell -ExecutionPolicy Bypass -File tests\macpkg_test.ps1` (with `-Download` when its runtime pin changed).
+   The Mac app: `powershell -ExecutionPolicy Bypass -File tests\macpkg_test.ps1` (with `-Download` when its runtime pin changed).
 5. Tag and release (the tag must equal the manifest version, `v` + VERSION; /releases/latest ignores drafts and pre-releases):
    ```
    git tag v0.2.0
    git push origin main v0.2.0
-   copy "mac\GamesMac\CoD2 Online\twofly.json" build\release\twofly-mac.json
+   python mac\app\build.py --out build\release\mac
+   copy build\release\mac\twofly-mac.json build\release\
+   copy build\release\mac\cod2-mac-launcher.sh build\release\
+   copy build\release\mac\CoD2Online-mac-app.zip build\release\
    copy twofly.json build\release\twofly.json
-   powershell -Command "Get-ChildItem build\release\cod2online-mod-0.2.0.pkg,build\release\manifest.json,build\release\CoD2Online-Prelauncher.exe,build\release\CoD2Online-Launcher.exe,build\release\twofly.json,build\release\twofly-mac.json | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower() + ' *' + $_.Name } | Set-Content -Encoding ascii build\release\checksums.txt"
-   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe build\release\twofly.json build\release\twofly-mac.json build\release\checksums.txt --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes-file build\release\notes-0.2.0.md
+   powershell -Command "Get-ChildItem build\release\cod2online-mod-0.2.0.pkg,build\release\manifest.json,build\release\CoD2Online-Prelauncher.exe,build\release\CoD2Online-Launcher.exe,build\release\twofly.json,build\release\twofly-mac.json,build\release\cod2-mac-launcher.sh,build\release\CoD2Online-mac-app.zip | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower() + ' *' + $_.Name } | Set-Content -Encoding ascii build\release\checksums.txt"
+   gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe build\release\twofly.json build\release\twofly-mac.json build\release\cod2-mac-launcher.sh build\release\CoD2Online-mac-app.zip build\release\checksums.txt --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes-file build\release\notes-0.2.0.md
    ```
 6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
    (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new
@@ -64,24 +70,34 @@ Details
 
 To correct notes later, use only `gh release edit vX.Y.Z --notes-file <file>`; leave tag, assets and latest/pre-release state alone.
 
-## GamesMac package (TwoFly for Mac)
-`mac\GamesMac\CoD2 Online\` is the Mac package of this game: `twofly.json` (`"type": "mac"`) and a short `README.txt`. TwoFly for Mac
-finds it in `OneDrive\games\GamesMac\CoD2 Online\`, next to `OneDrive\games\Games\`, and then starts the CoD2 card on Apple Silicon
-(macOS 27+) natively on Mach9 instead of through Rosetta (twofly: `macos/README.md`, "GamesMac"). It holds no game files and no programs:
-- `runtime`: the Mach9 release archive TwoFly downloads once (name, tag, URL, SHA-256, size, minimum macOS, arch, wine path in it);
-- `exe`: the relative path `../../Games/CoD2 Online/CoD2Online.exe` to the Windows repack, never a copy of it;
-- `env` and `settings`: the Mac environment (`TWOFLY_MAC=1`, Mach9/mtld3d options such as `MTLD3D_CONFIG`) and the dvars for
-  `TWOFLY_COD2_SETTINGS` (only what `launcher\twoflysettings.h` AllowedName takes); `args`: extra arguments before TwoFly's own;
-- `update`: the newest manifest is the release asset `twofly-mac.json`, listed in `checksums.txt`.
+## Mac app (Call of Duty 2.app)
+`mac\app\` is the source of `Call of Duty 2.app`: CoD2 Online on a Mac with Apple silicon (macOS 27+), natively on the Mach9
+runtime (arm64 Wine + FEX + mtld3d, no Rosetta). It lives in `OneDrive\games\GamesMac\` next to `OneDrive\games\Games\` and
+holds no game files: a double-click starts `../Games/CoD2 Online/CoD2Online.exe` (the Windows repack) as on Windows. The bundle:
+- `Contents/MacOS/Call of Duty 2` = `launcher.sh` (bash 3.2: no heredoc and no apostrophe inside `$( )`/`${ }`; the test checks it);
+- `Contents/Info.plist` from `Info.plist.in` (version = the manifest's `version`, `nl.patatties.cod2online`, macOS 27.0, arm64);
+- `Contents/Resources/twofly.json` = `mac\app\twofly.json`: the Mach9 pin (name, tag, URL, SHA-256, size, minimum macOS, arch, wine
+  path), `exe` relative to the app (`../../Games/CoD2 Online/CoD2Online.exe`), `env` (`TWOFLY_MAC=1`, `MTLD3D_CONFIG`), `settings`
+  (dvars for `TWOFLY_COD2_SETTINGS`, only what `launcher\twoflysettings.h` AllowedName takes) and `update`;
+- `Contents/Resources/AppIcon.icns`, made by `build.py --game-exe` from the game's own icon. Activision artwork: never in git, never
+  in a public release; only in the copy in OneDrive (which holds the game anyway).
 
-Changing it (another Mach9 tag, other mtld3d options): edit the manifest, raise its own `version` (semver, separate from `VERSION`),
-run `tests\macpkg_test.ps1` (`-Download` for a new runtime pin) and release as usual: TwoFly for Mac fetches `twofly-mac.json` from
-/releases/latest at start, checks its SHA-256 in `checksums.txt` and uses it from then on when its `version` is higher than the one in
-the folder. Nobody has to touch OneDrive for that.
+The app downloads the runtime once into `~/Library/Application Support/TwoFly/runtimes/mach9-<tag>` (size and SHA-256 checked) and
+uses `prefix-mach9` there, the same files TwoFly for Mac uses. When that prefix has no CD key, it copies the one of TwoFly's own
+prefix in (never logged). TwoFly for Mac reads the same manifest inside the app for its CoD2 card.
 
-Once only, when the coordinator asks for it (the first release that carries the package): copy `mac\GamesMac\CoD2 Online\twofly.json`
-and `README.txt` to `OneDrive\games\GamesMac\CoD2 Online\` (create `GamesMac` next to `Games`). Nothing else goes into `OneDrive\games`:
-no runtime, no Mach9, no dev files. This is the one exception to step 6.
+Updates, without touching OneDrive: at every start the app fetches `twofly-mac.json`, `cod2-mac-launcher.sh` and `checksums.txt`
+from /releases/latest. When the manifest's `version` is higher than its own and both files match `checksums.txt` (and the launcher
+passes `bash -n`), they are kept in `~/Library/Application Support/TwoFly/gamesmac-cache/` and used from the next start. So a change
+of the Mach9 tag, the mtld3d options or the launcher: edit `mac\app\`, raise the manifest's `version` (semver, separate from
+`VERSION`), run `tests\macpkg_test.ps1` (`-Download` for a new runtime pin) and release as usual.
+
+Only a change of the bundle itself (Info.plist, icon, the update code of the launcher) needs a new copy in OneDrive, and only when the
+coordinator asks: build it with the icon (`python mac\app\build.py --out build\mac-app --game-exe <CoD2MP_s.exe from the private game
+sources>`) and place it FROM THE MAC (`ditto -x -k CoD2Online-mac-app.zip ~/Library/CloudStorage/OneDrive-*/games/GamesMac/`, through
+the Mac access protocol). An app written from Windows reaches a Mac as cloud placeholders that LaunchServices refuses to open
+("incorrect executable format") until they are downloaded, and OneDrive drops symlinks; an app written on the Mac keeps its modes and
+runs. Nothing else goes into `OneDrive\games`: no runtime, no Mach9, no dev files. This is the one exception to step 6.
 
 ## Behaviour and rollback
 - A launcher uses a release only if its version is newer than the mod it already has; the check happens on every start (3 s timeouts, offline = skip).

@@ -11,12 +11,17 @@ namespace mod_fixes      { void installEarly(); void install(); }
 namespace mod_homepath   { void install(); }
 namespace mod_punkbuster { void install(); }
 namespace mod_version    { void install(); }
-namespace mod_renderer   { void install(); void selfTest(const char* gameDir); }
+// twoflyMac(): started by TwoFly on macOS (TWOFLY_MAC=1, exported by TwoFly.sh and inherited through the launcher):
+// a windowed game always fills the current display, borderless (renderer.cpp createWindow).
+namespace mod_renderer   { void install(); void selfTest(const char* gameDir); bool twoflyMac(); }
 namespace mod_commands   { void install(); }
 namespace mod_steam      { void install(); }
 namespace mod_mode       { void init(); bool lan(); bool retailExe(); }  // COD2ONLINE_MODE + retail exe detection (mode.cpp)
 namespace mod_sensitivity { void install(); }
-namespace mod_widescreen  { void install(); void selfTest(const char* gameDir); }
+// configuredResolution(): r_customMode (if set) and r_mode as config_mp.cfg gave it (before the engine replaced a value
+// that is not a mode of the current display) - for the window log.
+namespace mod_widescreen  { void install(); void selfTest(const char* gameDir);
+                            void configuredResolution(char* custom, size_t customCap, char* mode, size_t modeCap); }
 namespace mod_menucursor  { void install(); }
 namespace mod_testmenu    { void install(); void start(); }  // COD2O_TESTMENU=1: joins a team and spawns by itself; start(): once for recordstart (testmenu.cpp)
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)

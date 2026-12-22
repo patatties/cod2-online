@@ -98,7 +98,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "bench", "recordstart", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "bench", "recordstart", "twoflymac", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -435,6 +435,7 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "all 364 Miles exports resolve"
     Check ($st.Log -match "self-test: Direct3DCreate9 import slot ok") "renderer DLL import slot"
     Check ($st.Log -match "self-test: windowed clamp rule ok \(fits: normal window unchanged; equals display: borderless; larger: display size borderless\)") "windowed clamp rule: a request that fits stays a window, one larger than the display becomes the display size borderless"
+    Check ($st.Log -match "self-test: TwoFly-on-macOS window rule ok \(configured mode larger, smaller, not in the display's list \(engine fallback 960x600\), equal, external ultrawide: always the display size, borderless; without TWOFLY_MAC the fix-36 rule\)") "TwoFly on macOS (TWOFLY_MAC=1): every windowed request becomes the display size, borderless (larger, smaller, the engine's fallback for a mode not in the list, equal); without TWOFLY_MAC the fix-36 rule"
     Check ($st.Log -match "wine: (not Wine|running under Wine \S+)") "Wine detection logged"
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
@@ -460,10 +461,11 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: msvcrt!memset at msvcrt\.dll\+0x[0-9A-F]+ \(redirect target for COD2O_MSVCRT_MEMSET=1\|2\|3\)") "msvcrt!memset resolves (COD2O_MSVCRT_MEMSET redirect target)"
     Check ($st.Log -match "self-test: log readable while open: ok") "cod2online.log is readable by another process while the mod holds it open (start-up watchdogs)"
     Check ($st.Log -match "self-test: recordstart names ok \(letters/digits/-/_ only, max 40; peter1 taken twice -> peter1-3\)") "recordstart names: only letters/digits/-/_, an existing name gets -2, -3, ..."
-    Check ($st.Log -match "self-test: recordstart rules ok \(main menu -> own server; remote server, other players, a normal match -> refused; fixed start only on the own listen server with nobody else, on mp_toujane\)") "recordstart refuse rules and the fixed start guard (no cheats on a remote server or with other players)"
+    Check ($st.Log -match "self-test: recordstart rules ok \(main menu -> own server; own match with nobody else, any map \(Peter's Toujane match: client 8, server 1, local 1, own record server 0, other players 0\) -> restart as the record server; record server -> back to the start; remote server, other players -> refused; fixed start only on the own listen server with nobody else, on mp_toujane\)") "recordstart rules: main menu and the own match without other players (Peter's state) start; remote server and other players refused; the fixed start guard (no cheats on a remote server or with other players)"
     Check ($st.Log -match "self-test: bench time-based replay ok \(timeline 26 frames / 200 ms, a 0-delta frame dropped; attack presses 3 recorded -> 3 at 17 ms, 3 at 1 ms, 3 at 50 ms steps; double tap in one step -> press, release, press; ADS hold 88 ms -> 88 ms at 1 ms, \d+ ms at 17 ms steps; angles the short way round\)") "time-based replay: every press exactly once at any step size, holds keep their length, angles interpolate the short way round"
-    Check ($st.Log -match "self-test: bench record format ok \(frame line 16 fields, 16\.7 ms, serverTime delta 16, buttons 0x1001; version 2 header: duration, presses, shots, end pose\)") "recording format: frame line + version 2 header"
-    Check ($st.Log -match "self-test: bench engine sites ok \(16 sites") "bench engine sites (server view, devmap/sv_cheats, messages, ammo, pose) have the expected bytes"
+    Check ($st.Log -match "self-test: bench record format ok \(frame line 16 fields, 16\.7 ms, serverTime delta 16, buttons 0x1001; version 2 header: duration, presses, shots, end pose; version 3: start pose \+ delta_angles\)") "recording format: frame line + version 2 header + version 3 start pose"
+    Check ($st.Log -match "self-test: bench fixed start hold ok \(movement, buttons and turning dropped, weapon kept; version 3 replay target: the recorded feet position and view yaw, hold angles from the recorded delta_angles\)") "fixed start hold: the player's movement, buttons and turning are dropped from the teleport to the run; a version 3 replay starts on the recorded pose"
+    Check ($st.Log -match "self-test: bench engine sites ok \(17 sites") "bench engine sites (server view, devmap/sv_cheats, centre line, ammo, poses, viewheight) have the expected bytes"
     Check ($st.Log -match "self-test: bench CL_CreateCmd call site ok") "bench CL_CreateCmd call site"
     Check ($st.Log -notmatch "self-test: (bench|recordstart)[^\r\n]*wrong|self-test: bench engine sites: \d+ differ") "no bench/recordstart self-test failure"
     Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "every patch site (incl. Steam tab feeder detours) has the expected bytes"
@@ -475,7 +477,7 @@ if (Want "selftest") {
         $st = Invoke-Game "home-selftest-retail" "" @{ COD2ONLINE_SELFTEST = "1"; COD2ONLINE_MODE = "steam" } -exeName "CoD2MP_s_retail.exe"
         Check ($st.Log -match "self-test: 364 proxy exports, 0 unresolved") "retail: all 364 Miles exports resolve"
         Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "retail: every patch site has the expected bytes"
-        Check ($st.Log -match "self-test: bench engine sites ok \(16 sites" -and $st.Log -match "self-test: bench time-based replay ok") "retail: bench engine sites and the time-based replay self-test"
+        Check ($st.Log -match "self-test: bench engine sites ok \(17 sites" -and $st.Log -match "self-test: bench time-based replay ok") "retail: bench engine sites and the time-based replay self-test"
         Check ($st.Log -match "mode: lan \(exe: retail 1\.3, COD2ONLINE_MODE=steam\)" -and $st.Log -match "COD2ONLINE_MODE=steam ignored") "retail exe is always lan (COD2ONLINE_MODE=steam ignored)"
         Check ($st.Log -match "self-test: ssefx code ok" -and $st.Log -match "self-test: ssefx equivalence ok" -and $st.Log -match "self-test: ssefx mutation test ok" -and $st.Log -notmatch "self-test: ssefx[^\r\n]*(wrong|differs)") "retail: the same 4 FX functions, SSE FX equivalence and mutation test"
         Show-Log $st.Log
@@ -686,6 +688,12 @@ if (Want "launcher") {
     Check ($m.Log -match "twofly settings: ignored unknown setting: bogus=1" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen=0;\+quit" -and
            $m.Log -match "twofly settings: ignored unknown setting: r_gamma=2" -and $m.Log -match "twofly settings: ignored malformed pair: r_fullscreen" -and
            $m.Log -match "twofly settings: ignored malformed pair: R_FULLSCREEN=0") "ignored pairs are logged with the reason"
+    # TwoFly on macOS: TwoFly.sh exports TWOFLY_MAC=1 next to TWOFLY_COD2_SETTINGS; the game decides its window on it
+    # (docs\FIXES.md #40), so the launcher must pass it on to the game process unchanged (and invent nothing on Windows).
+    $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok; TWOFLY_MAC = "1"; TWOFLY_COD2_SETTINGS = "r_fullscreen=0 com_maxfps=0" }
+    Check ($m.Res -eq "exit:7" -and $m.Args -match "(?m)^env TWOFLY_MAC=1\r?$" -and (CmdLine $m.Args) -match "\+set r_fullscreen 0 \+set com_maxfps 0$") "TWOFLY_MAC=1 reaches the game process (launcher), with TwoFly's settings on the command line"
+    $m = Start-Mode $fake "+connect 127.0.0.1:28960" @{ COD2O_TEST_MODE_INPUTS = $ok }
+    Check ($m.Res -eq "exit:7" -and $m.Args -match "(?m)^env TWOFLY_MAC=<unset>\r?$") "without TwoFly: TWOFLY_MAC stays unset for the game process"
 
     # inputs gathered from a fake Steam registry key, a fake running steam.exe and a fake Activision key (never the real ones)
     $regSteam = "Software\CoD2-Online-test\Steam"; $regAct = "Software\CoD2-Online-test\Activision"
@@ -1109,6 +1117,7 @@ if (Want "prelauncher") {
             $log -split "`r?`n" | Where-Object { $_ -match "session .*(ended|retrying)" } | ForEach-Object { Write-Host "  | $($_ -replace [regex]::Escape($c), '...')" }
             $dirs = @(Get-ChildItem "$c\home\logs" -Directory | Sort-Object CreationTimeUtc)
             return @{ Result = $r; Log = $log; Runs = @(Get-Content "$c\game\runs.txt" -ErrorAction SilentlyContinue)
+                      Args = $(if (Test-Path "$c\game\args.txt") { Get-Content "$c\game\args.txt" -Raw } else { "" })
                       Exits = @($dirs | ForEach-Object { [regex]::Match((Get-Content "$($_.FullName)\session.ini" -Raw), "(?m)^exit=(\d+)").Groups[1].Value }) -join ","
                       Sys = @($dirs | ForEach-Object { Get-Content "$($_.FullName)\system.txt" -Raw }) }
         }
@@ -1129,7 +1138,8 @@ if (Want "prelauncher") {
         $t = Retry-Case "normal" "0" 300 "" @{}
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Exits -eq "0" -and $t.Log -notmatch "retrying") "a normal exit is unchanged"
         # TwoFly settings (env TWOFLY_COD2_SETTINGS): logged at start, unknown names logged and ignored, no forced r_fullscreen 1
-        $t = Retry-Case "twofly" "0" 300 "" @{ TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0 com_maxfps=0" }
+        $t = Retry-Case "twofly" "0" 300 "" @{ TWOFLY_COD2_SETTINGS = "bogus=1 r_fullscreen=0 com_maxfps=0"; TWOFLY_MAC = "1" }
+        Check ($t.Args -match "(?m)^env TWOFLY_MAC=1\r?$") "TwoFly on macOS: TWOFLY_MAC=1 reaches the session's process (prelauncher passes its environment on)"
         Check (([regex]::Matches($t.Runs[0], [regex]::Escape("+set r_fullscreen 0")).Count -eq 1) -and ([regex]::Matches($t.Runs[0], [regex]::Escape("+set com_maxfps 0")).Count -eq 1)) "TwoFly settings: the prelauncher's session arguments carry '+set r_fullscreen 0 +set com_maxfps 0' exactly once"
         Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Runs[0] -notmatch "r_fullscreen 1" -and $t.Runs[0] -match "\+set r_fullscreen 0 \+set com_maxfps 0$" -and
                ([regex]::Matches($t.Runs[0], "\+set r_fullscreen 0").Count -eq 1) -and ([regex]::Matches($t.Runs[0], "\+set com_maxfps 0").Count -eq 1) -and
@@ -1656,8 +1666,8 @@ elseif (Want "bench") {
     Check (($csv.Count - 1) -eq $sumFrames) "CSV rows equal JSON total frames ($($csv.Count - 1))"
     Check ($csv[1] -match "^\d+\.\d+,idle,\d+\.\d+,\d+\.\d+$" -and $csv[-1] -match ",walkturn2,") "CSV rows: cumulative t_ms, phase name, frame_ms, present_ms; starts idle and ends walkturn2"
     $recText = Get-Content (Join-Path $home1 "bench\rec1.rec") -Raw
-    Check ($recText -match "(?m)^cod2o-bench-rec 2\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (2): map and fixed start"
-    Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$") "rec1.rec version 2 header: duration, presses, shots, end pose + its server time"
+    Check ($recText -match "(?m)^cod2o-bench-rec 3\r?$" -and $recText -match "(?m)^map mp_toujane\r?$" -and $recText -match "(?m)^start 921\.00 1646\.00 216\.00 0\.00 0\.00\r?$") "rec1.rec versioned header (3): map and fixed start"
+    Check ($recText -match "(?m)^duration \d+ [\d.]+\r?$" -and $recText -match "(?m)^presses \d+\r?$" -and $recText -match "(?m)^shots \d+\r?$" -and $recText -match "(?m)^end [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+\r?$" -and $recText -match "(?m)^startpose [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ [-\d.]+ \d+ \d+ \d+\r?$") "rec1.rec version 3 header: duration, presses, shots, end pose + its server time, start pose + delta_angles"
     $recM = [regex]::Match($r.Log, "bench: recording rec1: ([\d.]+) s wall, (\d+) ms server time, (\d+) frames \((\d+) the server ran\), attack presses (\d+), shots (-?\d+), end server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view yaw ([-\d.]+) pitch ([-\d.]+)")
     $recShots = if ($recM.Success) { [int]$recM.Groups[6].Value } else { -1 }
     $recPresses = if ($recM.Success) { [int]$recM.Groups[5].Value } else { -1 }
@@ -1674,12 +1684,13 @@ elseif (Want "bench") {
         $envReplay = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "rec1"; COD2O_BENCH_TAG = "win1-$cn"; COD2O_BENCH_QUIT = "1" }
         $r2 = Invoke-Game "home-bench-$cn" "$benchBase +set com_maxfps $($case.MaxFps) +map mp_toujane" $envReplay "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\rec1.rec" = $recText }
         Check ($r2.Result -eq "exit:0") "$cn ran and quit by itself ($($r2.Result))"
-        Check ($r2.Log -match "bench: enabled \(replay, tag win1-$cn, recording rec1\)" -and $r2.Log -match "bench: loaded recording .*rec1\.rec \(version 2, $recFrames frames\)") "$cn loaded rec1.rec (version 2, $recFrames frames)"
+        Check ($r2.Log -match "bench: enabled \(replay, tag win1-$cn, recording rec1\)" -and $r2.Log -match "bench: loaded recording .*rec1\.rec \(version 3, $recFrames frames\)") "$cn loaded rec1.rec (version 3, $recFrames frames)"
         Check ($r2.Log -match "bench: fixed start check ok: vieworg" -and $r2.Log -match "bench: sv_cheats restored to 0 after the fixed start") "$cn used the same fixed start (sv_cheats back to 0 after it)"
         $sp2 = Get-BenchPose $r2.Log "start"
         # x/y/yaw exact; z within a unit: where the player comes to rest on the ground after the teleport depends a
         # fraction of a unit on the frame rate (60 fps recording vs 0/125 fps replay; Pmove steps)
         Check ($sp2 -and [math]::Abs($sp2.x - $sp.x) -lt 0.1 -and [math]::Abs($sp2.y - $sp.y) -lt 0.1 -and [math]::Abs($sp2.z - $sp.z) -lt 1.0 -and [math]::Abs($sp2.yaw - $sp.yaw) -lt 0.1) "$cn fixed spawn identical: scripted ($($sp.x), $($sp.y), $($sp.z), yaw $($sp.yaw)) vs replay ($($sp2.x), $($sp2.y), $($sp2.z), yaw $($sp2.yaw))"
+        Check ($r2.Log -match "bench: replay starts from the recording's start pose: feet \([-\d.]+ [-\d.]+ [-\d.]+\), view yaw [-\d.]+ pitch [-\d.]+, delta_angles \d+ \d+ \d+" -and $r2.Log -match "bench: replay loop 1 start pose: [^\r\n]* -> the recording's start pose") "$cn started on rec1's own start pose (version 3: origin, yaw and delta_angles of the recording)"
         Check ($r2.Log -match "bench: replay start \(rec1, $recFrames frames, \d+ the server ran, [\d.]+ s server time, \d+ attack presses, 1 loop\(s\); time-based\)") "${cn}: time-based replay started"
         Check ($r2.Log -match "bench: replay frame 0: move fwd=-?\d+ right=-?\d+ buttons=0x[0-9A-F]+") "$cn started feeding recorded input (frame 0 marker)"
         Check ($r2.Log -match "bench: replay: move fwd=127") "$cn movement marker (fwd=127)"
@@ -1716,29 +1727,37 @@ elseif (Want "bench") {
 
 # recordstart / recordstop (Peter 2026-12-22: "recordstart peter1 en recordstop. Meer niet."): from the main menu (no
 # +map, no COD2O_TESTMENU) the command starts its own Toujane record server (devmap, tdm), answers the join menus,
-# applies the fixed start and records; recordstop saves bench\<name>.rec. Then the recording is replayed, and
-# recordstart is refused in a normal match (not the record server) without touching cheats.
+# applies the fixed start and records; recordstop saves bench\<name>.rec. Then the recording is replayed from its own
+# start pose (version 3; a copy moved to where Peter's 0.2.27 recording began replays from there, a version 2 copy
+# from the nominal fixed start), and recordstart is typed in the player's own normal match (Peter 2026-12-22 18:02: refused on
+# 0.2.27, only in the console): it restarts that match as the record server and records. Every outcome is shown in
+# the centre of the screen (the engine's own iprintlnbold line, 'bench: on screen:' in the log). During the fixed start
+# COD2O_BENCH_TEST_SETTLE_INPUT=1 pretends the player walks, fires and turns: the hold drops it, the recording starts
+# exactly on the fixed start (Peter's 0.2.27 recording started 72 units off).
 if ((Want "recordstart") -and -not $script:haveRetail) { Skip "recordstart ($RetailExe missing or not the official 1.3 file)" }
 elseif (Want "recordstart") {
     Write-Host "== recordstart: '+recordstart wintest' from the main menu, recordstop by rcon, again on the record server"
     $rsArgs = "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set com_maxfps 60 +set cod2o_fpslog 0 +set net_port 28977 +set rcon_password cod2otest +set g_gametype dm +recordstart wintest"
-    $s = Invoke-Game "home-rs" $rsArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    $s = Invoke-Game "home-rs" $rsArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_BENCH_TEST_SETTLE_INPUT = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
     $steps = @{}
     try {
         $steps.rec1 = Wait-GameLog $s "Recording wintest - type recordstop to finish" 150
         if ($steps.rec1) {
-            Start-Sleep -Seconds 2
+            Start-Sleep -Seconds 1
             Send-Rcon 28977 "cod2otest" "cod2o_screenshot recordstart_ingame"
             Start-Sleep -Seconds 5
             Send-Rcon 28977 "cod2otest" "recordstop"
             $steps.saved1 = Wait-GameLog $s "Saved wintest \(\d+ s, \d+ frames\) to " 30
+            Start-Sleep -Milliseconds 300
+            Send-Rcon 28977 "cod2otest" "cod2o_screenshot recordstart_saved"
             Send-Rcon 28977 "cod2otest" "recordstart wintest"
             $steps.rec2 = Wait-GameLog $s "Recording wintest-2 - type recordstop to finish" 60
             Start-Sleep -Seconds 3
             Send-Rcon 28977 "cod2otest" "recordstop"
             $steps.saved2 = Wait-GameLog $s "Saved wintest-2 \(" 30
             Send-Rcon 28977 "cod2otest" "recordstop"
-            Start-Sleep -Seconds 1
+            Start-Sleep -Milliseconds 300
+            Send-Rcon 28977 "cod2otest" "cod2o_screenshot recordstop_none"
         }
         Send-Rcon 28977 "cod2otest" "quit"
     } finally { $r = Complete-Game $s 30 }
@@ -1753,51 +1772,182 @@ elseif (Want "recordstart") {
     Check ($L -match "testmenu: answering the join menus for recordstart" -and $L -match "testmenu: server menu 'serverinfo_tdm' answered \(close\)" -and $L -match "testmenu: team menu answered \(allies\)" -and $L -match "testmenu: weapon menu 'weapon_british' answered \(enfield_scope_mp\)" -and $L -match "testmenu: in game \(spawned\)") "join menus answered: serverinfo_tdm, allies, weapon_british enfield_scope_mp, spawned"
     Check ($L -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos 921 1646 216 yaw 0 \(sv_cheats already on: devmap; local listen server, host client \d+, no other players\)") "fixed start on the own record server (cheats from devmap, no dvar poke)"
     Check ($L -match "bench: fixed start weapon ok: enfield_scope_mp" -and $L -match "bench: fixed start check ok: vieworg \([-\d.]+ [-\d.]+ [-\d.]+\) near target \(921 1646 216\)") "fixed start check ok (scoped Lee-Enfield, at 921 1646 216)"
-    Check ($steps.rec1 -and $L -match "\] Recording wintest - type recordstop to finish") "recording started: 'Recording wintest - type recordstop to finish'"
+    # the hold: simulated walking, firing and turning during the fixed start never reaches the game
+    $sp = [regex]::Match($L, "bench: recording start pose: server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view pitch ([-\d.]+) yaw ([-\d.]+) roll [-\d.]+, delta_angles (\d+) (\d+) (\d+); ([\d.]+) units from the fixed start \(921 1646\); player input held back during the fixed start: (\d+) usercmd\(s\)")
+    Check ($sp.Success -and [double]$sp.Groups[9].Value -lt 1.0 -and [int]$sp.Groups[10].Value -gt 0 -and [Math]::Abs([double]$sp.Groups[5].Value) -lt 0.05 -and [Math]::Abs([double]$sp.Groups[4].Value) -lt 0.05) "held still: the recording starts $(if ($sp.Success) { $sp.Groups[9].Value }) units from the fixed start, yaw $(if ($sp.Success) { $sp.Groups[5].Value }), although $(if ($sp.Success) { $sp.Groups[10].Value }) usercmds of the fixed start carried walking/firing/turning (COD2O_BENCH_TEST_SETTLE_INPUT)"
+    $gr = $L.IndexOf("bench: on screen: Get ready - recording wintest starts in a moment")
+    Check ($gr -ge 0 -and $gr -lt $L.IndexOf("bench: on screen: Recording wintest - type recordstop to finish")) "on screen at the teleport: 'Get ready - recording wintest starts in a moment' (why the player cannot move yet), then 'Recording wintest ...'"
+    Check ($steps.rec1 -and $L -match "\] Recording wintest - type recordstop to finish" -and $L -match "bench: on screen: Recording wintest - type recordstop to finish") "recording started: 'Recording wintest - type recordstop to finish' in the console and in the centre of the screen"
     $sv1 = [regex]::Match($L, "\] Saved wintest \((\d+) s, (\d+) frames\) to (.+bench)")
-    Check ($steps.saved1 -and $L -match "recordstop: stop requested \(wintest\)" -and $sv1.Success) "recordstop: '$(if ($sv1.Success) { $sv1.Value.Substring(2) })'"
+    Check ($steps.saved1 -and $L -match "recordstop: stop requested \(wintest\)" -and $sv1.Success -and $L -match "bench: on screen: Saved wintest \(\d+ s, \d+ frames\)") "recordstop: '$(if ($sv1.Success) { $sv1.Value.Substring(2) })', and 'Saved wintest (N s, N frames)' on screen"
     $recPath = Join-Path $r.Home "bench\wintest.rec"
     $recText = if (Test-Path $recPath) { Get-Content $recPath -Raw } else { "" }
-    Check ($recText -match "(?m)^cod2o-bench-rec 2\r?$" -and $sv1.Success -and $recText -match "(?m)^frames $($sv1.Groups[2].Value)\r?$") "bench\wintest.rec written (version 2, $(if ($sv1.Success) { $sv1.Groups[2].Value }) frames)"
-    Check ($L -match "recordstart: client state 8, server running 1, local 1, map mp_toujane, own record server 1, other players 0 -> record on the own record server" -and $L -match "recordstart: wintest\.rec exists, this recording becomes wintest-2\.rec") "recordstart again on the own record server: back to the start; wintest.rec kept, new name wintest-2"
+    $sl = [regex]::Match($recText, "(?m)^startpose ([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) (\d+) (\d+) (\d+)\r?$")
+    Check ($recText -match "(?m)^cod2o-bench-rec 3\r?$" -and $sv1.Success -and $recText -match "(?m)^frames $($sv1.Groups[2].Value)\r?$") "bench\wintest.rec written (version 3, $(if ($sv1.Success) { $sv1.Groups[2].Value }) frames)"
+    Check ($sl.Success -and $sp.Success -and [Math]::Abs([double]$sl.Groups[1].Value - [double]$sp.Groups[1].Value) -lt 0.01 -and [Math]::Abs([double]$sl.Groups[2].Value - [double]$sp.Groups[2].Value) -lt 0.01) "wintest.rec has the real start pose: '$(if ($sl.Success) { $sl.Value.Trim() })'"
+    Check ($L -match "recordstart: client state 8, server running 1, local 1, map mp_toujane, own record server 1, other players 0 -> record on the own record server" -and $L -match "recordstart: wintest\.rec exists, this recording becomes wintest-2\.rec" -and $L -match "bench: on screen: recordstart: back to the start for wintest-2 \.\.\.") "recordstart again on the own record server: back to the start (on screen); wintest.rec kept, new name wintest-2"
     Check ($steps.rec2 -and $steps.saved2 -and (Test-Path (Join-Path $r.Home "bench\wintest-2.rec"))) "second recording wintest-2 saved"
-    Check ($L -match "recordstop: no recording running \(start one with recordstart <name>\)") "recordstop without a recording: short message"
+    Check ($L -match "recordstop: no recording running \(start one with recordstart <name>\)" -and $L -match "bench: on screen: recordstop: no recording running") "recordstop without a recording: short message, also on screen"
     Check ($r.Result -eq "exit:0") "game quit by itself ($($r.Result))"
     $con = Get-ChildItem $r.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
     $ct = if ($con) { Get-Content $con[0].FullName -Raw } else { "" }
     Check ($L -notmatch "already defined" -and $ct -notmatch "Cmd_AddCommand: record(start|stop) already defined") "recordstart / recordstop do not collide with an engine command"
-    $shot = Join-Path $r.Home "recordstart_ingame.bmp"
-    Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 960 * 600) "back-buffer screenshot while recording: $shot"
-    Show-Log ($L -split "`n" | Where-Object { $_ -match "\] (recordstart|recordstop|Recording|Saved|testmenu|bench: (fixed start|sv_cheats|record))|error" } | Select-Object -First 40)
+    foreach ($n in @("recordstart_ingame", "recordstart_saved", "recordstop_none")) {
+        $shot = Join-Path $r.Home "$n.bmp"
+        Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 960 * 600) "back-buffer screenshot: $shot"
+    }
+    Show-Log ($L -split "`n" | Where-Object { $_ -match "\] (recordstart|recordstop|Recording|Saved|testmenu|bench: (fixed start|sv_cheats|record|on screen))|error" } | Select-Object -First 50)
 
-    Write-Host "== recordstart: replay of wintest twice (COD2O_BENCH_REPLAY=wintest, COD2O_BENCH_REPLAY_LOOPS=2, +map mp_toujane, com_maxfps 125)"
+    Write-Host "== recordstart: replay of wintest twice from its own start pose (COD2O_BENCH_REPLAY=wintest, COD2O_BENCH_REPLAY_LOOPS=2, +map mp_toujane, com_maxfps 125)"
     $envReplay = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "wintest"; COD2O_BENCH_REPLAY_LOOPS = "2"; COD2O_BENCH_TAG = "wintest-replay"; COD2O_BENCH_QUIT = "1" }
     $r2 = Invoke-Game "home-rs-replay" "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set com_maxfps 125 +set cod2o_fpslog 0 +set net_port 28978 +set rcon_password cod2otest +map mp_toujane" $envReplay "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\wintest.rec" = $recText }
     Check ($r2.Result -eq "exit:0") "replay of wintest ran and quit by itself ($($r2.Result))"
-    Check ($r2.Log -match "bench: fixed start: .*\(sv_cheats on for the fixed start only; local listen server, host client \d+, no other players\)" -and $r2.Log -match "bench: sv_cheats restored to 0 after the fixed start") "replay on a plain +map server: sv_cheats only for the fixed start, restored to 0"
+    Check ($r2.Log -match "bench: loaded recording .*wintest\.rec \(version 3, \d+ frames\)" -and $r2.Log -match "bench: replay starts from the recording's start pose: feet \([-\d.]+ [-\d.]+ [-\d.]+\), view yaw [-\d.]+ pitch [-\d.]+, delta_angles \d+ \d+ \d+") "version 3 recording: the replay starts from the recording's own start pose"
+    Check ($r2.Log -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos [-\d.]+ [-\d.]+ [-\d.]+ yaw [-\d.]+ = the recording's start pose .*\(sv_cheats on for the fixed start only; local listen server, host client \d+, no other players\)" -and $r2.Log -match "bench: sv_cheats restored to 0 after the fixed start") "replay on a plain +map server: setviewpos to the recorded pose, sv_cheats only for the fixed start, restored to 0"
+    $p1 = [regex]::Match($r2.Log, "bench: replay loop 1 start pose: [^\r\n]*: ([\d.]+) units, yaw ([\d.]+) deg off -> the recording's start pose")
+    $p2 = [regex]::Match($r2.Log, "bench: replay loop 2 start pose: [^\r\n]*: ([\d.]+) units, yaw ([\d.]+) deg off -> the recording's start pose")
+    Check ($p1.Success -and $p2.Success) "both replay loops start on the recording's start pose (loop 1: $(if ($p1.Success) { $p1.Groups[1].Value + ' units, yaw ' + $p1.Groups[2].Value + ' deg' }); loop 2: $(if ($p2.Success) { $p2.Groups[1].Value + ' units, yaw ' + $p2.Groups[2].Value + ' deg' }))"
     Check ($r2.Log -match "bench: replay: loop 1/2 played" -and $r2.Log -match "bench: replay: loop 2/2, fixed start re-applied" -and $r2.Log -match "bench: replay: loop 2/2 start" -and $r2.Log -match "bench: replay: loop 2/2 played" -and $r2.Log -match "bench: replay: input done \(2 loops\)") "two loops, the fixed start re-applied before the second"
     $rsum = [regex]::Match($r2.Log, "\] (bench: replay summary: wintest, 2 loop\(s\), [^\r\n]+)")
     Check ($rsum.Success -and $rsum.Value -match "attack presses (\d+) \(recorded \1\)" -and $rsum.Value -match "\(at the recording's end time\)") "replay summary: $(if ($rsum.Success) { $rsum.Groups[1].Value })"
-    Show-Log ($r2.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay start|replay: (input done|loop)|replay end pose|loaded|sv_cheats)|error" })
+    Show-Log ($r2.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay start|replay starts|replay loop|replay: (input done|loop)|replay end pose|loaded|sv_cheats|fixed start)|error" })
 
-    # Someone else's server: connecting needs the player's own CD key (the retail exe checks it before it sends
-    # anything), which a test machine does not have, so the live refusal runs in the player's own normal match (a plain
-    # "+map mp_toujane" listen server, not the record server). The remote-server and other-players rules are the same
-    # decision (decideRecordStart / checkFixedStart) and are covered by the self-test.
-    Write-Host "== recordstart: refused in a normal match (+map mp_toujane, not the record server); cheats untouched"
-    $cfg = @("wait 900", "recordstart wintest3", "wait 30", "sv_cheats", "recordstop", "wait 30", "quit")
-    $rc = Invoke-Game "home-rs-match" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 2 +set com_maxfps 60 +set net_port 28979 +map mp_toujane +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName "CoD2MP_s_retail.exe"
+    # A version 3 recording that started somewhere else than the fixed start replays from where it started: the same
+    # recorded input with its startpose / end lines moved to where Peter's 0.2.27 recording really began (vieworg
+    # 993.2 1630.2 216.0 = feet 993.2 1630.2 156.0) and the view turned to yaw 12.5 (delta_angles 0 2275 0: the recorded
+    # usercmd yaw 0 + 2275 = 12.5 deg). A version 2 copy (no startpose line) still replays from the nominal fixed start.
+    $movedText = [regex]::Replace($recText, "(?m)^startpose [^\r\n]*", "startpose 993.20 1630.20 156.00 0.00 12.50 0.00 0 2275 0")
+    $movedText = [regex]::Replace($movedText, "(?m)^end [-\d.]+ [-\d.]+ ([-\d.]+) ([-\d.]+) [-\d.]+ ([-\d.]+) (-?\d+)", 'end 993.20 1630.20 $1 $2 12.50 $3 $4')
+    $v2Text = [regex]::Replace($recText, "(?m)^startpose [^\r\n]*\r?\n", "")
+    $v2Text = [regex]::Replace($v2Text, "(?m)^cod2o-bench-rec 3", "cod2o-bench-rec 2")
+    Check ($movedText -match "(?m)^startpose 993\.20 1630\.20 156\.00 0\.00 12\.50 0\.00 0 2275 0\r?$" -and $movedText -match "(?m)^end 993\.20 1630\.20 " -and $v2Text -match "(?m)^cod2o-bench-rec 2\r?$" -and $v2Text -notmatch "(?m)^startpose ") "test recordings made from wintest.rec: 'moved' (version 3, start pose 993.20 1630.20 156.00 yaw 12.50) and 'oldv2' (version 2, no start pose)"
+    $replayBase = "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set com_maxfps 125 +set cod2o_fpslog 0 +set net_port 28978 +set rcon_password cod2otest +map mp_toujane"
+    Write-Host "== recordstart: replay of a version 3 recording that started elsewhere (startpose 993.20 1630.20 156.00 yaw 12.50)"
+    $r3 = Invoke-Game "home-rs-moved" $replayBase @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "moved"; COD2O_BENCH_TAG = "moved-replay"; COD2O_BENCH_QUIT = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\moved.rec" = $movedText }
+    Check ($r3.Result -eq "exit:0") "replay of 'moved' ran and quit by itself ($($r3.Result))"
+    Check ($r3.Log -match "bench: loaded recording .*moved\.rec \(version 3, \d+ frames\)" -and $r3.Log -match "bench: replay starts from the recording's start pose: feet \(993\.20 1630\.20 156\.00\), view yaw 12\.50 pitch 0\.00, delta_angles 0 2275 0") "the replay reads the moved start pose (feet 993.20 1630.20 156.00, yaw 12.50, delta_angles 0 2275 0)"
+    Check ($r3.Log -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos 993\.20 1630\.20 216\.00 yaw 12\.50 = the recording's start pose \(feet 993\.20 1630\.20 156\.00, viewheight 60\.0; hold angles 0 0 0\)") "setviewpos 993.20 1630.20 216.00 yaw 12.50 (feet + viewheight 60), usercmd held at 0 0 0"
+    $mv = [regex]::Match($r3.Log, "bench: fixed start check ok: vieworg \([-\d.]+ [-\d.]+ [-\d.]+\) near target \(993 1630 216\), yaw [-\d.]+")
+    Check ($mv.Success) "fixed start check ok at the moved target: $(if ($mv.Success) { $mv.Value.Substring(7) })"
+    $m1 = [regex]::Match($r3.Log, "bench: replay loop 1 start pose: server origin \(([-\d.]+) ([-\d.]+) ([-\d.]+)\) view yaw ([-\d.]+) pitch ([-\d.]+), delta_angles (\d+) (\d+) (\d+); [^\r\n]*: ([\d.]+) units, yaw ([\d.]+) deg off -> the recording's start pose")
+    Check ($m1.Success -and [int]$m1.Groups[7].Value -eq 2275) "the replay starts on the moved pose: $(if ($m1.Success) { 'server origin (' + $m1.Groups[1].Value + ' ' + $m1.Groups[2].Value + ' ' + $m1.Groups[3].Value + '), yaw ' + $m1.Groups[4].Value + ', delta_angles ' + $m1.Groups[6].Value + ' ' + $m1.Groups[7].Value + ' ' + $m1.Groups[8].Value + ': ' + $m1.Groups[9].Value + ' units, ' + $m1.Groups[10].Value + ' deg off' })"
+    $ms3 = [regex]::Match($r3.Log, "bench: replay summary: moved, 1 loop\(s\), [^\r\n]*end pose ([\d.]+) units from the recorded end \(xy ([\d.]+)\), yaw diff ([\d.]+) deg")
+    Check ($ms3.Success -and [double]$ms3.Groups[2].Value -lt 1.0 -and [double]$ms3.Groups[3].Value -lt 0.05) "the whole replay plays at the moved pose: end pose $(if ($ms3.Success) { $ms3.Groups[1].Value + ' units (xy ' + $ms3.Groups[2].Value + '), yaw diff ' + $ms3.Groups[3].Value + ' deg' }) from the moved end"
+    Show-Log ($r3.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay starts|replay loop|loaded|fixed start)|error" })
+
+    Write-Host "== recordstart: replay of a version 2 copy (no start pose): the nominal fixed start"
+    $r4 = Invoke-Game "home-rs-v2" $replayBase @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_REPLAY = "oldv2"; COD2O_BENCH_TAG = "oldv2-replay"; COD2O_BENCH_QUIT = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -HomeFiles @{ "bench\oldv2.rec" = $v2Text }
+    Check ($r4.Result -eq "exit:0") "replay of 'oldv2' ran and quit by itself ($($r4.Result))"
+    Check ($r4.Log -match "bench: loaded recording .*oldv2\.rec \(version 2, \d+ frames\)" -and $r4.Log -match "bench: replay starts from the fixed start \(version 2 recording: no start pose\)" -and $r4.Log -match "bench: fixed start: team allies \(join menu\), weapon enfield_scope_mp, ammo full, setviewpos 921 1646 216 yaw 0 \(" -and $r4.Log -notmatch "bench: replay loop 1 start pose") "version 2 recording: still loads and replays from the nominal fixed start (setviewpos 921 1646 216 yaw 0)"
+    $ms4 = [regex]::Match($r4.Log, "bench: replay summary: oldv2, 1 loop\(s\), [^\r\n]*end pose ([\d.]+) units from the recorded end \(xy ([\d.]+)\)")
+    Check ($ms4.Success -and [double]$ms4.Groups[2].Value -lt 1.0) "version 2 replay ends at the recorded end: $(if ($ms4.Success) { $ms4.Groups[1].Value + ' units (xy ' + $ms4.Groups[2].Value + ')' })"
+    Show-Log ($r4.Log -split "`n" | Where-Object { $_ -match "\] bench: (replay summary|replay starts|replay loop|loaded|fixed start)|error" })
+
+    # Peter 2026-12-22 18:02: recordstart in his own (empty) Toujane match was refused, only in the console. Now: the same
+    # state (a plain "+map mp_toujane" listen server, g_gametype dm, the player spawned through the join menus) restarts
+    # that match as the record server and records. While recording, a second recordstart is refused on screen.
+    # Someone else's server needs the player's own CD key (the retail exe checks it before it sends anything), which a
+    # test machine does not have: the remote-server and other-players refusals are covered by the self-test's table.
+    Write-Host "== recordstart in the player's own normal match (+map mp_toujane, g_gametype dm, spawned): restarts it as the record server"
+    $s = Invoke-Game "home-rs-match" "$common +set r_fullscreen 0 +set r_customMode 960x600 +set r_swapInterval 0 +set com_maxfps 60 +set cod2o_fpslog 0 +set net_port 28979 +set rcon_password cod2otest +set g_gametype dm +map mp_toujane" @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_BENCH_TEST_SETTLE_INPUT = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    $steps = @{}
+    try {
+        $steps.spawned = Wait-GameLog $s "testmenu: in game \(spawned\)" 150
+        if ($steps.spawned) {
+            Start-Sleep -Seconds 2
+            Send-Rcon 28979 "cod2otest" "recordstart wintest3"
+            $steps.rec = Wait-GameLog $s "Recording wintest3 - type recordstop to finish" 150
+            if ($steps.rec) {
+                Start-Sleep -Seconds 1
+                Send-Rcon 28979 "cod2otest" "cod2o_screenshot match_recording"
+                Start-Sleep -Seconds 4
+                Send-Rcon 28979 "cod2otest" "recordstart wintest4"
+                Start-Sleep -Milliseconds 300
+                Send-Rcon 28979 "cod2otest" "cod2o_screenshot match_refused"
+                Start-Sleep -Seconds 3
+                Send-Rcon 28979 "cod2otest" "recordstop"
+                $steps.saved = Wait-GameLog $s "Saved wintest3 \(\d+ s, \d+ frames\) to " 30
+            }
+        }
+        Send-Rcon 28979 "cod2otest" "quit"
+    } finally { $rc = Complete-Game $s 30 }
     $C = $rc.Log
-    Check ($rc.Result -eq "exit:0") "normal match ran the script and quit ($($rc.Result))"
-    Check ($C -match "recordstart: client state 8, server running 1, local 1, map mp_toujane, own record server 0, other players 0 -> refused: in a match that is not the record server") "recordstart in a normal match: refused (not the record server)"
-    Check ($C -match "\] recordstart: only from the main menu or on your own record server \(leave the match first\)") "refuse line for the player"
-    Check ($C -cnotmatch "bench: (fixed start|enabled|sv_cheats)|recordstart: (g_gametype|starting|own record server)|testmenu:|\] Recording ") "refused: no fixed start, no cheats, no record server, no menus answered, no recording"
-    Check ($C -match "recordstop: no recording running") "recordstop afterwards: no recording running"
-    $cc = Get-ChildItem $rc.Home -Recurse -Filter console_mp.log -ErrorAction SilentlyContinue
-    $cct = if ($cc) { Get-Content $cc[0].FullName -Raw } else { "" }
-    Check ($cct -match "(?s)recordstart: only from the main menu or on your own record server.*""sv_cheats"" is: ""0") "console: the refuse line, then sv_cheats still 0"
-    Check ($cct -notmatch "setviewpos|devmap|give enfield") "console: no setviewpos / devmap / give"
-    Show-Log ($C -split "`n" | Where-Object { $_ -match "\] (recordstart|recordstop)|error" })
+    Check ($rc.Result -eq "exit:0") "own match ran and quit by itself ($($rc.Result))"
+    Check ($steps.spawned -and $C -match "testmenu: enabled \(COD2O_TESTMENU=1\)") "player spawned in his own dm match on mp_toujane first"
+    Check ($C -match "recordstart: client state 8, server running 1, local 1, map mp_toujane, own record server 0, other players 0 -> restart as the own record server \(own listen server, nobody else on it\)") "Peter's state (client 8, server 1, local 1, mp_toujane, own record server 0, other players 0) now starts: restart as the own record server"
+    Check ($C -match "bench: on screen: recordstart: restarting as your Toujane record server for wintest3 \.\.\.") "on screen: 'recordstart: restarting as your Toujane record server for wintest3 ...'"
+    Check ($C -match "recordstart: g_gametype dm -> tdm for the record server" -and $C -match "recordstart: own record server is up \(devmap mp_toujane, g_gametype tdm, sv_cheats 1, not advertised; restarted over the player's own match\)" -and $C -match "recordstart: g_gametype restored to dm") "the match is replaced by the record server (devmap mp_toujane, tdm, cheats from devmap); the player's g_gametype dm is back"
+    $sid = [regex]::Match($C, "recordstart: the player's match was replaced by the record server \(sv_serverid (-?\d+) -> (-?\d+), client left the old map (\d)\)")
+    Check ($sid.Success) "the record server is a new server: $(if ($sid.Success) { $sid.Value.Substring(13) })"
+    Check ($C -match "bench: fixed start check ok: vieworg \([-\d.]+ [-\d.]+ [-\d.]+\) near target \(921 1646 216\)" -and $C -match "bench: fixed start weapon ok: enfield_scope_mp") "fixed start ok on the restarted record server"
+    $mp = [regex]::Match($C, "bench: recording start pose: [^\r\n]*; ([\d.]+) units from the fixed start \(921 1646\); player input held back during the fixed start: (\d+) usercmd\(s\)")
+    Check ($mp.Success -and [double]$mp.Groups[1].Value -lt 1.0 -and [int]$mp.Groups[2].Value -gt 0) "held still: the recording starts $(if ($mp.Success) { $mp.Groups[1].Value }) units from the fixed start ($(if ($mp.Success) { $mp.Groups[2].Value }) usercmds with input dropped)"
+    Check ($C -match "bench: on screen: Get ready - recording wintest3 starts in a moment") "on screen at the teleport: 'Get ready - recording wintest3 starts in a moment'"
+    Check ($steps.rec -and $C -match "bench: on screen: Recording wintest3 - type recordstop to finish") "on screen: 'Recording wintest3 - type recordstop to finish'"
+    Check ($C -match "recordstart: client state 8, [^\r\n]*-> refused: busy" -and $C -match "bench: on screen: recordstart refused: already recording wintest3 - type recordstop first") "a second recordstart while recording: refused, on screen"
+    $ms = [regex]::Match($C, "\] Saved wintest3 \((\d+) s, (\d+) frames\) to ")
+    Check ($steps.saved -and $ms.Success -and $C -match "bench: on screen: Saved wintest3 \(\d+ s, \d+ frames\)") "recordstop: 'Saved wintest3 ($(if ($ms.Success) { $ms.Groups[1].Value }) s, $(if ($ms.Success) { $ms.Groups[2].Value }) frames)' in the console and on screen"
+    $mrec = Join-Path $rc.Home "bench\wintest3.rec"
+    $mtext = if (Test-Path $mrec) { Get-Content $mrec -Raw } else { "" }
+    Check ($mtext -match "(?m)^cod2o-bench-rec 3\r?$" -and $mtext -match "(?m)^startpose ") "bench\wintest3.rec written (version 3, with its start pose)"
+    foreach ($n in @("match_recording", "match_refused")) {
+        $shot = Join-Path $rc.Home "$n.bmp"
+        Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 960 * 600) "back-buffer screenshot: $shot"
+    }
+    Show-Log ($C -split "`n" | Where-Object { $_ -match "\] (recordstart|recordstop|Recording|Saved|testmenu|bench: (fixed start|recording start pose|on screen))|error" } | Select-Object -First 50)
+}
+
+# TwoFly on macOS (TWOFLY_MAC=1, docs\FIXES.md #40): a windowed game always fills the current display, borderless,
+# whatever r_mode / r_customMode say, and config_mp.cfg keeps the player's own r_mode. Offscreen test mode (header):
+# the decision is logged and, for TWOFLY_MAC only, the offscreen window gets the display size too, so the back buffer
+# and the aspect ratio can be checked. Retail exe (no Steam client needed). Without TWOFLY_MAC nothing changes.
+if ((Want "twoflymac") -and -not $script:haveRetail) { Skip "twoflymac ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "twoflymac") {
+    Add-Type -AssemblyName System.Windows.Forms
+    $desk = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $deskMode = "$($desk.Width)x$($desk.Height)"
+    $deskAr = "{0:F4}" -f ($desk.Width / $desk.Height)
+    # "+seta cod2o_probe 1": one archived change, so the engine writes config_mp.cfg before it quits
+    $tfCmd = "+wait 250 +cod2o_widescreen +seta cod2o_probe 1 +wait 60 +quit"
+    function Cfg-Mode($r) {
+        $c = Get-ChildItem $r.Home -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue
+        $t = if ($c) { Get-Content $c[0].FullName -Raw } else { "" }
+        return [regex]::Match($t, '(?m)^seta r_mode "([^"]*)"').Groups[1].Value
+    }
+    $notMode = if ($deskMode -eq "3440x1440") { "5120x2880" } else { "3440x1440" }   # not a mode of this display
+
+    Write-Host "== twoflymac: TWOFLY_MAC=1, r_fullscreen 0 (TwoFly's settings), config r_mode `"$notMode`" (not a mode of this $deskMode display)"
+    $r = Invoke-Game "home-tfmac" "$common +set r_fullscreen 0 +set com_maxfps 0 $tfCmd" @{ COD2ONLINE_HEADLESS = "1"; TWOFLY_MAC = "1" } "cod2otest" 7 "seta r_mode `"$notMode`"`r`n" -exeName "CoD2MP_s_retail.exe"
+    $L = $r.Log
+    $fb = [regex]::Match($L, "resolution: r_mode `"$notMode`" from the config is not a mode of this display \(\d+ modes, [^)]*\); the engine fell back to (\d+x\d+)")
+    Check ($L -match "twofly: started by TwoFly on macOS \(TWOFLY_MAC=1\)") "the game sees TWOFLY_MAC=1"
+    Check ($L -match "resolution: r_mode from the config: $notMode") "configured r_mode $notMode read before the renderer starts"
+    Check $fb.Success "root cause: the engine replaced the configured r_mode $notMode (not a display mode) with $(if ($fb.Success) { $fb.Groups[1].Value } else { '?' }) before the window was created"
+    Check ($L -match "resolution: TwoFly on macOS: r_mode shows the display mode $deskMode for this session \(was [^)]*\); config_mp\.cfg keeps r_mode `"$notMode`"") "video menu: r_mode shows the display mode $deskMode for this session"
+    Check ($L -match [regex]::Escape("window plan (test mode): $deskMode borderless (TwoFly on macOS: display size, configured $notMode); this size is used for the offscreen window")) "decision logged: $deskMode borderless (TwoFly on macOS: display size, configured $notMode)"
+    Check ($L -match "game window created: $deskMode offscreen" -and $L -match "aspect ratio: $deskMode -> $deskAr" -and $L -match "cod2o_widescreen: $deskMode aspect $deskAr") "back buffer, vidConfig and aspect ratio at the display size $deskMode ($deskAr)"
+    $cm = Cfg-Mode $r
+    Check ($cm -eq $notMode -and $L -match "resolution: config_mp\.cfg keeps r_mode `"$notMode`" \(this TwoFly-on-macOS session plays at $deskMode\)") "config_mp.cfg written on quit and still has r_mode `"$cm`" (the player's own, not $deskMode)"
+    Check ($r.Result -eq "exit:0") "quit by itself ($($r.Result))"
+    Show-Log ($L -split "`n" | Where-Object { $_ -match "\] (twofly|resolution|window plan|game window|aspect ratio|cod2o_widescreen)|error" })
+
+    Write-Host "== twoflymac: TWOFLY_MAC=1, config r_mode 640x480 (a smaller mode of this display)"
+    $r = Invoke-Game "home-tfmac-small" "$common +set r_fullscreen 0 +set com_maxfps 0 $tfCmd" @{ COD2ONLINE_HEADLESS = "1"; TWOFLY_MAC = "1" } "cod2otest" 7 "seta r_mode `"640x480`"`r`n" -exeName "CoD2MP_s_retail.exe"
+    $L = $r.Log
+    Check ($L -notmatch "from the config is not a mode of this display") "640x480 is a mode of this display: no fallback"
+    Check ($L -match [regex]::Escape("window plan (test mode): $deskMode borderless (TwoFly on macOS: display size, configured 640x480)") -and $L -match "game window created: $deskMode offscreen" -and $L -match "aspect ratio: $deskMode -> $deskAr") "a fitting smaller mode still becomes the display size $deskMode, borderless"
+    $cm = Cfg-Mode $r
+    Check ($cm -eq "640x480") "config_mp.cfg keeps r_mode `"$cm`""
+
+    Write-Host "== twoflymac: the same config r_mode `"$notMode`" without TWOFLY_MAC (Windows): unchanged behaviour"
+    $r = Invoke-Game "home-tfmac-off" "$common +set r_fullscreen 0 +set com_maxfps 0 $tfCmd" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 "seta r_mode `"$notMode`"`r`n" -exeName "CoD2MP_s_retail.exe"
+    $L = $r.Log
+    $fb = [regex]::Match($L, "resolution: r_mode `"$notMode`" from the config is not a mode of this display \(\d+ modes, [^)]*\); the engine fell back to (\d+x\d+)")
+    $fbMode = if ($fb.Success) { $fb.Groups[1].Value } else { "?" }
+    Check ($L -notmatch "twofly:|TwoFly on macOS") "no TwoFly-on-macOS lines without TWOFLY_MAC"
+    Check ($fb.Success -and $L -match [regex]::Escape("window plan (test mode): $fbMode windowed; the offscreen window keeps the requested size") -and $L -match "game window created: $fbMode offscreen") "without TWOFLY_MAC: the engine's fallback $fbMode stays a normal window (fix-36 rule), as before"
+    Check ((Cfg-Mode $r) -ne "" ) "config_mp.cfg written (r_mode `"$(Cfg-Mode $r)`", the engine's own behaviour)"
+    Show-Log ($L -split "`n" | Where-Object { $_ -match "\] (twofly|resolution|window plan|game window|aspect ratio)|error" })
 }
 
 # Main-thread sampling profiler (FIXES #29): on with COD2O_PROFILE=1 (a 12 s blocked main thread makes the run

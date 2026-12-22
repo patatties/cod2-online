@@ -264,6 +264,40 @@ name RVA and crashed with 0xC0000005 right after `vfs active` in Steam mode (the
   `self-test: windowed clamp rule ok (...)` covers the decision in `COD2ONLINE_SELFTEST=1`. Full text:
   `docs\FIXES.md` row 36.
 
+## TwoFly on macOS: always the display size (renderer.cpp, widescreen.cpp, fix 40)
+
+* Signal: `TWOFLY_MAC=1` in the game's environment. `twofly/macos/TwoFly.sh` exports it (next to
+  `TWOFLY_COD2_SETTINGS="r_fullscreen=0 com_maxfps=0"`) for the Wine process it starts; `TwoFly.exe` ->
+  `CoD2Online.exe` (prelauncher, `SessionEnv`) -> launcher (`ChildEnvironment`) -> `CoD2MP_s.exe` pass their whole
+  environment on (tests: the stand-in game logs `env TWOFLY_MAC=1` behind the launcher and behind the prelauncher).
+  It says where the game runs, independent of the settings TwoFly passes (`r_fullscreen 0` alone can also be a Windows
+  player's own choice). `mod_renderer::twoflyMac()` reads it once; the game logs `twofly: started by TwoFly on macOS`.
+* Root cause of the small 960x600 window (Peter 2026-12-22, MacBook panel 1470x956, external ultrawide unplugged):
+  `config_mp.cfg` has `r_mode "3440x1440"`. The config creates `r_mode` as a string dvar before the renderer starts;
+  `R_EnumDisplayModes` (gfx+0x12430) then registers `r_mode` as an enum of the current display's modes (sorted by
+  width, then height), and the stock dvar code replaces a value that is not in that list with the enum's default,
+  the first mode >= 640x480 - before `createWindow` sees the request. That request (960x600 on the panel) fits the
+  display, so the fix-36 clamp (only for requests larger than the display) left a small window with a title bar.
+  Logged now: `resolution: r_mode "3440x1440" from the config is not a mode of this display (17 modes, 640x480 ..
+  1920x1080); the engine fell back to 640x480` (the Windows test; on the Mac it names the panel's fallback).
+* `planWindowed(reqW, reqH, monW, monH, displaySize)`: with `displaySize` (TwoFly on macOS and `r_fullscreen 0`) the
+  plan is always the monitor's size, borderless (`WS_POPUP` at the monitor origin), whatever `r_mode` /
+  `r_customMode` gave; `createWindow` applies it to the parms `R_CreateDevice` / `R_SetVidInfo` use, so back buffer =
+  client = window = display, and the viewport and aspect ratio follow. Without `TWOFLY_MAC` the fix-36 rule is
+  unchanged. Log: `game window created: 1470x956 borderless (TwoFly on macOS: display size, configured 3440x1440)`.
+  In the offscreen test mode the decision is logged (`window plan (test mode): ...`) and, for `TWOFLY_MAC` only, the
+  offscreen window gets that size too (so the tests see the back buffer and aspect ratio follow).
+* Video menu and config: `showDisplayModeInRmode` (widescreen.cpp, right before `R_SetWndParms`) puts `r_mode` on
+  the display mode for the session when that mode is in the list, so the video menu shows what is played instead of
+  the engine's fallback. `config_mp.cfg` keeps the player's own `r_mode`: the value captured before the renderer
+  re-registers `r_mode` is written by a hook on the config writer's value call (`Dvar_WriteVariables`, call site
+  0x0043A418 -> 0x00435FC0) while `r_mode` still holds the shown display mode; a mode the player picks in the menu is
+  written as usual. The hook is only installed with `TWOFLY_MAC=1` (the self-test checks its site on every run).
+  Without it the stock engine writes its fallback (`r_mode "640x480"` in the Windows test) over a configured mode
+  of another display whenever it saves the config.
+* Self-test `self-test: TwoFly-on-macOS window rule ok (...)`; game test `-Mode twoflymac` (retail exe, offscreen);
+  launcher / prelauncher tests: the game process sees `TWOFLY_MAC=1`. Full text: `docs\FIXES.md` row 40.
+
 ## Toujane benchmark (bench.cpp, FIXES row 37)
 
 `mod_bench::install()` registers the only two console commands, `recordstart` and `recordstop` (no clash: the
@@ -274,23 +308,28 @@ exe's command table has `record`/`stoprecord` for demos, no `recordstart`/`recor
 `activate()` (a command runs inside `Com_Frame`, the frame callbacks run before it, so adding one there is
 safe).
 
-Engine facts are checked once before use (`kEngineSites`, 16 byte patterns; the self-test checks them too): the
+Engine facts are checked once before use (`kEngineSites`, 17 byte patterns; the self-test checks them too): the
 server view reads `svs.clients` (`[0x00D3570C]`, `client_t` 0xB1064 bytes, `state` +0, `netchan.remoteAddress.type`
 +0x6E6D4: 2 loopback = the listen host, 0 bot) for `sv_maxclients` slots, `sv_running` and `cls.servername`
 (`localhost` = our own server). `decideRecordStart` (pure): main menu (client state <= 1, no server) -> start
 the record server; own record server (started by recordstart, still `devmap mp_toujane` with cheats) with
-nobody else -> record again; anything else (remote server, other humans, a normal match, still starting,
-busy) -> one refuse line, nothing changed. `checkFixedStart` (pure) guards `sendFixedStart`: only the listen
-server of this process, no other humans, `mp_toujane`.
+nobody else -> record again from the fixed start; the player's own listen server with nobody else on it, any map
+and gametype (Peter's own Toujane match, refused on 0.2.27) -> restart it as the record server (`devmap` over it;
+`ownServerTick` counts the record server as up only after a new `sv_serverid` or after the client left the old map);
+someone else's server, other humans (or unknown), still starting, busy -> refused with the reason, nothing
+changed. `checkFixedStart` (pure) guards `sendFixedStart`: only the listen server of this process, no other
+humans, `mp_toujane`.
 
 Record server: `g_gametype` -> `tdm` with `Dvar_SetString` (source code: no latch, no console line), then
 `devmap mp_toujane` through `Cbuf_AddText` (`SV_Map_f` 0x00451B60 sets `sv_cheats` = `Cmd_Argv(0) == "devmap"`);
 `ownServerTick` sees `sv_running` + `mapname` and puts the player's `g_gametype` back (the game read it in
 `G_InitGame`). `mod_testmenu::start()` answers the join menus once (allies, `weapon_british` ->
 `enfield_scope_mp`, gives up after 120 s). `steam.cpp` does not advertise the server while
-`mod_bench::privateRecordServer()`. Player lines: `Com_Printf` + `log_quiet` (cod2online.log without a second
-console copy) and the GScr `iprintlnbold`/`iprintln` server command (`"g \"...\""` / `"f \"...\""` through
-`SV_SendServerCommand` 0x0045A670 to the host's `client_t` only).
+`mod_bench::privateRecordServer()`. Player lines (`tell`): `Com_Printf` + `log_quiet` (cod2online.log without a
+second console copy) and the engine's own centre line, `CG_BoldGameMessage` (exe 0x004BF770, text in `ecx`; where
+the `iprintlnbold` server command `g` ends up, `CG_ServerCommand` 0x004D1C90), called on the client, so it also
+works on someone else's server; only while the client is in a map (its dvar pointers `[0x0166BB28]` and
+`[0x005E1330]` set). Logged as `bench: on screen: <text>`; in the main menu only the console line exists.
 
 The fixed start (`sendFixedStart`): on a plain `map` server `sv_cheats` on via the dvar API (the dvar by name,
 the server's pointer `[0x00D5284C]` and the game's own `[0x01897DEC]` that `CheatsOk` reads), restored 0.5 s / 5
@@ -301,6 +340,13 @@ usercmd angles the server ran (`pers.cmd.angles`, `gclient+0x26D4`), so with tho
 is the same in every run. `setviewpos` (`exe 0x00503730` -> `0x0051BAF0`) writes `gclient->ps.origin`
 (`+0x14`) and leaves `EF_TELEPORT_BIT` (`ps.eFlags` bit 1, at `gclient+0xA0`) set; the settle code clears it each
 frame. The active weapon is verified against `0x00513B70("enfield_scope_mp")` (`0x005D9F80 + cur*0x2C`).
+`setviewpos` takes the view position: `Cmd_SetViewpos_f` subtracts `ps.viewheight` (`gclient+0xF8`, float) from z
+and `TeleportPlayer` adds 1 unit. The player is held still from `sendFixedStart` until the run starts (`ST_SETTLE`,
+and the settle before replay loop 2+): `onUserCmd` drops movement, buttons and turning from the `CL_CreateCmd`
+output (`holdCmd`, pure) and holds the usercmd angles (`g_target.holdCmd`) and `cl.viewangles`. Without it the
+player could walk away during the 3 s settle (Peter's 0.2.27 recording started 72 units from the fixed start while
+its header said 921 1646 216). `COD2O_BENCH_TEST_SETTLE_INPUT=1` (tests only) feeds walking, firing and turning
+into the held usercmds to show none of it gets through.
 
 The scripted loop is `kPhases[]` (10 phases, 41000 ms; `+forward`/`+moveright`/`+moveleft`/`+back`/`+right`,
 `cl_yawspeed` 90/60/20, `toggleads`/`leaveads`, `+attack` events with `bench: shoot: ...` markers). Frame
@@ -313,9 +359,15 @@ per-phase stats, `replay_check` for replays) and per-frame CSV `bench/bench-<tag
 
 Record/replay: `ensureInputHook` patches the `call CL_CreateCmd` at `0x00408BD5` (target `0x00408B00`) with a
 naked thunk. Recording stores each `CL_CreateCmd` result (15 fields + `serverTime` delta) and, at the end, the
-version 2 header (`duration` server/wall ms, `presses`, `shots` = ammo + clip used of the start weapon
+version 3 header (`duration` server/wall ms, `presses`, `shots` = ammo + clip used of the start weapon
 (`getammocount` layout: `bg_weaponDefs[w]` at 0x01728200, `ammoIndex` +0x1C8 / `clipIndex` +0x1D0, `ps.ammo`
-`gclient+0x144`, `ps.ammoclip` `+0x344`), `end` = server origin + server view angles) to `bench/<tag>.rec`.
+`gclient+0x144`, `ps.ammoclip` `+0x344`), `end` = server origin + server view angles, `startpose` = server origin +
+view angles + `delta_angles` read right before the first recorded usercmd) to `bench/<tag>.rec`. A version 3
+recording's replay starts from its `startpose` (`targetFromRecording`, pure): `setviewpos x y z+viewheight yaw` and
+the usercmd held at `ANGLE2SHORT(0, yaw, 0) - recorded delta_angles`, so the replay gets the recording's
+`delta_angles` and every recorded usercmd angle means the same view; `bench: replay loop N start pose: ... -> the
+recording's start pose` checks origin, yaw and `delta_angles` before each loop. Version 1/2 recordings replay from
+the nominal fixed start.
 Replay is time-based (`buildPlayback` + `ReplayCursor`, pure): the timeline keeps frame 0 and every frame with a
 `serverTime` step > 0 (the server only runs a usercmd newer than the last, `SV_UserMove` 0x004562D6); each
 usercmd keeps the engine's `serverTime`, the replay clock is `serverTime - serverTime(first replay usercmd)`, and
@@ -324,8 +376,8 @@ view/usercmd angles, pending presses delivered once each with a release in betwe
 changes). A usercmd with an unchanged `serverTime` repeats the previous output. The run is measured as one
 `replay` phase plus per-second lines and ends with `bench: replay summary: ...` (duration, server time, attack
 presses, shots, end pose distance and yaw/pitch difference vs the recording). Self-test
-(`mod_bench::selfTest`): phase table, stats math, formatting, record line + v2 header, recording names,
-recordstart/fixed start rules, the replay cursor (presses at 1/17/50 ms steps, double tap, hold length, angle
+(`mod_bench::selfTest`): phase table, stats math, formatting, record line + v2/v3 header, the hold and the
+v3 replay target, recording names, recordstart/fixed start rules (Peter's own-match state starts), the replay cursor (presses at 1/17/50 ms steps, double tap, hold length, angle
 wrap), the engine sites and the `CL_CreateCmd` site. Tests: `-Mode bench` and `-Mode recordstart` in
 `tests/run_background_test.ps1`. Full text: `docs/BENCH.md`.
 

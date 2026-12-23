@@ -775,6 +775,43 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   * `-Mode selftest`, `bench` and `recordstart` pass; version 2 and 3 files still load and replay.
 * Not verified: the Mac (Wine); a version 4 recording of a real player.
 
+## LAN list: slow (Wi-Fi) hosts are listed too (fix 46)
+
+* Problem (night test 2026-12-23, D4): Peter's Mac hosting over Wi-Fi (Mach9) answered a LAN broadcast from this PC and 400 of
+  400 unicast probes, but the game's own LAN list on Windows missed it in both refreshes, while a Windows server on the same PC
+  was listed. Earlier (`work\notes\mach9-mac-lead.md` T3) the Mac was listed 3 of 4 times, when it was the only server.
+* Cause (stock engine, CoD2MP_s 1.3). `UI_DoServerRefresh` (0x00539490) ends a refresh as soon as no ping is pending and at
+  least one server is known (`test esi, esi` at 0x00539515 -> `UI_BuildServerDisplayList(2)` + `UI_StopServerRefresh`
+  0x00539410). LAN servers are listed only after their ping. A server on a cable or on the same PC answers the broadcast at
+  once and its ping one frame later (+15 ms), so the refresh ended after ~30 ms; a host that answers the broadcast later is
+  added to the list (`cls.localServers`, 0x0068A544) but never pinged. On Wi-Fi with power saving the access point holds
+  broadcasts until its next beacon: the Mac answered in 100-200 ms. Alone on the LAN such a host shows up, because the stock
+  code waits for the first answer. The broadcast goes out once per refresh (two copies at the same moment to 28960-28963), so
+  a broadcast that Wi-Fi drops loses the host for that refresh.
+* What the mod does (`src\mod\lanlist.cpp`), only for the LAN source: the refresh stays open until 1500 ms after its broadcast
+  and the list shows what has answered so far (`UI_BuildServerDisplayList(2)` each frame), so late answers are pinged and
+  listed; the broadcast is sent again at +300 and +700 ms through the engine's own send loop (`CL_LocalServers_f` after its
+  list reset, 0x00411B1C, on a frame like its own; the servers found stay). Internet and favourites are unchanged.
+  `COD2O_LANLIST=0` = stock. Sites: call 0x00539697 (`Cbuf_AddText("localservers\n")` in `UI_StartServerRefresh`: start
+  time), jmp 0x00539490 (resends), jmp 0x00539515 (stop check); the code they return into is checked too (all or nothing).
+* Results (Windows, retail exe, offscreen, 2026-12-23; `work\tmp\gamesmac-run\lanrace2.py`: fake LAN servers in the test
+  script, one answering at once, one after 150 or 400 ms, optionally dropping the first broadcast of each refresh; two
+  refreshes per case; the same build with `COD2O_LANLIST=0` and without; evidence in
+  `work\notes\gamesmac-evidence\lan-2026-12-23\race2-*`):
+
+  | case (two refreshes each) | stock: slow host listed | fix 46 |
+  |---|---|---|
+  | slow host (150 ms) alone | 2/2 | 2/2 |
+  | fast + slow (150 ms) | 0/2, game: "1 servers listed" | 2/2, "2 servers listed", ping 162 |
+  | fast + slow (400 ms) | 0/2 | 2/2 |
+  | slow alone, first broadcast lost | 0/2, the refresh never ends | 2/2, pinged at +450 ms |
+  | fast + slow, first broadcast lost | 0/2 | 2/2 |
+
+  The fast host: listed 6/6 in both, pinged at +15 ms in both. A LAN refresh now ends after ~1505 ms instead of ~30 ms.
+  Self-test (`COD2ONLINE_SELFTEST=1`, retail exe): 43 patch sites, 0 failed.
+* Not verified: the real Mac as the host with this build (its screen was locked that night); the Steam exe (same code; the
+  self-test checks the sites).
+
 ## Statelessness (home folder)
 
 * `fs_homepath` = `%USERPROFILE%\Documents\My Games\CoD2-Online` (via `SHGetKnownFolderPath(FOLDERID_Documents)`,

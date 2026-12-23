@@ -9,6 +9,7 @@
 #include "menupatch.h"
 #include "mode.h"
 #include "twoflysettings.h"
+#include "../src/core/regfolder.h"
 #include <compressapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -807,6 +808,15 @@ static void DisableWineCrashDialog() {
     if (e == ERROR_SUCCESS) Log("wine: crash dialog disabled (ShowCrashDialog=0)");
     else Log("wine: could not disable the crash dialog (error %ld)", e);
 }
+// Wine on a Mac: in a map the mod takes away the Wine server's right to make files in the registry folder, for a moment every
+// 30 s, so that it does not save in play (src\mod\regsave.cpp, FIXES #50). A game that is killed in such a moment cannot give
+// the right back; the launcher does, after every game and at its own start. Without it Wine runs, but saves no registry.
+static void RepairRegistryFolder(const char* when) {
+    regfolder::Folder f; bool writable = true;
+    if (!regfolder::onMac() || !f.open() || !f.read(&writable) || writable) return;
+    bool ok = f.setWritable(true) && f.read(&writable) && writable;
+    Log("wine: the registry folder was read-only %s: %s", when, ok ? "writable again" : "could not make it writable");
+}
 // +set dedicated 1|2 anywhere in the game command line: a dedicated server never presents a frame and is not guarded.
 static bool IsDedicatedCmd(const ws& cmdline) {
     int n = 0; LPWSTR* v = CommandLineToArgvW((L"x " + cmdline).c_str(), &n);
@@ -904,6 +914,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else if (a == L"--version") { Log("CoD2 Online launcher %s", LAUNCHER_VERSION); return 0; }
         else { if (!pass.empty()) pass += L' '; pass += Quote(a); }
     }
+    RepairRegistryFolder("at the start");
     // TwoFly's game settings (env TWOFLY_COD2_SETTINGS, twoflysettings.h): parsed strictly, allow-listed names only.
     // Without the variable nothing is logged. Applied in run() below, after every other game argument.
     twofly::Parsed twoflySettings = twofly::Parse(A(EnvVar(L"TWOFLY_COD2_SETTINGS")));
@@ -1122,6 +1133,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 }
             }
             uint64_t ranMs = GetTickCount64() - t0;
+            RepairRegistryFolder("after the game");
             started = ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
             if (ev) CloseHandle(ev);
             CloseHandle(pi.hProcess);

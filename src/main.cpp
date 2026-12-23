@@ -78,6 +78,7 @@ static void modInit() {
     mod_bench::install();      // recordstart / recordstop commands; COD2O_BENCH* environment runs (bench.cpp)
     mod_ssecull::install();    // renderer culling tests in SSE instead of x87: Wine default, COD2O_SSECULL=0|1
     mod_ssefx::install();      // FX curve/transform functions in SSE instead of x87: Wine default, COD2O_SSEFX=0|1
+    mod_regsave::install();    // Mac: Wine's save of the registry stays out of play
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 
@@ -148,6 +149,7 @@ static void selfTest(HMODULE self) {
     mod_wine_dep::selfTest();
     mod_ssecull::selfTest(paths::exeDir());
     mod_ssefx::selfTest();
+    mod_regsave::selfTest();
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();
@@ -195,6 +197,7 @@ static bool isCoD2MP13() {
 }
 
 BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_DETACH) mod_regsave::atExit();
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(self);
     if (!proxy_load(self)) {

@@ -71,6 +71,7 @@ static void modInit() {
     mod_menucursor::install();
     mod_testmode::install();
     mod_connlog::install();
+    mod_lanlist::install();    // LAN server list: slow (Wi-Fi) hosts are listed too (fix 46); COD2O_LANLIST=0 = stock
     mod_framepacing::install();
     mod_testmenu::install();   // COD2O_TESTMENU=1 only
     mod_bench::install();      // recordstart / recordstop commands; COD2O_BENCH* environment runs (bench.cpp)

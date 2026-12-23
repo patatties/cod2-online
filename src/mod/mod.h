@@ -25,6 +25,7 @@ namespace mod_widescreen  { void install(); void selfTest(const char* gameDir);
 namespace mod_menucursor  { void install(); }
 namespace mod_testmenu    { void install(); void start(); }  // COD2O_TESTMENU=1: joins a team and spawns by itself; start(): once for recordstart (testmenu.cpp)
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
+namespace mod_lanlist     { void install(); }  // LAN server list waits for slow (Wi-Fi) hosts, broadcast sent again (fix 46)
 struct IDirect3D9;
 namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */
     // Bench hook (src/mod/bench.cpp): called by the Present hooks once per presented frame, after Present returned.

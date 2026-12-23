@@ -9,7 +9,8 @@
  * + a dedicated server command line, e = under Wine + an engine error dialog, m = under Wine + a message box, - = no log at all. The log is opened
  * share-readable and stays open while the run lasts, like the real mod (src\core\log.cpp), so the guard must be able to read
  * it while the game runs. A run that is not killed adds a
- * line to ended.txt. DUMMY_CHILD=1: CoD2Online.exe starts CoD2MP_s_retail.exe next to it and waits, like the real launcher;
+ * line to ended.txt. DUMMY_SHADERS=<text>: each run adds that text and a line end to mtld3d_shaders.bin next to it, like mtld3d
+ * on a Mac. DUMMY_CHILD=1: CoD2Online.exe starts CoD2MP_s_retail.exe next to it and waits, like the real launcher;
  * a hanging game then also starts winedbg.exe (both copies of this program). */
 #include <windows.h>
 #include <stdio.h>
@@ -28,8 +29,11 @@ static HANDLE start(const char* exe) {
     if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return NULL;
     CloseHandle(pi.hThread); return pi.hProcess;
 }
+/* The game and its winedbg.exe end at the same moment: one writes at a time, or their lines land on top of each other. */
 static void ended(const char* who) {
-    FILE* f = fopen("ended.txt", "a"); if (f) { fprintf(f, "%s\n", who); fclose(f); }
+    FILE* f; int i;
+    for (i = 0; !(f = _fsopen("ended.txt", "a", _SH_DENYRW)) && i < 200; i++) Sleep(5);
+    if (f) { fprintf(f, "%s\n", who); fclose(f); }
 }
 int main(void) {
     char cwd[MAX_PATH], v[64], ev[128];
@@ -63,6 +67,7 @@ int main(void) {
         fseek(f, 0, SEEK_SET); while ((c = fgetc(f)) != EOF) if (c == '\n') run++;
         fseek(f, 0, SEEK_END); fprintf(f, "%s\n", GetCommandLineA()); fclose(f);
         FILE* logf = NULL;
+        if (GetEnvironmentVariableA("DUMMY_SHADERS", v, sizeof v) && (f = fopen("mtld3d_shaders.bin", "ab")) != NULL) { fprintf(f, "%s\n", v); fclose(f); }
         if (GetEnvironmentVariableA("DUMMY_LOGS", logs, sizeof logs)) kind = *entry(logs, run);
         if (kind && kind != '-' && GetEnvironmentVariableA("COD2O_TEST_GAMELOG", cwd, sizeof cwd) && (logf = _fsopen(cwd, "w", _SH_DENYWR)) != NULL) {
             fprintf(logf, "00:00:00.000 [info] CoD2Online v0.0.0 loaded (test)\n");

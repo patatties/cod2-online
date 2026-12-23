@@ -63,6 +63,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 48 | A self-update was lost when another program held a file the launcher had just written. The launcher writes a new mod into `cache\mod\.stage-<ver>-<pid>\` (a new prelauncher into `cache\prelauncher\.stage-<pid>\`, a new launcher into `CoD2Online.exe.new`) and renames it into place; a sync or scan client that opens a new file at that moment makes the rename fail (`update: rename failed (error 5)`, `launcher\update.h`), and the game starts with the old mod until a later start gets the update. v0.2.30 release tests with the test folder under `C:\DEV` (backed up by Synology Drive): `-Mode update` 41/7, 45/3, 44/4, under `%LOCALAPPDATA%` 48/0; again before this fix (2026-12-23): 48/0, 47/1, 41/7 under `C:\DEV`. Players hit it when `Documents` is synced (OneDrive on Windows, iCloud on a Mac) or the exe sits in a synced folder | `launcher\busyfile.h` (`busyfile::Retry`, shared by the launcher and the prelauncher): a rename, replace or delete that fails with access denied (5), sharing violation (32), lock violation (33), a mapped section (1224) or busy (170, EBUSY under Wine) is tried again, 10 tries in about 2 s (50, 100, 150, 200, 250, then 300 ms apart); every retry and the outcome are logged (`update: rename .stage-0.5.0-23560 -> 0.5.0: busy (error 5), retry 1 of 9 in 50 ms`, `...: done at try 2 (62 ms)`, or `...: still busy, giving up at try 10 (2063 ms, error 5)` followed by the old failure line). Any other error fails at once, as before, and nothing waits when nothing is held. Used for the mod install rename, the overlay copy and replace and the removal of an overlay file no longer used, the prelauncher install rename (launcher and the prelauncher's own self-update), and the exe renames of the launcher self-update (and the restore of `.old`, now logged when it fails). Test aid `COD2O_TEST_BUSY_MS=<ms>` holds a just-written file. See "Busy files during an update" | `launcher/busyfile.h`, `launcher/update.h`, `launcher/prelaunch.h`, `launcher/selfupdate.h`, `launcher/prelauncher/feed.h`, `tests/run_background_test.ps1`, `docs/LAUNCHER.md`, `docs/PRELAUNCHER.md` | v0.2.30 release tests (`work\notes\v0.2.30.md`); tests `-Mode update` (test folder under `C:\DEV` and under `%LOCALAPPDATA%`), `launcher`, `prelauncher` |
 | 49 | A prelauncher that updated itself while it was open left no window at all: it showed for a second or two, disappeared, and the player had to start the exe again. The open copy installs the new one, starts it with `--origin` and keeps its own window until the new one is up (`HandOver` in `launcher\prelauncher\feed.h` waits for that); the new copy looked for a prelauncher window first, found that one, took it for "already running" and ended itself, and then the old copy closed as planned. In every prelauncher up to 0.3.13, on Windows and on a Mac. TwoFly hides it, because it updates the prelauncher before the start (`--update-only`); a plain start of the exe and the Mac app do not. Seen on 2026-12-23 on a MacBook Air M4: launcher 0.3.7 opened the installed 0.3.12, that one installed 0.3.13 and handed over, and no window came for 120 s | A copy started with `--origin` counts only a window of its own version (window title) as "already running". A hand-over always goes to a newer version, so the window of the copy that is about to close no longer counts, while two quick starts still end up with one window. Only the new copy decides, so a prelauncher with this fix also takes over correctly from every older one | `launcher/prelauncher/prelauncher.cpp`, `tests/run_background_test.ps1`, `docs/PRELAUNCHER.md` | test `-Mode prelauncher` (an open prelauncher installs 9.0.0 and hands over; the new copy must make its own window): fails before the fix, passes after it |
 | 50 | On a Mac one frame takes 35 to 70 ms about 30 s after every start. With HOST and JOIN in TwoFly the game goes straight into a map, so the player sees it. Wine's server saves the registry at that moment: 3 to 4 MB of text, and it has one thread, so no program gets an answer meanwhile, and every frame asks it something. The first save after a start always writes everything, also when nothing changed | In a map the mod takes away the right to make files in the folder of the registry for half a second around the moment of each save (every 30 s). The server then changes nothing and tries again 30 s later, so the save comes at the first turn out of play (menu, loading map) or at the end of the game, as always. A CD key that is not on disk yet is saved right away. The right comes back after each window, when the game ends, by the launcher after a game that was killed, and at every start. Mac hosts only. See "Registry save on a Mac" | `src/mod/regsave.cpp`, `src/core/regfolder.h`, `launcher/launcher.cpp` | Wine source (`server/registry.c`, `file.c`, `change.c`); measured on a MacBook Air M4 |
+| 51 | On a Mac the picture stood still the first time an effect appeared: 80 to 96 ms at the first shot, 82 to 84 ms at the first model lit by the light grid, 50 to 84 ms at the first grenade shellshock (MacBook Air M4, Mach9 v0.8.1, empty shader caches). mtld3d builds the Metal shaders and the pipeline of an effect in the frame that draws it first. The list of what it built (`mtld3d_shaders.bin`, next to the running exe) was in the launcher's temporary folder, so it was gone after every game | (1) At the end of the map load the mod draws every combination of shaders, vertex layout and blend state of the loaded materials once, as a triangle without a surface: everything is built behind the loading screen and no pixel changes. (2) The launcher keeps `mtld3d_shaders.bin` in `My Games\CoD2-Online\cache\shaders` between two games. (1) only when Direct3D says it is `mtld3d`, (2) only under Wine: nothing changes on Windows. See "Effect warm-up and shader cache on a Mac" | `src/mod/effectwarmup.cpp`, `src/mod/framepacing.cpp` (`drawnByMtld3d`), `launcher/shadercache.h`, `launcher/launcher.cpp`, `docs/LAUNCHER.md` | mtld3d v0.19.1 source, own disassembly of the renderer; tests `-Mode selftest`, `-Mode launcher` (the kept file, nine cases), `-Mode fpslog` (every combination drawn, every texture of the kind its shader wants) |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -977,6 +978,48 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 * `kill -9` in the moment the folder is closed (off screen, through the app and through TwoFly): only the game: the launcher opens the
   folder within 0.1 s and even that save still comes; everything at once, or Wine's server: the folder stays closed, the old files are
   whole, and the next start opens it within 1 s; the launcher or the start script: the game goes on and opens it itself.
+
+## Effect warm-up and shader cache on a Mac (fix 51)
+
+* Problem (MacBook Air M4, Mach9 v0.8.1, vsync on, 1710x1112, 4x anti-aliasing): the picture stood still the first time an
+  effect appeared. With nothing in macOS's own Metal cache, as on a new Mac or after a macOS update: 80 to 96 ms at the first
+  shot, 82 to 84 ms at the first model lit by the light grid, 50 to 84 ms at the first grenade shellshock (three starts).
+* Cause: mtld3d (Direct3D 9 on Metal) builds a Metal library for every shader variant (11 to 34 ms each) and a pipeline for
+  every new combination of shaders, vertex layout, blend state and target format (4 to 16 ms), in the frame that draws it first;
+  measured with a timing library in front of mtld3d. Its `shader.asyncCompile` (on by default) can leave such a draw out for a
+  frame or two, but only when no later picture depends on this one. This renderer reads its own picture back (glow, shellshock),
+  so the frame waits. No mtld3d setting changes that without missing effects.
+* The list of what it built, `mtld3d_shaders.bin`, sits next to the game's exe. That is the launcher's temporary folder, so it
+  was gone after every game, on the app route and on the TwoFly route.
+* The mod draws everything once at the end of the map load (`src/mod/effectwarmup.cpp`), right behind render command 33, with which
+  the engine itself draws every loaded image once. For every loaded material it goes through the technique types that play uses with
+  this map's fog, and draws one triangle for each combination of shaders, state bits and vertex layout that was not there yet.
+  Its three corners are the same point, so no pixel changes. It uses the renderer's own state functions and keeps its idea of
+  the device state right. Toujane: 366 combinations of 391 materials.
+  * The fog decides which shaders play uses. It is taken from what the map asked for: the fog of the last frame is still "none"
+    at that moment on a Mac.
+  * The draws stand inside an occlusion query. On the loading screen mtld3d may leave a draw out while its shaders are being
+    built, and then builds the pipeline at the next such draw, in play. It never leaves out a draw that is counted.
+  * mtld3d makes a separate shader for each kind of texture (2D, cube, volume), so every sampler gets a texture of the kind its
+    shader declares. The first version gave the two light grid tables, which are cubes, a 2D stand-in: the first model in the
+    light grid still took 65 to 85 ms. `COD2O_WARMUP=2` compares the kinds; `-Mode fpslog` checks that none differs.
+  * Not drawn: the debug techniques, which play never uses, and depth, sky and shadow with their own targets. The first picture of
+    the map uses those (measured), behind the loading screen.
+* Only when Direct3D says it is `mtld3d`, so nothing changes on Windows or with DXVK. Log: `effectwarmup: N combinations of M
+  materials drawn once at the end of the map load (x ms, ...)`. `COD2O_WARMUP=0|1|2` is for tests only.
+* The launcher keeps `mtld3d_shaders.bin` in `My Games\CoD2-Online\cache\shaders` between two games (`launcher\shadercache.h`, see
+  docs\LAUNCHER.md "Shader cache on a Mac"), so a later start builds everything before the first picture. It holds the game's
+  own shaders, so it is made on the player's Mac and never shipped.
+* Measured on both real start routes with empty caches (`mp_toujane`, 65 s of play with input, three starts each): 0.2.34 built 14
+  to 16 libraries and 16 to 19 pipelines in play, together 485 to 582 ms, and three to five frames per start of 50 to 96 ms
+  waited for them. With this fix: none built in play, no frame that waited.
+  * Loading screen: 0.3 to 0.45 s longer at the very first start (198 libraries and 310 pipelines, where 0.2.34 builds 131 and
+    64 there; `mp_matmata`, with the most combinations: 0.4 s), a later start as long as before.
+  * Between the effects nothing changed: graphics time and processor time per picture are the same.
+  * All 15 stock maps (Windows, offscreen): 306 to 382 combinations. Together they need 1.6 times as many as Toujane alone, so
+    the kept file stays small (207 KB after the first game on Toujane; mtld3d packs it into 24 KB at the next start).
+* Other long frames have another cause and are still there: Wine saves its registry about 29 s after the start, and macOS starts
+  Spotlight workers about 44 s after the start.
 
 ## Statelessness (home folder)
 

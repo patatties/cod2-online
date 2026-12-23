@@ -857,15 +857,59 @@ if (Want "launcher") {
     } finally { if (-not $op.HasExited) { $op.Kill() } }
     $t = Guard-Case "hangalways" "0" 6000 "h" @{ COD2O_TEST_STARTUP_MS = "1200" } "" -Child
     Check ($t.Result -eq "exit:1" -and $t.Runs.Count -eq 6 -and $t.Ended.Count -eq 0 -and $t.Log -match "starting the game again \(5/5\)" -and $t.Log -match "6 starts failed, not restarting") "always hanging: 6 starts, then stops with exit 1 ($($t.Runs.Count) runs)"
-    # the last (6th) start gets three times the limit: a slow last start is not killed at the normal limit
+    # the last (6th) start gets three times the limit: a slow last start is not killed at the normal limit (its winedbg.exe ends
+    # at the same moment, and may or may not be on the list yet)
     $t = Guard-Case "lasthang" "0" 3000 "h" @{ COD2O_TEST_STARTUP_MS = "1200" } "" -Child
-    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 6 -and $t.Ended.Count -eq 1 -and ([regex]::Matches($t.Log, "no first frame")).Count -eq 5) "the last (6th) start gets 3x the limit: 5 restarts, the 6th runs on to its own exit ($($t.Runs.Count) runs, $($t.Ended.Count) finished)"
+    Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 6 -and $t.Ended -contains "game" -and ([regex]::Matches($t.Log, "no first frame")).Count -eq 5) "the last (6th) start gets 3x the limit: 5 restarts, the 6th runs on to its own exit ($($t.Runs.Count) runs, finished: $($t.Ended -join ','))"
     # not under Wine (Windows): nothing of it
     Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
     $t = Guard-Case "notwine-crash" "C0000005" 300 "" @{ COD2O_TEST_WINE = "0" }
     Check ($t.Result -eq "exit:$av" -and $t.Runs.Count -eq 1 -and $t.Log -notmatch "start-up guard|crash dialog|starting it again" -and -not (Test-Path "HKCU:\$wreg")) "not under Wine (Windows): no guard, no retry, no registry change"
     $t = Guard-Case "notwine-hang" "0" 3000 "h" @{ COD2O_TEST_WINE = "0"; COD2O_TEST_STARTUP_MS = "1200" }
     Check ($t.Result -eq "exit:0" -and $t.Runs.Count -eq 1 -and $t.Ended.Count -eq 1 -and $t.Log -notmatch "no first frame") "not under Wine (Windows): a start without a frame is not watched"
+    Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+
+    # (f) mtld3d's shader cache lives on from one game to the next (launcher\shadercache.h, docs\FIXES.md #51): a full package
+    # with the stand-in game, which adds one line to mtld3d_shaders.bin per run, in a loader folder of its own
+    Write-Host "== launcher: shader cache kept between two games on a Mac"
+    $sc = Join-Path $lt "shaders"; $sgame = Join-Path $sc "game"; New-FakeSteam $sgame
+    $sexe = Join-Path $sc "CoD2Online.exe"; $stmp = Join-Path $sc "temp"; $shome = Join-Path $sc "home"; $slog = Join-Path $sc "launcher.log"
+    New-Item -ItemType Directory -Force $stmp, $shome | Out-Null
+    Invoke-Native (Join-Path $launcherDir "pack.exe") @("--stub", (Join-Path $launcherDir "launcher.exe"), "--out", $sexe, "--stage", $sgame, "--rename", "mss32.dll=mss32_orig.dll", "--mod-stage", $modStage, "--mod-version", $version) | Out-Null
+    $sglog = Join-Path $shome "cod2online.log"; $skept = Join-Path $shome "cache\shaders\mtld3d_shaders.bin"; $sloader = Join-Path $stmp "CoD2Online"
+    function Shader-Case($text, $exits, $logs, $extra = @{}, $gargs = "") {
+        Remove-Item $slog -ErrorAction SilentlyContinue
+        $envv = @{ TMP = $stmp; TEMP = $stmp; COD2O_TEST_WINE = "1"; COD2O_TEST_WINE_REG = $wreg; COD2O_TEST_GAMELOG = $sglog; COD2ONLINE_HOME = $shome
+                   COD2O_LAUNCHER_LOG = $slog; DUMMY_EXITS = $exits; DUMMY_LOGS = $logs; DUMMY_RUN_MS = "300"; DUMMY_SHADERS = $text }
+        foreach ($k in $extra.Keys) { $envv[$k] = $extra[$k] }
+        $r = Invoke-Hidden $sexe "--no-ui --steam --no-update --cache-dir `"$sc\cache`" $gargs" $sc $envv
+        return @{ Result = $r; Log = $(if (Test-Path $slog) { Get-Content $slog -Raw } else { "" }); Loader = (Test-Path $sloader)
+                  Kept = $(if (Test-Path $skept) { @(Get-Content $skept) -join "," } else { "none" }) }
+    }
+    $t = Shader-Case "one" "0" "p"
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "one" -and -not $t.Loader -and $t.Log -match "shader cache: 1 KB kept for the next start" -and $t.Log -notmatch "put next to the game") "first game: its shader cache is kept in My Games, the loader folder is gone ($($t.Kept))"
+    $t = Shader-Case "two" "0" "p"
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "one,two" -and $t.Log -match "shader cache: 1 KB put next to the game") "second game: starts with the cache of the first and adds to it ($($t.Kept))"
+    $t = Shader-Case "server" "0" "D" @{} "+set dedicated 1"
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "one,two" -and $t.Log -notmatch "shader cache") "a dedicated server leaves the kept cache alone ($($t.Kept))"
+    $t = Shader-Case "three" "C0000005,0" "h,p"
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "three" -and $t.Log -match "shader cache: dropped, the start failed") "a start that crashes loses the cache: the next try starts without it ($($t.Kept))"
+    $t = Shader-Case "four" "0" "p,h" @{ COD2O_FROM_PRELAUNCHER = "1" }
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "three,four") "a prelauncher session keeps it too ($($t.Kept))"
+    $t = Shader-Case "five" "C0000005" "h" @{ COD2O_FROM_PRELAUNCHER = "1" }
+    Check ($t.Result -eq "exit:$av" -and $t.Kept -eq "none") "no picture in a prelauncher session: the cache is not used again ($($t.Kept))"
+    # a launcher that was killed leaves the loader folder behind
+    New-Item -ItemType Directory -Force $sloader | Out-Null; [IO.File]::WriteAllText("$sloader\mtld3d_shaders.bin", "left`n")
+    [IO.File]::WriteAllText($sglog, "[info] wine: running under Wine 11.23`n[info] framepacing: first frame presented via x`n")
+    $t = Shader-Case "six" "0" "p"
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "left,six" -and $t.Log -match "(?s)kept for the next start.*removed old loader folder.*put next to the game") "a killed launcher: the next start saves the cache from the old loader folder ($($t.Kept))"
+    New-Item -ItemType Directory -Force $sloader | Out-Null; [IO.File]::WriteAllText("$sloader\mtld3d_shaders.bin", "bad`n"); Remove-Item $skept
+    [IO.File]::WriteAllText($sglog, "[info] wine: running under Wine 11.23`n")
+    $t = Shader-Case "seven" "0" "p"
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "seven") "a killed start without a picture: its cache is thrown away ($($t.Kept))"
+    Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
+    $t = Shader-Case "eight" "0" "p" @{ COD2O_TEST_WINE = "0" }
+    Check ($t.Result -eq "exit:0" -and $t.Kept -eq "seven" -and $t.Log -notmatch "shader cache") "not under Wine (Windows): nothing of it ($($t.Kept))"
     Remove-Item "HKCU:\$wreg" -Recurse -Force -ErrorAction SilentlyContinue
     $TimeoutSec = $gsave
 }
@@ -1599,9 +1643,9 @@ elseif (Want "fpslog") {
 
     # Commands come in through rcon, not "+wait N +exec cod2o_test.cfg": a waiting cfg blocks the command buffer the
     # hook's menu responses go through.
-    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3 + COD2O_SSECULL_VERIFY=1 + COD2O_SSEFX_VERIFY=1"
+    Write-Host "== fpslog: +map mp_toujane with COD2O_TESTMENU=1 (auto menus -> gameplay) + COD2O_PROFILE=1 + COD2O_MSVCRT_MEMSET=3 + COD2O_SSECULL_VERIFY=1 + COD2O_SSEFX_VERIFY=1 + COD2O_WARMUP=2"
     $mapArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set r_swapInterval 0 +set com_maxfps 100 +set cod2o_fpslog 2 +set net_port 28975 +set rcon_password cod2otest +map mp_toujane"
-    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3"; COD2O_SSECULL_VERIFY = "1"; COD2O_SSEFX_VERIFY = "1" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
+    $s = Invoke-Game "home-testmenu" $mapArgs @{ COD2ONLINE_HEADLESS = "1"; COD2O_TESTMENU = "1"; COD2O_PROFILE = "1"; COD2O_MSVCRT_MEMSET = "3"; COD2O_SSECULL_VERIFY = "1"; COD2O_SSEFX_VERIFY = "1"; COD2O_WARMUP = "2" } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async
     Check (Wait-GameLog $s "testmenu: in game \(spawned\)" 60) "reached in-game (spawned)"
     Send-Rcon 28975 "cod2otest" "cod2o_menus"
     Send-Rcon 28975 "cod2otest" "cod2o_screenshot testmenu_spawned"
@@ -1636,6 +1680,8 @@ elseif (Want "fpslog") {
     Check ($r.Log -notmatch "ssecull verify: [^\r\n]*(differs|, [1-9]\d* differ)") "no x87/SSE culling difference in any verify line"
     Check ($r.Log -match "ssefx: on \(4 FX curve/transform functions use SSE instead of x87; COD2O_SSEFX_VERIFY=1\), verify: every call is compared with the original x87 function") "SSE FX installed in verify mode (COD2O_SSEFX_VERIFY=1)"
     Check ($r.Log -notmatch "ssefx verify: [^\r\n]*(differs|, [1-9]\d* differ)|ssefx: x87 control word") "no x87/SSE FX difference in any verify line, the FPU guard never tripped"
+    Check ($r.Log -match "effectwarmup: [1-9]\d* combinations of [1-9]\d* materials drawn once at the end of the map load \([\d.]+ ms, fog [012], ") "effect warm-up: the shader combinations of the map drawn once (COD2O_WARMUP=2)"
+    Check ($r.Log -match "effectwarmup: 0 textures of another kind than the shader wants") "effect warm-up: every texture is of the kind its shader wants (2D, cube, volume)"
     $shot = Join-Path $r.Home "ssefx_smoke.bmp"
     Check ((Test-Path $shot) -and (Get-Item $shot).Length -gt 4 * 640 * 480) "back-buffer screenshot ssefx_smoke.bmp (the smoke grenade effects of the FX verify)"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "\] testmenu:|cod2o_menus|connect: in game|framepacing: per second|\] profile:|\] memset:|\] ssecull|\] ssefx|error" })

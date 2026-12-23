@@ -38,7 +38,11 @@ namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDi
     // Present/vsync state from the last device create/reset (bench JSON): r_swapInterval at that moment, requested and
     // driver-reported PresentationInterval (0x80000000 IMMEDIATE, 1 ONE, ...), display refresh in Hz.
     void presentInfo(int* swapInterval, unsigned* requested, unsigned* effective, int* displayHz);
+    bool drawnByMtld3d();  // the device in use belongs to mtld3d (Direct3D 9 on Metal: Mach9 on a Mac)
 }
+// Every loaded effect drawn once, invisibly, at the end of the map load: no wait for its shaders in play. With mtld3d
+// only; COD2O_WARMUP=0|1|2 (effectwarmup.cpp).
+namespace mod_effectwarmup { void install(); void selfTest(const char* gameDir); }
 // Toujane benchmark (COD2O_BENCH* environment) + the player's recordstart / recordstop console commands (bench.cpp).
 // privateRecordServer(): the local server is the private record server recordstart started (steam.cpp does not
 // advertise it as a Steam lobby).

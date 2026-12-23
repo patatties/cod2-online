@@ -47,7 +47,8 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
    vanilla file from the `.exe`/`.bin` parts through IAT hooks (main module only). `mss32.dll` proxy, `steam_api.dll` and patches
    are real files in the loader folder (physical files win over the archive). Settings/saves stay in `Documents\My Games\CoD2-Online\`.
 5. The launcher no longer creates `%LOCALAPPDATA%\CoD2-Online\cache\`; old 3.5 GB caches from earlier exes are removed best effort
-   at the first start. Mod updates and the prelauncher cache live in `Documents\My Games\CoD2-Online\cache\` (`mod\`, `prelauncher\`);
+   at the first start. Mod updates and the prelauncher cache live in `Documents\My Games\CoD2-Online\cache\` (`mod\`, `prelauncher\`;
+   on a Mac also `shaders\`, see "Shader cache on a Mac");
    old `%LOCALAPPDATA%\CoD2-Online\mod|prelauncher` folders from launchers before 0.3.2 are removed best effort at the first start.
    `--verify-only` rehashes the trailer, index, mod blob and every `.bin` part and unpacks nothing.
 - Mod-only payloads (public variant, NeedsSteamBase) keep the old cache dir layout: mod blob extracted into
@@ -113,6 +114,21 @@ and logs via `DUMMY_EXITS`, `DUMMY_LOGS`, `DUMMY_RUN_MS`, `DUMMY_CHILD`).
 In a map the mod closes the folder of Wine's registry for half a second in every 30 s (`docs\FIXES.md` "Registry save on a Mac"). A game
 that is killed in such a moment leaves it read-only; Wine would run on, but save no registry. The launcher makes it writable again after
 every game and at its own start, and logs it: `wine: the registry folder was read-only after the game: writable again`. macOS hosts only.
+
+## Shader cache on a Mac (launcher\shadercache.h, fix 51)
+On a Mac mtld3d (Direct3D 9 on Metal) writes every shader and pipeline it built to `mtld3d_shaders.bin` next to the game's exe,
+and builds them all at the next start, before the first picture. The game runs from the temporary loader folder, which is removed
+after every game, so that file never saw a second start. Under Wine, with the full package, the launcher keeps it in
+`Documents\My Games\CoD2-Online\cache\shaders\` between two games:
+- right before the game starts it is moved into the loader folder (`shader cache: 118 KB put next to the game`);
+- after a game that showed a picture (`framepacing: first frame presented` in its `cod2online.log`) it is moved back
+  (`shader cache: 131 KB kept for the next start`);
+- a start that crashed or hung loses it (`shader cache: dropped, the start failed`; in a prelauncher session it just stays behind
+  in the loader folder), so a damaged file can never stop the game twice;
+- a launcher that was killed leaves the loader folder behind: the next start saves the file from it first, by the same rule.
+Dedicated servers and `--sp` do not touch it. mtld3d checks the file itself (version, checksum per record, cut-off end) and starts
+an empty one when it does not fit. Deleting it is harmless: the next start builds the shaders again.
+Tests: `-Mode launcher`, a small full package with the stand-in game (`DUMMY_SHADERS`).
 
 ## Play modes (who may play, and how)
 Owner's rule (2026-12-10): whoever does not have the game on Steam must not take part via Steam, but the game keeps working in

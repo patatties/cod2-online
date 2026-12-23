@@ -93,6 +93,7 @@ Check 'launcher.sh: no apostrophe inside ${...} (macOS bash 3.2 mis-parses it)' 
 Check 'launcher.sh: no heredoc inside $( ) (macOS bash 3.2 mis-parses it)' ($ltext -notmatch '\$\(cat <<')
 Check 'launcher.sh: knows the runtime source of the manifest' ($ltext.Contains("'https://github.com/athei/mach9/releases/download/'"))
 Check 'launcher.sh: no internal paths' ($ltext -notmatch '(?i)C:\\DEV|W:\\|cod2-perf')
+Check 'launcher.sh: the program that brings the game to the front stays until the Wine session ends (the game only comes after PLAY)' ($ltext -match '(?s)wait "\$gpid".*"\$wineserver" -w.*\nprogress_close\n')
 $plist = Get-Content -LiteralPath (Join-Path $Package 'Info.plist.in') -Raw
 foreach ($kv in @(@('CFBundleExecutable', 'Call of Duty 2'), @('CFBundleName', 'Call of Duty 2'), @('CFBundleIdentifier', 'nl.patatties.cod2online'), @('LSMinimumSystemVersion', $j.runtime.min_macos), @('CFBundleShortVersionString', '@VERSION@'))) {
     Check "Info.plist.in: $($kv[0]) = $($kv[1])" ($plist -match ('<key>' + $kv[0] + '</key>\s*<string>' + [regex]::Escape($kv[1]) + '</string>'))

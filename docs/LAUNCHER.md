@@ -109,6 +109,11 @@ dedicated server (`+set dedicated 1` or `2`; a dedicated server never shows a fr
 Tests: `-Mode launcher` (`COD2O_TEST_WINE=1` plus `COD2O_TEST_WINE_REG` fake registry key; the stand-in game simulates exits
 and logs via `DUMMY_EXITS`, `DUMMY_LOGS`, `DUMMY_RUN_MS`, `DUMMY_CHILD`).
 
+## Registry folder on a Mac (fix 50)
+In a map the mod closes the folder of Wine's registry for half a second in every 30 s (`docs\FIXES.md` "Registry save on a Mac"). A game
+that is killed in such a moment leaves it read-only; Wine would run on, but save no registry. The launcher makes it writable again after
+every game and at its own start, and logs it: `wine: the registry folder was read-only after the game: writable again`. macOS hosts only.
+
 ## Play modes (who may play, and how)
 Owner's rule (2026-12-10): whoever does not have the game on Steam must not take part via Steam, but the game keeps working in
 LAN/IP mode for legitimate retail owners. We never circumvent copy protection: no DRM bypass, no unwrapping/patching of the

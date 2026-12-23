@@ -52,6 +52,8 @@ namespace mod_ssecull      { void install(); void selfTest(const char* gameDir);
 // SSE versions of the FX system's x87 curve/transform leaf functions (Rosetta 2 speed-up): on under Wine,
 // COD2O_SSEFX=0|1, COD2O_SSEFX_VERIFY=1 (ssefx.cpp; helpers shared with ssecull.cpp in sseport.h)
 namespace mod_ssefx        { void install(); void selfTest(); }
+// Mac: Wine's save of the registry (one frame of 35-70 ms) stays out of play; atExit(): from DllMain (regsave.cpp)
+namespace mod_regsave      { void install(); void atExit(); void selfTest(); }
 
 // True when started by the automated tests (COD2ONLINE_HEADLESS=1): message boxes are
 // logged and answered automatically instead of blocking an invisible desktop.

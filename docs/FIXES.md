@@ -62,6 +62,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 47 | A MacBook Air has a fixed 60 Hz panel, and the game's own default is vsync off (`r_swapInterval 0`): on Mach9 the picture then tears all the time (281 to 330 frames a second, 14% of them put up at a refresh), until the player finds the option | The first start on Mach9 turns vsync on, once, before the device is made; `cod2o_macVsyncDone "1"` in the player's config remembers it, and from then on only the player's own choice counts. A first start that names `r_swapInterval` itself (command line, TwoFly's settings) is left as it is. Only when Direct3D says it is `mtld3d`, so nothing changes on Windows or with DXVK. See "Frame pacing and vsync" | `src/mod/framepacing.cpp` | Previous Mac measurements (Metal's present log against the display's refresh grid); test `-Mode fpslog` |
 | 48 | A self-update was lost when another program held a file the launcher had just written. The launcher writes a new mod into `cache\mod\.stage-<ver>-<pid>\` (a new prelauncher into `cache\prelauncher\.stage-<pid>\`, a new launcher into `CoD2Online.exe.new`) and renames it into place; a sync or scan client that opens a new file at that moment makes the rename fail (`update: rename failed (error 5)`, `launcher\update.h`), and the game starts with the old mod until a later start gets the update. v0.2.30 release tests with the test folder under `C:\DEV` (backed up by Synology Drive): `-Mode update` 41/7, 45/3, 44/4, under `%LOCALAPPDATA%` 48/0; again before this fix (2026-12-23): 48/0, 47/1, 41/7 under `C:\DEV`. Players hit it when `Documents` is synced (OneDrive on Windows, iCloud on a Mac) or the exe sits in a synced folder | `launcher\busyfile.h` (`busyfile::Retry`, shared by the launcher and the prelauncher): a rename, replace or delete that fails with access denied (5), sharing violation (32), lock violation (33), a mapped section (1224) or busy (170, EBUSY under Wine) is tried again, 10 tries in about 2 s (50, 100, 150, 200, 250, then 300 ms apart); every retry and the outcome are logged (`update: rename .stage-0.5.0-23560 -> 0.5.0: busy (error 5), retry 1 of 9 in 50 ms`, `...: done at try 2 (62 ms)`, or `...: still busy, giving up at try 10 (2063 ms, error 5)` followed by the old failure line). Any other error fails at once, as before, and nothing waits when nothing is held. Used for the mod install rename, the overlay copy and replace and the removal of an overlay file no longer used, the prelauncher install rename (launcher and the prelauncher's own self-update), and the exe renames of the launcher self-update (and the restore of `.old`, now logged when it fails). Test aid `COD2O_TEST_BUSY_MS=<ms>` holds a just-written file. See "Busy files during an update" | `launcher/busyfile.h`, `launcher/update.h`, `launcher/prelaunch.h`, `launcher/selfupdate.h`, `launcher/prelauncher/feed.h`, `tests/run_background_test.ps1`, `docs/LAUNCHER.md`, `docs/PRELAUNCHER.md` | v0.2.30 release tests (`work\notes\v0.2.30.md`); tests `-Mode update` (test folder under `C:\DEV` and under `%LOCALAPPDATA%`), `launcher`, `prelauncher` |
 | 49 | A prelauncher that updated itself while it was open left no window at all: it showed for a second or two, disappeared, and the player had to start the exe again. The open copy installs the new one, starts it with `--origin` and keeps its own window until the new one is up (`HandOver` in `launcher\prelauncher\feed.h` waits for that); the new copy looked for a prelauncher window first, found that one, took it for "already running" and ended itself, and then the old copy closed as planned. In every prelauncher up to 0.3.13, on Windows and on a Mac. TwoFly hides it, because it updates the prelauncher before the start (`--update-only`); a plain start of the exe and the Mac app do not. Seen on 2026-12-23 on a MacBook Air M4: launcher 0.3.7 opened the installed 0.3.12, that one installed 0.3.13 and handed over, and no window came for 120 s | A copy started with `--origin` counts only a window of its own version (window title) as "already running". A hand-over always goes to a newer version, so the window of the copy that is about to close no longer counts, while two quick starts still end up with one window. Only the new copy decides, so a prelauncher with this fix also takes over correctly from every older one | `launcher/prelauncher/prelauncher.cpp`, `tests/run_background_test.ps1`, `docs/PRELAUNCHER.md` | test `-Mode prelauncher` (an open prelauncher installs 9.0.0 and hands over; the new copy must make its own window): fails before the fix, passes after it |
+| 50 | On a Mac one frame takes 35 to 70 ms about 30 s after every start. With HOST and JOIN in TwoFly the game goes straight into a map, so the player sees it. Wine's server saves the registry at that moment: 3 to 4 MB of text, and it has one thread, so no program gets an answer meanwhile, and every frame asks it something. The first save after a start always writes everything, also when nothing changed | In a map the mod takes away the right to make files in the folder of the registry for half a second around the moment of each save (every 30 s). The server then changes nothing and tries again 30 s later, so the save comes at the first turn out of play (menu, loading map) or at the end of the game, as always. A CD key that is not on disk yet is saved right away. The right comes back after each window, when the game ends, by the launcher after a game that was killed, and at every start. Mac hosts only. See "Registry save on a Mac" | `src/mod/regsave.cpp`, `src/core/regfolder.h`, `launcher/launcher.cpp` | Wine source (`server/registry.c`, `file.c`, `change.c`); measured on a MacBook Air M4 |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -918,6 +919,64 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   `-Mode launcher` 90/0 (1 skip: no second volume), `-Mode prelauncher` 77/0, `-Mode selftest` 52/0: as in the v0.2.30 release.
 * Not verified: a player's synced `Documents` (OneDrive on Windows; iCloud on a Mac under Wine: whether macOS reports such a
   hold at all, and as which error), and which program holds the files under `C:\DEV`.
+
+## Registry save on a Mac (fix 50)
+
+* What the player sees: one frame of 35 to 70 ms about 30 s after every start (MacBook Air M4, Mach9 v0.8.1). With HOST and JOIN in
+  TwoFly the game goes straight into a map, so that falls in play.
+* Cause (`server/registry.c` of Wine 12.0-rc2, which Mach9 v0.8.1 is built from): the Wine server looks every 30 s (`save_period`),
+  counted from its own start, whether the registry changed, and writes each changed branch as a whole. It has one thread, so no
+  program gets an answer meanwhile, and the game asks it something in every frame. Wine 11.23 (TwoFly's older Mac runtime) and Wine's
+  newest source of 2026-12-23 have the same code; that was compared, the fix was only run with Mach9 v0.8.1.
+* The first save always writes everything. `key_init()` marks every key as changed, also the keys the server reads from the files at its
+  start, and nothing takes these marks off. Three servers without any program each wrote all three files 30.0 s after their start,
+  with the same content as before: `system.reg` (4.06 MB) in 66 to 69 ms.
+* Every start also changes something: Wine itself writes 40 keys again (audio devices, graphics card, screen, mouse, keyboard, fonts;
+  38 of them in `system.reg`). One changed key is enough to have the whole file written.
+* Looked at, and not enough:
+  * keep the registry the same from start to start: the first save does not look at what changed;
+  * save at a better moment: no program can ask for it (`RegFlushKey` does nothing in the server);
+  * a smaller registry: 71 ms with everything, 54 without the certificates, 46 without the time zones too, 16 without the COM classes too,
+    and then Wine is broken.
+* What the mod does: the server writes a new file next to the old one and then renames it. If it cannot make that file it stops at once,
+  leaves everything as it is and tries again 30 s later. So in a map (connection state 8, active) `src/mod/regsave.cpp` takes away the right to make
+  files in that folder (mode 0755 -> 0555) from 0.4 s before until 0.1 s after each moment of a save, and gives it back. Each change takes
+  0.3 ms, on a thread of its own. The save comes at the first of these moments out of play, or at the end: the server saves when
+  its last program has ended.
+* The moments follow from the time the server gives as its start (`SystemTimeOfDayInformation`) or from its last save (the newest of the
+  three files). Measured: within 16 ms of the start + 30, 60, 90 and 120 s.
+* Never left behind: the right comes back at the end of the window, when the process ends (`DllMain`), by the launcher when the game was
+  killed inside a window, and at the next start by the launcher and the mod. With the right gone Wine starts and runs as always; it only
+  saves no registry.
+* CD key: the game keeps it in the registry only. As long as the key changed after the last save, the mod does not hold the save back.
+  It looks at the time of the change, never at the key. All other settings of the game are in its config files.
+* Log: `registry save: kept out of play (Mac)` at the start; `registry save: kept out of play, 1 time(s) so far (folder closed for 0.5 s in
+  all)` after the first window and then every 20; `registry save: the folder was read-only, writable again` after a kill.
+* `COD2O_REGSAVE=0` = off (only to compare).
+* Measured live (2026-12-23, MacBook Air M4, Mach9 v0.8.1, vsync on, straight into mp_toujane, 60 s recorded per start), opened as an
+  app, as a player does, with the game in front: five starts in a row through `launcher.sh` with the fix. The longest frame of the whole
+  60 s is 20.0, 19.8, 19.9, 19.5 and 35.1 ms, and there is no save in play (it comes 79.6 to 79.9 s after the start, when the game has
+  ended). The 35.1 ms is not from the registry: it is in a row of frames of 33 to 35 ms around a change of the screen's brightness by
+  macOS. Four starts without the fix on the same morning, also opened as an app (another start script, one of them with vsync off): 35.5,
+  39.2, 45.4 and 56.9 ms at the save.
+* Measured before that, the released build and this one in turns, but started from the shell of a background program (see the test rule
+  below). "At the save" = the frame in which the released build saves:
+
+  | Route, starts | Released build: longest frame at the save | With the fix: longest frame in the 60 s |
+  |---|---|---|
+  | app (`launcher.sh`), 5 + 5 | 59.5, 45.9, 68.2, 51.9, 46.6 ms | 20.8, 21.5, 42.8, 41.7, 38.6 ms, no save in play |
+  | TwoFly (`gamesmac.sh`, HOST), 2 + 5 | 46.5, 34.1 ms | 20.4, 22.9, 20.4, 20.7, 34.9 ms, no save in play (without the frame at 45 s, see below) |
+
+  The frames of 25 to 43 ms in the later starts are in both builds: macOS was busy with work of its own (`ANECompilerService`, 68 s of
+  CPU in each run). The start takes as long as before (12.4 to 13.3 s to the spawn, before 12.6 to 13.2 s).
+* Test rule from this: start a Mac test with `open`, not from the shell of a background program. Nearly all threads of a game started
+  from such a shell run at priority 20 (opened as an app: its first thread 36, the renderer's frame threads 47), so other programs can
+  hold it up. Both builds then had one more long frame in many starts, 44 to 46 s after the start (33.7 to 81.5 ms in 5 of these 7 TwoFly
+  starts), when macOS replaces a group of Spotlight's processes. In the five starts opened as an app those processes came at the same
+  moment, and in four of them no frame of the whole 60 s is longer than 20 ms (the fifth has the row above).
+* `kill -9` in the moment the folder is closed (off screen, through the app and through TwoFly): only the game: the launcher opens the
+  folder within 0.1 s and even that save still comes; everything at once, or Wine's server: the folder stays closed, the old files are
+  whole, and the next start opens it within 1 s; the launcher or the start script: the game goes on and opens it itself.
 
 ## Statelessness (home folder)
 

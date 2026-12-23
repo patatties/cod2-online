@@ -140,7 +140,8 @@ names a newer prelauncher it is downloaded (https, github.com hosts only, size +
 `Documents\My Games\CoD2-Online\cache\prelauncher\<version>\` (+ `.sha256`; prelauncher 0.3.2+, before that `%LOCALAPPDATA%\CoD2-Online\prelauncher\`) and started with `--origin <folder of CoD2Online.exe>`; the old
 one exits (only when no game/server/upload is running; otherwise at the next start). Every later start of the original exe hands
 over to the newest valid installed copy (hash + version resource must match). A copy started with `--origin` never hands over
-again, so a bad install cannot loop. The newest two are kept. The install renames a staged folder (`.stage-<pid>` -> `<version>`);
+again, so a bad install cannot loop. An open copy that hands over keeps its window until the new copy's window is up, so a copy with
+`--origin` counts only a window of its own version as "already running" (docs\FIXES.md row 49). The newest two are kept. The install renames a staged folder (`.stage-<pid>` -> `<version>`);
 while a sync or scan client holds the new file for a moment that rename is retried for ~2 s and logged (`launcher\busyfile.h`,
 docs\LAUNCHER.md "Auto-update (mod)").
 
@@ -162,6 +163,7 @@ Test-only env: `COD2O_LOCAL_ROOT`, `COD2O_PRELAUNCHER_FEED`, `COD2O_TEST_WEBHOOK
 ## Build and tests
 `launcher\build.bat` builds `build\launcher\CoD2Online-Prelauncher.exe` and a 9.0.0 test copy in `build\launcher\pltest\` (self-update
 test only, never shipped). `tests\run_background_test.ps1 -Mode prelauncher` (no window: `--selftest`, fake feed, fake Discord,
-fake CoD2 server/master in `tests\prelauncher_fakes.ps1`, stand-in game exe; then the hand-over on a hidden desktop, and a
+fake CoD2 server/master in `tests\prelauncher_fakes.ps1`, stand-in game exe; then the hand-over on a hidden desktop (at the start and
+by a copy whose window is already open), and a
 screenshot of every tab on the hidden desktop, kept in `<TestRoot>\prelauncher-shots\tab0..3.bmp`, plus the two PLAY overlays in `tab0-notes.bmp` and `tab0-options.bmp` and the SETTINGS tab with a small config in `tab4*.bmp`, which also checks a save and a refused value on disk). The selftest also checks the forced `+set r_fullscreen 1` argument, the TwoFly settings (env `TWOFLY_COD2_SETTINGS`: parsing, no forced `r_fullscreen 1`, read-only SETTINGS rows, refused values, appended exactly once; `docs\FIXES.md` rows 35 and 36) and the removal of the old borderless ini keys.
 The launcher's `--mod-version` is covered by `-Mode update` (step 9).

@@ -961,8 +961,12 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   | app (`launcher.sh`), 5 + 5 | 59.5, 45.9, 68.2, 51.9, 46.6 ms | 20.8, 21.5, 42.8, 41.7, 38.6 ms, no save in play |
   | TwoFly (`gamesmac.sh`, HOST), 2 + 5 | 46.5, 34.1 ms | 20.4, 22.9, 20.4, 20.7, 34.9 ms, no save in play (without the frame at 45 s, see below) |
 
-  Through TwoFly most starts of both builds have one more long frame, 45 s after the start (33.7 to 81.5 ms in 5 of 7 starts; never through
-  the app, 0 of 10). There is no registry save and no shader work at that moment: it is another cause, which this fix does not touch.
+  In the app starts of this table the game was not the active program: the launcher's test mode does not bring it to the front. Through
+  TwoFly it was.
+
+  With the game in front both builds have one more long frame in many starts, 44 to 46 s after the start: 33.7 to 81.5 ms in 5 of these 7
+  TwoFly starts, 66 to 86 ms in 5 of 5 app starts of another test. There is no registry save and no shader work at that moment. macOS
+  starts up to eleven processes of Spotlight at once then. That is another cause, which this fix does not touch.
 
   The frames of 25 to 43 ms in the later starts are in both builds: macOS was busy with work of its own (`ANECompilerService`, 68 s of
   CPU in each run). The start takes as long as before (12.4 to 13.3 s to the spawn, before 12.6 to 13.2 s).

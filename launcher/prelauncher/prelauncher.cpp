@@ -1179,7 +1179,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     g_shotFile = EnvVar(L"COD2O_SCREENSHOT");
     bool testMode = !EnvVar(L"COD2ONLINE_TESTMODE").empty() || !g_shotFile.empty();
 
-    HWND other = FindWindowW(L"CoD2OnlinePrelauncher", nullptr);
+    // One prelauncher at a time: a second start shows the open window and ends. A copy that was handed over (--origin) counts
+    // only a window of its own version: after a self-update the older copy that started it still has its window open, waits
+    // for ours and then closes (feed.h HandOver). Giving way to that window left none at all.
+    ws title = ws(L"CoD2 Online ") + PRELAUNCHER_VERSION_W;
+    HWND other = FindWindowW(L"CoD2OnlinePrelauncher", handedOver ? title.c_str() : nullptr);
     if (other && g_shotFile.empty()) { ShowWindow(other, SW_RESTORE); if (!testMode) SetForegroundWindow(other); return 0; }
     // Hand over to a newer installed copy. A copy that was itself handed over (--origin) never hands over again (no loops).
     if (!g_noUpdate && !handedOver && g_shotFile.empty()) { ws exe; std::string ver; if (NewestInstalledPrelauncher(exe, ver) && HandOver(exe, g_myArgs)) return 0; }
@@ -1196,7 +1200,6 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int show) {
     WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"CoD2OnlinePrelauncher";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = theme::g_bg; RegisterClassW(&wc);
     RECT r = {0, 0, S(kBaseW), S(kBaseH)}; DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN; AdjustWindowRect(&r, style, FALSE);
-    ws title = ws(L"CoD2 Online ") + PRELAUNCHER_VERSION_W;
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, hi, nullptr);
     BuildUi();
     ws exe = gameExeArg.empty() ? IniGet(L"game_exe", L"") : gameExeArg;

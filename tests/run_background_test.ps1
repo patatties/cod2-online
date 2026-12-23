@@ -1157,6 +1157,14 @@ if (Want "prelauncher") {
         $started = [regex]::Escape("$local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe")
         Check ($r -eq "exit:0" -and $log -match "prelauncher 9\.0\.0 start: $started \(origin ") "original prelauncher hands over to the installed 9.0.0 copy"
         Check ($log -match "handed over to .*9\.0\.0") "hand-over logged"
+        # live self-update: the copy that is already open installs 9.0.0 and hands over, and keeps its own window open until the
+        # new copy is up. The new copy must not take that window for "already running" and end itself: that left no window at all.
+        # A copy logs "game exe: ..." once its window is made, so the line after the 9.0.0 start line belongs to the new window.
+        $lu = Join-Path $pr "liveupdate"; New-Item -ItemType Directory -Force "$lu\home", "$lu\local" | Out-Null
+        $r = Invoke-Hidden $pe "--game-exe `"$game\CoD2Online.exe`"" $pr @{ COD2ONLINE_HOME = "$lu\home"; COD2O_LOCAL_ROOT = "$lu\local"; COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$fport/pl/api" }
+        $log = Get-Content "$lu\home\logs\prelauncher.log" -Raw; $at = $log.IndexOf("prelauncher 9.0.0 start:")
+        Check ($r -eq "exit:0" -and $at -gt 0 -and $log -match "self-update: prelauncher 9\.0\.0 installed" -and $log -match "handed over to .*9\.0\.0") "an open prelauncher installs 9.0.0, hands over to it and closes"
+        Check ($at -gt 0 -and $log.Substring($at) -match "game exe: ") "the new copy opens its own window although the old one is still open"
 
         # automatic restart after a start-up crash: the real window code on the hidden desktop, started with "skip this window"
         # (prelauncher.ini), so it starts the stand-in game by itself and exits after the last session.

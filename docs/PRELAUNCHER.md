@@ -140,7 +140,9 @@ names a newer prelauncher it is downloaded (https, github.com hosts only, size +
 `Documents\My Games\CoD2-Online\cache\prelauncher\<version>\` (+ `.sha256`; prelauncher 0.3.2+, before that `%LOCALAPPDATA%\CoD2-Online\prelauncher\`) and started with `--origin <folder of CoD2Online.exe>`; the old
 one exits (only when no game/server/upload is running; otherwise at the next start). Every later start of the original exe hands
 over to the newest valid installed copy (hash + version resource must match). A copy started with `--origin` never hands over
-again, so a bad install cannot loop. The newest two are kept.
+again, so a bad install cannot loop. The newest two are kept. The install renames a staged folder (`.stage-<pid>` -> `<version>`);
+while a sync or scan client holds the new file for a moment that rename is retried for ~2 s and logged (`launcher\busyfile.h`,
+docs\LAUNCHER.md "Auto-update (mod)").
 
 ## State (CLAUDE.md: stateless exe, state in Documents\My Games)
 `Documents\My Games\CoD2-Online\prelauncher.ini` (UTF-16: exe path, version choice, mode, debug, extra options, name, host

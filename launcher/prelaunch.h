@@ -80,7 +80,11 @@ static ws DownloadPrelauncher(const ws& root, bool wantUi, const std::string& ha
     ws dir = root + L"\\" + W(ver), stage = root + L"\\.stage-" + std::to_wstring(GetCurrentProcessId());
     RemoveTree(stage); MkDirs(stage);
     bool ok = WriteWhole(stage + L"\\" + kPrelauncherExeName, data.data(), data.size()) && WriteWhole(stage + L"\\.sha256", sha.data(), sha.size());
-    if (ok) { if (DirExists(dir)) RemoveTree(dir); ok = MoveFileExW(stage.c_str(), dir.c_str(), 0) != 0; }
+    if (ok) {
+        if (DirExists(dir)) RemoveTree(dir);
+        TestHoldFile(stage + L"\\.sha256");
+        ok = busyfile::Retry(Log, "prelauncher: rename " + A(stage.substr(root.size() + 1)) + " -> " + ver, [&] { return MoveFileExW(stage.c_str(), dir.c_str(), 0) != 0; });
+    }
     if (!ok || !PrelauncherDirOk(dir)) { Log("prelauncher: install failed (error %lu)", GetLastError()); RemoveTree(stage); *failed = true; return ws(); }
     Log("prelauncher: %s installed", ver.c_str());
     return dir + L"\\" + kPrelauncherExeName;

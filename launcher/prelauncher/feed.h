@@ -2,6 +2,7 @@
 // (launcher version, the mod version inside it, installed mod updates) and the prelauncher's own self-update.
 #pragma once
 #include "common.h"
+#include "../busyfile.h"   // busyfile::Retry: the install rename is tried again while a sync or scan client holds a new file
 
 static const wchar_t* kReleasesUrl = L"https://api.github.com/repos/patatties/cod2-online/releases?per_page=40";
 static const wchar_t* kPrelauncherExe = L"CoD2Online-Prelauncher.exe";
@@ -136,7 +137,10 @@ static bool SelfUpdate(const std::vector<Release>& rels, std::string& newVer) {
     ws stage = PrelauncherRoot() + L"\\.stage-" + std::to_wstring(GetCurrentProcessId());
     RemoveTree(stage); MkDirs(stage);
     bool ok = WriteWhole(stage + L"\\" + kPrelauncherExe, d.body.data(), d.body.size()) && WriteWhole(stage + L"\\.sha256", sha.data(), sha.size());
-    if (ok) { if (DirExists(dir)) RemoveTree(dir); ok = MoveFileExW(stage.c_str(), dir.c_str(), 0) != 0; }
+    if (ok) {
+        if (DirExists(dir)) RemoveTree(dir);
+        ok = busyfile::Retry(Log, "self-update: rename " + A(stage.substr(PrelauncherRoot().size() + 1)) + " -> " + ver, [&] { return MoveFileExW(stage.c_str(), dir.c_str(), 0) != 0; });
+    }
     if (!ok || !InstalledPrelauncherOk(dir, ver)) { Log("self-update: install failed (error %lu)", GetLastError()); RemoveTree(stage); return false; }
     Log("self-update: prelauncher %s installed", ver.c_str()); newVer = ver; return true;
 }

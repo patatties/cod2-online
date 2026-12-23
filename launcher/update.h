@@ -16,6 +16,15 @@ static const DWORD kCheckBudgetMs = 9000;      // whole "ask the API + fetch man
 static const DWORD kDownloadBudgetMs = 120000; // package download
 
 #include "json_ver.h"   // Json, JParse, ParseVer/VerCmp/VerStr/VerNewer
+#include "busyfile.h"   // busyfile::Retry: renames/replaces that a sync or scan client blocks for a moment are tried again
+
+// Test aid (tests\run_background_test.ps1 -Mode update): COD2O_TEST_BUSY_MS=<ms> keeps `path` open without FILE_SHARE_DELETE
+// for that long on another thread, like a sync or scan client reading a file the updater has just written.
+static void TestHoldFile(const ws& path) {
+    DWORD ms = (DWORD)_wtoi(EnvVar(L"COD2O_TEST_BUSY_MS").c_str()); if (!ms) return;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h != INVALID_HANDLE_VALUE) std::thread([h, ms] { Sleep(ms); CloseHandle(h); }).detach();
+}
 
 // ------------------------------------------------------------------ HTTP (WinHTTP)
 // Plain https GET into memory. http is accepted for 127.0.0.1 only (tests). Never throws, returns false on any failure.
@@ -174,7 +183,8 @@ static void PrepareOverlay(const ws& root) {
         if (rel.empty() || !ModPathOk(rel)) continue;
         for (auto& c : rel) if (c == '/') c = '\\';
         if (IsOverlayPath(rel)) continue;
-        SetFileAttributesW((root + L"\\" + W(rel)).c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW((root + L"\\" + W(rel)).c_str());
+        ws p = root + L"\\" + W(rel);
+        SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); busyfile::Retry(Log, "update: remove " + rel, [&] { return DeleteFileW(p.c_str()) != 0; });
     }
     if (g_overlay.empty()) DeleteFileW((root + L"\\.overlay-files").c_str());
 }
@@ -186,7 +196,8 @@ static void ApplyOverlay(const ModDir& m, const ws& root) {
         MkDirs(dst.substr(0, dst.find_last_of(L'\\')));
         SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
         ws part = dst + L".part";
-        if (!CopyFileW(src.c_str(), part.c_str(), FALSE) || !MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (!busyfile::Retry(Log, "update: copy " + f.path, [&] { return CopyFileW(src.c_str(), part.c_str(), FALSE) != 0; })
+            || !busyfile::Retry(Log, "update: place " + f.path, [&] { return MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; })) {
             Log("update: could not place %s (error %lu), keeping the payload's file", f.path.c_str(), GetLastError()); DeleteFileW(part.c_str());
         }
     }
@@ -253,7 +264,10 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
         if (!good) { RemoveTree(stage); break; }
         ws target = modRoot + L"\\" + W(m.ver);
         if (DirExists(target)) RemoveTree(target);   // invalid leftover (a valid one would have been found already)
-        if (!MoveFileExW(stage.c_str(), target.c_str(), 0)) { Log("update: rename failed (error %lu)", GetLastError()); RemoveTree(stage); break; }
+        TestHoldFile(stage + L"\\.manifest.json");
+        if (!busyfile::Retry(Log, "update: rename " + A(stage.substr(modRoot.size() + 1)) + " -> " + m.ver, [&] { return MoveFileExW(stage.c_str(), target.c_str(), 0) != 0; })) {
+            Log("update: rename failed (error %lu)", GetLastError()); RemoveTree(stage); break;
+        }
         if (!LoadModDir(target, out)) { Log("update: installed dir failed verification"); RemoveTree(target); break; }
         ok = true;
     } while (false);

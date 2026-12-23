@@ -1065,6 +1065,42 @@ if (Want "update") {
         $sl = if (Test-Path $slog) { Get-Content $slog -Raw } else { "" }
         Check ($r -eq "exit:0" -and (Get-Item $sexe).Length -eq $len0 + 4096 -and ([regex]::Matches($sl, "launcher: updated ")).Count -eq 1 -and $sl -match "update-only: exit 0") "--update-only: launcher updated in place once, the new exe ends with exit 0"
         Remove-Item $sup -Recurse -Force -ErrorAction SilentlyContinue
+
+        # (12) a sync or scan client holds a file the updater has just written (launcher\busyfile.h): COD2O_TEST_BUSY_MS keeps
+        # it open without FILE_SHARE_DELETE for that long. Shorter than the ~2 s of retries: the step waits and succeeds;
+        # longer: it gives up as before (logged, the game starts with the mod it has, the next start installs the update).
+        Write-Host "== update: files held by a sync or scan client"
+        $bmod = Join-Path $ut "work-busy\mod"; $blog = Join-Path $ut "busy.log"
+        function Start-Busy($scenario, $ms, $exe = $upack, $cwd = $ut, $mode = "--no-ui --steam", $cacheDir = (Join-Path $ut "work-busy\cache"), $more = @{}) {
+            $e = @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/$scenario/api"; COD2O_LAUNCHER_LOG = $blog }
+            if ($ms) { $e["COD2O_TEST_BUSY_MS"] = "$ms" }
+            foreach ($k in $more.Keys) { $e[$k] = $more[$k] }
+            Remove-Item $blog -Force -ErrorAction SilentlyContinue
+            $r = Invoke-Hidden $exe "$mode --cache-dir `"$cacheDir`" --game-dir `"$ufake`"" $cwd $e
+            $root = (Get-ChildItem $cacheDir -Directory -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+            $l = if (Test-Path $blog) { Get-Content $blog -Raw } else { "" }
+            $l -split "`r?`n" | Where-Object { $_ -match ": busy \(|: done at try|giving up|rename failed|could not place|install failed|launcher: updated" } | ForEach-Object { Write-Host "  | $_" }
+            return @{ Res = $r; Log = $l; Dll = $(if ($root) { Get-Content "$root\mss32.dll" -Raw } else { "" }) }
+        }
+        $b = Start-Busy "v020" 600
+        Check ($b.Res -eq "exit:7" -and $b.Dll -eq "proxy dll 0.2.0" -and (Test-Path "$bmod\0.2.0\.manifest.json")) "staged mod held for 600 ms: installed and overlaid"
+        Check ($b.Log -match "update: rename \.stage-0\.2\.0-\d+ -> 0\.2\.0: busy \(error 5\), retry 1 of 9 in 50 ms" -and $b.Log -match "-> 0\.2\.0: done at try \d+ \(\d+ ms\)" -and $b.Log -notmatch "rename failed") "held 600 ms: each retry logged, then done at a later try"
+        $b = Start-Busy "v030" 4000
+        Check ($b.Res -eq "exit:7" -and $b.Dll -eq "proxy dll 0.2.0" -and -not (Test-Path "$bmod\0.3.0")) "held 4 s (longer than the retries): not installed, the game starts with 0.2.0"
+        Check (([regex]::Matches($b.Log, "-> 0\.3\.0: busy \(error 5\), retry \d of 9")).Count -eq 9 -and $b.Log -match "-> 0\.3\.0: still busy, giving up at try 10 \((1[89]|2\d)\d\d ms, error 5\)" -and $b.Log -match "update: rename failed \(error 5\)") "held 4 s: 9 retries in ~2 s, then the old 'rename failed (error 5)'"
+        $b = Start-Busy "v030" 0
+        Check ($b.Dll -eq "proxy dll 0.3.0" -and (Test-Path "$bmod\0.3.0\.manifest.json") -and @(Get-ChildItem $bmod -Directory -Force -Filter ".stage-*").Count -eq 0) "next start, nothing held: 0.3.0 installed, no .stage leftovers"
+        # launcher self-update: the new exe (.new) is held for 600 ms when it is put in place
+        $sup = Join-Path $ut "busy-selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; $len0 = (Get-Item $sexe).Length
+        $b = Start-Busy "selfup" 600 $sexe $sup "--no-ui --steam" (Join-Path $ut "work-busy-su\cache") @{ COD2O_TEST_SELFUPDATE = "1" }
+        Check ($b.Res -eq "exit:7" -and (Get-Item $sexe).Length -eq $len0 + 4096 -and ([regex]::Matches($b.Log, "launcher: updated ")).Count -eq 1) "self-update with the new exe held for 600 ms: updated in place once, the game ran"
+        Check ($b.Log -match "launcher: put the new exe in place: busy \(error 32\), retry 1 of 9" -and $b.Log -match "launcher: put the new exe in place: done at try \d+") "self-update: putting the held new exe in place was retried until it worked"
+        # --update-only: the staged mod and the staged prelauncher are each held for 600 ms
+        $b = Start-Busy "uopl" 600 $upack $ut "--update-only --no-ui" (Join-Path $ut "work-busy-uo\cache") @{ COD2ONLINE_HOME = (Join-Path $ut "busy-home"); COD2O_LOCAL_ROOT = (Join-Path $ut "busy-local") }
+        Check ($b.Res -eq "exit:0" -and (Test-Path "$ut\work-busy-uo\mod\0.6.0\.manifest.json") -and (Test-Path "$ut\busy-local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe")) "--update-only with both staged folders held for 600 ms: exit 0, mod 0.6.0 and prelauncher 9.0.0 installed"
+        Check ($b.Log -match "update: rename \.stage-0\.6\.0-\d+ -> 0\.6\.0: done at try \d+" -and $b.Log -match "prelauncher: rename \.stage-\d+ -> 9\.0\.0: done at try \d+") "--update-only: both renames were retried until they worked"
+        Remove-Item $sup -Recurse -Force -ErrorAction SilentlyContinue
         Check (@(Get-NewFiles $fakeBefore (Get-Snapshot $ufake)).Count -eq 0) "fake Steam folder unchanged"
     } finally {
         Set-Content "$feed\stop" "x"

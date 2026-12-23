@@ -23,6 +23,10 @@ namespace mod_sensitivity { void install(); }
 namespace mod_widescreen  { void install(); void selfTest(const char* gameDir);
                             void configuredResolution(char* custom, size_t customCap, char* mode, size_t modeCap); }
 namespace mod_menucursor  { void install(); }
+// In-game mouse on a Mac (macmouse.cpp). frame(): IN_MouseMove of one frame in game, false = run the stock code;
+// release(): the mouse is no longer in game (menu, focus lost).
+struct HWND__;
+namespace mod_macmouse    { void install(); void selfTest(); bool frame(HWND__* hwnd); void release(); }
 namespace mod_testmenu    { void install(); void start(); }  // COD2O_TESTMENU=1: joins a team and spawns by itself; start(): once for recordstart (testmenu.cpp)
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
 struct IDirect3D9;

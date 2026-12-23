@@ -33,7 +33,7 @@ if not exist "%OUT%" mkdir "%OUT%"
 set "CFLAGS=/nologo /c /std:c++17 /W3 /EHsc /O2 /MT /Zi /GS /DWIN32 /D_WINDOWS /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /D_WINSOCK_DEPRECATED_NO_WARNINGS /DCOD2O_VERSION=\"%VERSION%\""
 if /i "%1"=="debug" set "CFLAGS=/nologo /c /std:c++17 /W3 /EHsc /Od /MTd /Zi /DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /D_WINSOCK_DEPRECATED_NO_WARNINGS /DCOD2O_VERSION=\"%VERSION%-debug\""
 
-set SOURCES=src\main.cpp src\proxy\proxy.cpp src\proxy\vfs.cpp src\core\log.cpp src\core\patch.cpp src\core\detour.cpp src\core\paths.cpp src\game\cod2.cpp src\game\hooks.cpp src\game\menu.cpp src\mod\fixes.cpp src\mod\homepath.cpp src\mod\punkbuster.cpp src\mod\renderer.cpp src\mod\version.cpp src\mod\commands.cpp src\mod\steam.cpp src\mod\sensitivity.cpp src\mod\widescreen.cpp src\mod\menucursor.cpp src\mod\testmode.cpp src\mod\mode.cpp src\mod\connlog.cpp src\mod\framepacing.cpp src\mod\d3dguard.cpp src\mod\profiler.cpp src\mod\testmenu.cpp src\mod\wine_dep.cpp src\mod\bench.cpp src\mod\ssecull.cpp src\mod\ssefx.cpp
+set SOURCES=src\main.cpp src\proxy\proxy.cpp src\proxy\vfs.cpp src\core\log.cpp src\core\patch.cpp src\core\detour.cpp src\core\paths.cpp src\game\cod2.cpp src\game\hooks.cpp src\game\menu.cpp src\mod\fixes.cpp src\mod\homepath.cpp src\mod\punkbuster.cpp src\mod\renderer.cpp src\mod\version.cpp src\mod\commands.cpp src\mod\steam.cpp src\mod\sensitivity.cpp src\mod\widescreen.cpp src\mod\menucursor.cpp src\mod\macmouse.cpp src\mod\testmode.cpp src\mod\mode.cpp src\mod\connlog.cpp src\mod\framepacing.cpp src\mod\d3dguard.cpp src\mod\profiler.cpp src\mod\testmenu.cpp src\mod\wine_dep.cpp src\mod\bench.cpp src\mod\ssecull.cpp src\mod\ssefx.cpp
 
 cl %CFLAGS% /Fo%OUT%\ /Fd%OUT%\vc.pdb %SOURCES% || exit /b 1
 
@@ -45,7 +45,7 @@ set OBJS=
 for %%s in (%SOURCES%) do set "OBJS=!OBJS! %OUT%\%%~ns.obj"
 set "OBJS=!OBJS! %OUT%\msvcrt_memset.obj"
 
-link /nologo /DLL /MACHINE:X86 /SAFESEH:NO /DEBUG /OPT:REF /OPT:ICF /DEF:src\proxy\mss32.def /OUT:build\mss32.dll /PDB:build\mss32.pdb /IMPLIB:%OUT%\mss32.lib %OBJS% build\steam\cod2steam.lib user32.lib kernel32.lib shell32.lib ole32.lib winmm.lib ws2_32.lib || exit /b 1
+link /nologo /DLL /MACHINE:X86 /SAFESEH:NO /DEBUG /OPT:REF /OPT:ICF /DEF:src\proxy\mss32.def /OUT:build\mss32.dll /PDB:build\mss32.pdb /IMPLIB:%OUT%\mss32.lib %OBJS% build\steam\cod2steam.lib advapi32.lib user32.lib kernel32.lib shell32.lib ole32.lib winmm.lib ws2_32.lib || exit /b 1
 echo Built build\mss32.dll (CoD2 Online v%VERSION%)
 
 rem ---- launcher + packer + menutool (menutool is needed for the mod stage below)

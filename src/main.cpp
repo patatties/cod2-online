@@ -69,6 +69,7 @@ static void modInit() {
     mod_sensitivity::install();
     mod_widescreen::install();
     mod_menucursor::install();
+    mod_macmouse::install();
     mod_testmode::install();
     mod_connlog::install();
     mod_framepacing::install();
@@ -140,6 +141,7 @@ static void selfTest(HMODULE self) {
     mod_renderer::selfTest(paths::exeDir());
     mod_widescreen::selfTest(paths::exeDir());
     mod_framepacing::selfTest();
+    mod_macmouse::selfTest();
     mod_bench::selfTest();
     mod_msvcrt_memset::selfTest();
     mod_wine_dep::selfTest();

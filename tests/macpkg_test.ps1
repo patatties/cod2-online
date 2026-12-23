@@ -1,14 +1,14 @@
-# Checks the GamesMac package of CoD2 Online: mac\GamesMac\CoD2 Online\ (twofly.json + README.txt).
-# TwoFly for Mac reads twofly.json with the same rules (twofly: src\gamesmac.cpp Parse, macos\gamesmac.sh); this test fails
-# on anything TwoFly would refuse, and on what would break the package itself (game files in it, a wrong game path,
-# settings the CoD2 launcher ignores).
+# Checks the Mac app of CoD2 Online: mac\app\ (Call of Duty 2.app's launcher, Info.plist template, manifest, build script).
+# The manifest twofly.json is read by the app itself and by TwoFly for Mac with the same rules (twofly: src\gamesmac.cpp
+# Parse, macos\gamesmac.sh); this test fails on anything they would refuse, and on what would break the app (game files or
+# images in the repo, a wrong game path, settings the CoD2 launcher ignores).
 #   powershell -ExecutionPolicy Bypass -File tests\macpkg_test.ps1            offline checks
 #   powershell -ExecutionPolicy Bypass -File tests\macpkg_test.ps1 -Online    also: the runtime URL answers with that size
 #   powershell -ExecutionPolicy Bypass -File tests\macpkg_test.ps1 -Download  also: download it and check the SHA-256
 param([switch]$Online, [switch]$Download, [string]$Package = "")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-if (-not $Package) { $Package = Join-Path $root 'mac\GamesMac\CoD2 Online' }
+if (-not $Package) { $Package = Join-Path $root 'mac\app' }
 $script:fails = 0
 function Pass($what) { Write-Host "PASS  $what" }
 function Fail($what) { Write-Host "FAIL  $what"; $script:fails++ }
@@ -50,7 +50,7 @@ Check 'runtime.wine: a relative path in the archive' ($r.wine -cmatch '^[A-Za-z0
 
 # The game: the Windows repack next to GamesMac, by a relative path (never a copy of it)
 $fakeRoot = Join-Path ([IO.Path]::GetTempPath()) 'macpkg-root'
-$pkgDir = Join-Path $fakeRoot 'GamesMac\CoD2 Online'
+$pkgDir = Join-Path $fakeRoot 'GamesMac\Call of Duty 2.app'
 $resolved = [IO.Path]::GetFullPath((Join-Path $pkgDir ($j.exe -replace '/', '\')))
 Check "exe: relative ($($j.exe))" ($j.exe -is [string] -and $j.exe -notmatch '^[\\/]' -and $j.exe -notmatch ':')
 Check 'exe: resolves to Games\CoD2 Online\CoD2Online.exe next to GamesMac' ($resolved -eq (Join-Path $fakeRoot 'Games\CoD2 Online\CoD2Online.exe'))
@@ -79,15 +79,42 @@ foreach ($k in $s.values.PSObject.Properties.Name) {
 # Updates: a newer manifest comes as a release asset of this repo, listed in checksums.txt
 $u = $j.update
 Check 'update: github-releases of patatties/cod2-online' ($u.provider -ceq 'github-releases' -and $u.repo -ceq 'patatties/cod2-online')
-Check 'update.asset twofly-mac.json, update.checksums checksums.txt' ($u.asset -ceq 'twofly-mac.json' -and $u.checksums -ceq 'checksums.txt')
+Check 'update.asset twofly-mac.json, update.checksums checksums.txt, update.launcher cod2-mac-launcher.sh' ($u.asset -ceq 'twofly-mac.json' -and $u.checksums -ceq 'checksums.txt' -and $u.launcher -ceq 'cod2-mac-launcher.sh')
 $releasing = Get-Content (Join-Path $root 'docs\RELEASING.md') -Raw
 Check 'docs\RELEASING.md uploads twofly-mac.json and lists it in checksums.txt' ($releasing.Contains('twofly-mac.json') -and $releasing.Contains('checksums.txt'))
 
-# The folder: only the manifest and the README (no game files, no programs: OneDrive on a Mac drops exec bits and signatures)
-$files = @(Get-ChildItem -LiteralPath $Package -Recurse -Force | ForEach-Object { $_.FullName.Substring($Package.Length + 1) })
-Check "package holds only twofly.json and README.txt (has: $($files -join ', '))" ((@($files | Sort-Object) -join '|') -eq 'README.txt|twofly.json')
-$readme = Get-Content -LiteralPath (Join-Path $Package 'README.txt') -Raw
-Check 'README.txt: English ASCII, short, no internal paths' ($readme -notmatch '[^\x09\x0A\x0D\x20-\x7E]' -and ($readme -split "`n").Count -le 30 -and $readme -notmatch '(?i)C:\\DEV|W:\\|OneDrive\\games')
+# The folder: sources only (no game files, no images: the app's icon is made from the game's exe at build time)
+$files = @(Get-ChildItem -LiteralPath $Package -Recurse -Force -File | ForEach-Object { $_.FullName.Substring($Package.Length + 1) })
+Check "mac\app holds only Info.plist.in, build.py, launcher.sh, twofly.json (has: $($files -join ', '))" ((@($files | Sort-Object) -join '|') -eq 'build.py|Info.plist.in|launcher.sh|twofly.json')
+$launcher = [IO.File]::ReadAllBytes((Join-Path $Package 'launcher.sh'))
+Check 'launcher.sh: LF only, ASCII only, #!/bin/bash' (-not ($launcher | Where-Object { $_ -eq 13 -or $_ -gt 0x7E }) -and [Text.Encoding]::ASCII.GetString($launcher, 0, 12) -ceq "#!/bin/bash`n")
+$ltext = [Text.Encoding]::ASCII.GetString($launcher)
+Check 'launcher.sh: no apostrophe inside ${...} (macOS bash 3.2 mis-parses it)' ($ltext -notmatch '\$\{[A-Za-z_]+:[-+][^}]*''')
+Check 'launcher.sh: no heredoc inside $( ) (macOS bash 3.2 mis-parses it)' ($ltext -notmatch '\$\(cat <<')
+Check 'launcher.sh: knows the runtime source of the manifest' ($ltext.Contains("'https://github.com/athei/mach9/releases/download/'"))
+Check 'launcher.sh: no internal paths' ($ltext -notmatch '(?i)C:\\DEV|W:\\|cod2-perf')
+$plist = Get-Content -LiteralPath (Join-Path $Package 'Info.plist.in') -Raw
+foreach ($kv in @(@('CFBundleExecutable', 'Call of Duty 2'), @('CFBundleName', 'Call of Duty 2'), @('CFBundleIdentifier', 'nl.patatties.cod2online'), @('LSMinimumSystemVersion', $j.runtime.min_macos), @('CFBundleShortVersionString', '@VERSION@'))) {
+    Check "Info.plist.in: $($kv[0]) = $($kv[1])" ($plist -match ('<key>' + $kv[0] + '</key>\s*<string>' + [regex]::Escape($kv[1]) + '</string>'))
+}
+Check 'Info.plist.in: LSUIElement, arm64' ($plist -match '<key>LSUIElement</key>\s*<true/>' -and $plist -match '<key>LSArchitecturePriority</key>\s*<array>\s*<string>arm64</string>\s*</array>')
+# The build: the same bytes twice, the launcher executable in the zip, no symlinks
+$py = (Get-Command python -ErrorAction SilentlyContinue).Source
+if ($py) {
+    $o1 = Join-Path ([IO.Path]::GetTempPath()) 'macapp-1'; $o2 = Join-Path ([IO.Path]::GetTempPath()) 'macapp-2'
+    & $py (Join-Path $Package 'build.py') --out $o1 | Out-Null
+    & $py (Join-Path $Package 'build.py') --out $o2 | Out-Null
+    $h1 = (Get-FileHash (Join-Path $o1 'CoD2Online-mac-app.zip')).Hash; $h2 = (Get-FileHash (Join-Path $o2 'CoD2Online-mac-app.zip')).Hash
+    Check "build: reproducible zip ($($h1.Substring(0, 12)))" ($h1 -eq $h2)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead((Join-Path $o1 'CoD2Online-mac-app.zip'))
+    $modes = @{}; foreach ($e in $z.Entries) { $modes[$e.FullName] = [Convert]::ToString(($e.ExternalAttributes -shr 16) -band 0xFFFF, 8) }
+    $z.Dispose()
+    Check 'build: the launcher is 100755 in the zip' ($modes['Call of Duty 2.app/Contents/MacOS/Call of Duty 2'] -eq '100755')
+    Check 'build: no symlinks, no icon without --game-exe' (-not ($modes.Values | Where-Object { $_ -like '12*' }) -and -not $modes.ContainsKey('Call of Duty 2.app/Contents/Resources/AppIcon.icns'))
+    Check 'build: twofly-mac.json and cod2-mac-launcher.sh as release assets' ((Test-Path (Join-Path $o1 'twofly-mac.json')) -and (Test-Path (Join-Path $o1 'cod2-mac-launcher.sh')))
+    Remove-Item -Recurse -Force $o1, $o2
+} else { Fail 'build: python not found' }
 
 if ($Online -or $Download) {
     $req = [Net.HttpWebRequest]::Create($r.url)

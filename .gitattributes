@@ -1,2 +1,4 @@
 # Menu patches are applied byte-exact (hashes): never convert their line endings.
 *.patch -text
+# The Mac app is built from these files byte for byte: LF line ends on every checkout (a CR breaks the launcher on macOS)
+mac/app/** text eol=lf

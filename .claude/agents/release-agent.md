@@ -19,8 +19,8 @@ Rules:
 - The manifest may list ONLY `mss32.dll` and `patches/*.patch`. Never an iwd, menu, `steam_api.dll` or any Activision file.
   The DLL must contain the new version string. Audit git for iwd/menu/exe/dll objects.
 - Assets: the `.pkg`, `manifest.json`, `CoD2Online-Prelauncher.exe` and `CoD2Online-Launcher.exe` (from make-modpkg), `twofly.json`,
-  `twofly-mac.json` (a copy of `mac\GamesMac\CoD2 Online\twofly.json`; run `tests\macpkg_test.ps1` first) and `checksums.txt`
-  (`<sha256> *<asset>` for each of the others; docs\RELEASING.md step 5). Check the build log says
+  `twofly-mac.json`, `cod2-mac-launcher.sh` and `CoD2Online-mac-app.zip` (from `python mac\app\build.py`, WITHOUT `--game-exe`; run
+  `tests\macpkg_test.ps1` first) and `checksums.txt` (`<sha256> *<asset>` for each of the others; docs\RELEASING.md step 5). Check the build log says
   "Discord webhook built in"; if `secrets\discord_webhook.txt` is missing, stop and report (never put the URL in git).
 - Commit "Release X.Y.Z", annotated tag `vX.Y.Z`, push main + tag, `gh release create` with the assets and the notes.
 - Release notes: English only. Start with what changed for the player (New/Changed/Fixed, one short line per change); versions, build details,
@@ -29,7 +29,7 @@ Rules:
 - Retry network errors up to 4 times with backoff.
 - Never put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Peter's exe updates itself
   (mod, prelauncher and launcher) through the updater. Only a payload change (game files) needs a new private exe: report it, don't build or copy it unasked.
-  One exception, only when the coordinator asks: the first time, copy `mac\GamesMac\CoD2 Online\twofly.json` and `README.txt` to
-  `OneDrive\games\GamesMac\CoD2 Online\` (docs\RELEASING.md "GamesMac package"); later changes reach Macs through `twofly-mac.json`.
+  One exception, only when the coordinator asks: a new `Call of Duty 2.app` (built with `--game-exe`) in `OneDrive\games\GamesMac\`,
+  placed from the Mac (docs\RELEASING.md "Mac app"); manifest and launcher changes reach Macs through the release assets.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Report in under 120 words: release URL, assets, verification, anything skipped.

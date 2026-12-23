@@ -3,7 +3,7 @@
   "type": "mac",
   "id": "call-of-duty-2",
   "title": "Call of Duty 2 Online",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "runtime": {
     "name": "mach9",
     "tag": "v0.8.1",
@@ -31,6 +31,7 @@
     "provider": "github-releases",
     "repo": "patatties/cod2-online",
     "asset": "twofly-mac.json",
-    "checksums": "checksums.txt"
+    "checksums": "checksums.txt",
+    "launcher": "cod2-mac-launcher.sh"
   }
 }

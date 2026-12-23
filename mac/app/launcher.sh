@@ -55,8 +55,9 @@ progress() {  # progress <text> [percent|-1] [detail] [watch]: shows the window 
         /usr/bin/osascript -l JavaScript - "$pfile" "$title" "$icon" "$testmode" "${COD2APP_SHOT:-}" >>"$log" 2>&1 <<'EOF' &
 ObjC.import('Cocoa');
 ObjC.import('CoreGraphics');
+ObjC.bindFunction('kill', ['int', ['int', 'int']]);
 var file = '', win = null, label = null, detail = null, bar = null, shot = '', shotTaken = false, ticks = 0;
-var spinning = null, watch = false, seen = {}, asked = {}, shownAt = 0, watchFrom = 0, offscreen = false, awake = null;
+var spinning = null, watch = false, seen = {}, asked = {}, shownAt = 0, watchFrom = 0, offscreen = false, awake = null, playing = 0, covers = false;
 function status() {
     var o = {};
     var s = $.NSString.stringWithContentsOfFileEncodingError(file, $.NSUTF8StringEncoding, null);
@@ -82,6 +83,12 @@ function gameWindow() {  // the process that shows the front-most normal window 
         var name = owner.js;
         if (/^wine|^mach9|\.exe$|cod2|call of duty/i.test(name)) {  // Mach9's Wine calls its windows' owner "Mach9"
             if (!seen[name]) { seen[name] = 1; console.log('game window: ' + name); }
+            var b = w.objectForKey('kCGWindowBounds'), scr = $.NSScreen.screens;
+            covers = false;
+            for (var k = 0; b && !b.isNil() && k < scr.count; k++) {
+                var f = scr.objectAtIndex(k).frame.size;
+                if (b.objectForKey('Width').doubleValue >= f.width && b.objectForKey('Height').doubleValue >= f.height) covers = true;
+            }
             return pid && !pid.isNil() ? pid.intValue : 0;
         }
     }
@@ -112,8 +119,17 @@ function tick() {
     if (shot && !shotTaken && ticks >= 6) { try { snapshot(shot); } catch (e) {} shotTaken = true; }
     if (o.watch === '1') {  // out of view when the game shows a window (or after 20 s). Every new program of the session gets the front once, whenever it comes: the launcher, the prelauncher and, after PLAY, the game
         if (!watchFrom) watchFrom = ticks;
-        if (ticks - watchFrom < 240 || ticks % 4 === 0) {  // after a minute once a second will do
-            try { var pid = gameWindow(); if (pid) { if (!shownAt) { shownAt = ticks; win.orderOut(null); } toFront(pid); } } catch (e) {}
+        if (playing && $.kill(playing, 0) !== 0) { console.log('game process ' + playing + ' ended'); playing = 0; }
+        if (!playing && (ticks - watchFrom < 240 || ticks % 4 === 0)) {  // after a minute once a second will do
+            try {
+                var pid = gameWindow();
+                if (pid) {
+                    if (!shownAt) { shownAt = ticks; win.orderOut(null); }
+                    toFront(pid);
+                    // the game covers the screen and was active: nothing left to do until it ends, so ask the system nothing while it is played
+                    if (covers && asked[pid] === 'done') { playing = pid; console.log('game process ' + pid + ' covers the screen'); }
+                }
+            } catch (e) {}
         }
         if (!shownAt && ticks - watchFrom === 80) win.orderOut(null);
     }

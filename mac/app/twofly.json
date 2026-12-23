@@ -3,7 +3,7 @@
   "type": "mac",
   "id": "call-of-duty-2",
   "title": "Call of Duty 2 Online",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "runtime": {
     "name": "mach9",
     "tag": "v0.8.1",

@@ -56,7 +56,7 @@ progress() {  # progress <text> [percent|-1] [detail] [watch]: shows the window 
 ObjC.import('Cocoa');
 ObjC.import('CoreGraphics');
 var file = '', win = null, label = null, detail = null, bar = null, shot = '', shotTaken = false, ticks = 0;
-var spinning = null, watch = false, seen = {};
+var spinning = null, watch = false, seen = {}, asked = {}, shownAt = 0, watchFrom = 0, offscreen = false;
 function status() {
     var o = {};
     var s = $.NSString.stringWithContentsOfFileEncodingError(file, $.NSUTF8StringEncoding, null);
@@ -70,9 +70,9 @@ function snapshot(path) {
     v.cacheDisplayInRectToBitmapImageRep(v.bounds, rep);
     rep.representationUsingTypeProperties(4, $.NSDictionary.dictionary).writeToFileAtomically(path, true);
 }
-function gameWindow() {  // a normal window of the game's Wine processes is on screen
+function gameWindow() {  // the process that shows the front-most normal window of the game's Wine session, 0 when none is on screen
     var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0));
-    var me = $.NSProcessInfo.processInfo.processIdentifier, found = false;
+    var me = $.NSProcessInfo.processInfo.processIdentifier;
     for (var i = 0; i < list.count; i++) {
         var w = list.objectAtIndex(i);
         var owner = w.objectForKey('kCGWindowOwnerName'), layer = w.objectForKey('kCGWindowLayer');
@@ -80,12 +80,21 @@ function gameWindow() {  // a normal window of the game's Wine processes is on s
         if (!owner || owner.isNil() || (pid && !pid.isNil() && pid.intValue === me)) continue;
         if (layer && !layer.isNil() && layer.intValue !== 0) continue;
         var name = owner.js;
-        if (/^wine|\.exe$|cod2|call of duty/i.test(name)) {
+        if (/^wine|^mach9|\.exe$|cod2|call of duty/i.test(name)) {  // Mach9's Wine calls its windows' owner "Mach9"
             if (!seen[name]) { seen[name] = 1; console.log('game window: ' + name); }
-            found = true;
+            return pid && !pid.isNil() ? pid.intValue : 0;
         }
     }
-    return found;
+    return 0;
+}
+// macOS does not bring the game to the front by itself: this app is an agent (LSUIElement), so it is never the active app, and
+// since macOS 14 an app that is not active may not take the front. This process may ask for it: until the game was active once.
+function toFront(pid) {
+    if (offscreen || asked[pid] === 'done') return;
+    var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid), n = asked[pid] || 0;
+    if (a.isNil() || a.active || n >= 10) { console.log('game process ' + pid + (n < 10 ? ' is active' : ' did not become active') + ' after ' + n + ' requests'); asked[pid] = 'done'; return; }
+    a.activateWithOptions(1);
+    asked[pid] = n + 1;
 }
 function tick() {
     var o = status();
@@ -101,15 +110,18 @@ function tick() {
     }
     ticks++;
     if (shot && !shotTaken && ticks >= 6) { try { snapshot(shot); } catch (e) {} shotTaken = true; }
-    if (o.watch === '1' && ticks % 2 === 0) {
-        try { if (gameWindow()) { $.NSApplication.sharedApplication.terminate(null); } } catch (e) {}
+    if (o.watch === '1') {  // out of view when the game shows a window (or after 20 s); a second window (first the launcher, then the game) gets the front too
+        if (!watchFrom) watchFrom = ticks;
+        try { var pid = gameWindow(); if (pid) { if (!shownAt) { shownAt = ticks; win.orderOut(null); } toFront(pid); } } catch (e) {}
+        if (!shownAt && ticks - watchFrom === 80) win.orderOut(null);
+        if (shownAt && ticks - shownAt > 240) $.NSApplication.sharedApplication.terminate(null);
     }
 }
 ObjC.registerSubclass({ name: 'CoD2AppTicker', methods: { 'tick:': { types: ['void', ['id']], implementation: function (t) {
     try { tick(); } catch (e) {} } } } });
 function run(argv) {
     file = argv[0];
-    var offscreen = argv[3] === '1';
+    offscreen = argv[3] === '1';
     shot = argv[4] || '';
     var app = $.NSApplication.sharedApplication;
     app.setActivationPolicy(1);  // accessory: no Dock icon of its own
@@ -599,8 +611,8 @@ refresh() {
 }
 refresh &
 
-# The small window closes when the game shows a window (or after 20 s); the app stays until the Wine session ends.
-for i in $(seq 1 80); do
+# The small window goes away when the game shows a window (or after 20 s) and then brings the game to the front; the app stays until the Wine session ends.
+for i in $(seq 1 400); do
     kill -0 "$gpid" 2>/dev/null || break
     [ -n "$ppid_" ] && kill -0 "$ppid_" 2>/dev/null || break
     sleep 0.25

@@ -19,7 +19,7 @@
 // the client area (ClipCursor). On entering a menu (and when the mouse is activated again after alt-tab) the OS
 // cursor is put where the UI cursor is, so the menu cursor never jumps. Leaving the menu re-centres the OS cursor
 // before the stock code reads it: the view does not jump. IN_DeactivateMouse (0x4648E0, alt-tab / focus loss)
-// releases the clip. In-game aiming is untouched (stock code path).
+// releases the clip. In-game aiming is untouched (stock code path), except on a Mac: there macmouse.cpp takes over.
 //
 // Test aids, test mode only (COD2ONLINE_TESTMODE=1, never moves the real cursor or sends real input):
 //   cod2o_testcursor <x> <y> [clientW clientH]   pretend the OS cursor is at client pixel x,y (client size defaults
@@ -135,12 +135,14 @@ static void applyClip(HWND hwnd, int cw, int ch) {
     if (!mod_testmode::active()) ClipCursor(&r);
 }
 
-static bool wantMenuCursor() {
-    if (!g_enabled || !g_enabled->current.boolean) return false;
+// The motion goes to the menu (the stock condition, IN_MouseMove 0x464A0D).
+static bool uiHasMouse() {
     if (!(*(int*)VAR_KEYCATCHERS & KEYCATCH_UI)) return false;
     dvar_t* bypass = *(dvar_t**)VAR_BYPASSMOUSE;
     return !(bypass && bypass->current.boolean);
 }
+
+static bool wantMenuCursor() { return g_enabled && g_enabled->current.boolean && uiHasMouse(); }
 
 // Moves the UI cursor to client pixel (px, py) of a cw x ch client area; returns the UI position.
 static void moveUiTo(int px, int py, int cw, int ch, int* ux, int* uy) {
@@ -187,8 +189,10 @@ static void leaveMenuMode() {
 }
 
 static void __cdecl hookMouseMove() {
+    if (uiHasMouse()) mod_macmouse::release();
     if (!wantMenuCursor()) {
         if (g_menuMode) leaveMenuMode();
+        if (!uiHasMouse() && mod_macmouse::frame(*(HWND*)VAR_HWND)) return;
         ((void(__cdecl*)())g_origMouseMove)();
         return;
     }
@@ -200,6 +204,7 @@ static void __cdecl hookMouseMove() {
 }
 
 static void __cdecl hookDeactivate() {
+    mod_macmouse::release();
     releaseClip();
     g_needSync = true;
     ((void(__cdecl*)())g_origDeactivate)();
@@ -207,6 +212,7 @@ static void __cdecl hookDeactivate() {
 
 static void frame() {
     if (!*(uint8_t*)VAR_MOUSE_ACTIVE) {  // not captured (focus lost, console in a window, in_mouse 0)
+        mod_macmouse::release();
         releaseClip();
         g_needSync = true;
         g_menuMode = false;

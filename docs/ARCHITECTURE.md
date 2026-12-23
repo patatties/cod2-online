@@ -204,7 +204,7 @@ gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 | `0x00012910` | R_Init part 2 (after R_CreateWindow): registers `r_smp_backend_allowed`, builds present parms, calls `R_CreateDevice`, R_SetVidInfo, R_InitRenderState |
 | `0x00013800` | `R_ResetDevice`: same present parms, `IDirect3DDevice9::Reset` (vtable `+0x40`), called from R_RecoverLostDevice `0x13960` (`TestCooperativeLevel`; on `D3DERR_DEVICENOTRESET`) |
 | `0x00033F10`..`0x00033F3D` | frame swap: `IDirect3DSwapChain9::Present` (vtable `+0x0C`, all-null rects) on the implicit swap chain at `0x101D4940 + i*16`; failure `D3DERR_DEVICENOTRESET` sets the lost flag `0x101D492C` |
-| `0x0000B198` / `0x001CE7E4` | registration (flags 0x2021 = ARCHIVE\|LATCH\|RENDERER, default 0, int) / dvar_t* `r_swapInterval`; read only at `0x11510` in `R_BuildPresentParms`, so it needs `vid_restart` |
+| `0x0000B198` / `0x001CE7E4` | registration (`Dvar_RegisterBool`, flags 0x2021 = ARCHIVE\|LATCH\|RENDERER, default 0; so type 0, only the low byte counts) / dvar_t* `r_swapInterval`; read only at `0x11510` in `R_BuildPresentParms`, so it needs `vid_restart` |
 | `0x0000B16A` / `0x001CE698` | registration (flags 0x2000 = RENDERER, default 1, int) / dvar_t* `r_smp_backend` |
 
 Sources: own disassembly (dumpbin of the unpacked image) cross-checked with CoD2x

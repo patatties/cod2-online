@@ -23,6 +23,10 @@
 // anything else = D3DPRESENT_INTERVAL_ONE, which DXVK turns into a Vulkan FIFO swap chain. Mod 0.2.9 to 0.2.17 always
 // used IMMEDIATE under Wine, because with ONE the picture on a MacBook Air M4 (MoltenVK) only updated when the window
 // lost or gained focus. D3D9 has no adaptive vsync, so off and on are the only choices.
+// Mach9 on a Mac (Direct3D by mtld3d): the game's own default is vsync off, and then the picture tears all the time
+// (MacBook Air M4, fixed 60 Hz: 280 to 330 frames a second, about 14% of them put up at a refresh; with vsync on all of
+// them). So the first start there turns vsync on, once; cod2o_macVsyncDone, saved in the player's config, remembers it.
+// After that only the player's choice counts. Not with another Direct3D under Wine: DXVK had trouble with vsync on.
 // r_gpuSync is not vsync (it makes the CPU wait for the GPU). Under Wine it is forced to 0 at every device creation and
 // reset, whatever the vsync choice: with the default 3 (adaptive) the same Mac ran at ~68-77 fps, with 0 at ~98-107 fps
 // (2560x1664, uncapped). The game never saves this dvar, so a player cannot keep it off. The renderer (gfx+0x129BA) reads it right after CreateDevice and again in the first frame after
@@ -386,6 +390,50 @@ static void adjustMaxFps() {
 // Wine only: is there a GPU sync to turn off? Takes wine as an argument so that the self-test covers it on Windows too.
 static bool mustForceGpuSyncOff(bool wine, int gpuSync) { return wine && gpuSync != 0; }
 
+// ================================================================ vsync at the first start on a Mac, see the header comment
+// mtld3d names itself as the display driver. COD2O_TEST_MACVSYNC=1 (automatic tests on Windows only): as if it did.
+static bool drawnByMtld3d(IDirect3D9* d3d) {
+    char t[4] = "";
+    if (GetEnvironmentVariableA("COD2O_TEST_MACVSYNC", t, sizeof(t)) == 1 && t[0] == '1') return true;
+    D3DADAPTER_IDENTIFIER9 id = {};
+    return runningUnderWine() && d3d && SUCCEEDED(d3d->GetAdapterIdentifier(0, 0, &id)) && strncmp(id.Driver, "mtld3d", sizeof(id.Driver)) == 0;
+}
+
+// Does this start itself say what vsync must be ("+set r_swapInterval 0", or TwoFly's settings)?
+static bool namesVsync(const char* text) {
+    static const char name[] = "r_swapinterval";
+    for (; text && *text; text++)
+        if (_strnicmp(text, name, sizeof(name) - 1) == 0) return true;
+    return false;
+}
+static bool vsyncNamedForThisStart() {
+    static char env[4096];
+    DWORD n = GetEnvironmentVariableA("TWOFLY_COD2_SETTINGS", env, sizeof(env));
+    return namesVsync(GetCommandLineA()) || (n > 0 && n < sizeof(env) && namesVsync(env));
+}
+
+enum class FirstVsync { Nothing, Remember, TurnOn };
+static FirstVsync firstVsync(bool mac, bool done, bool named, int swapInterval) {
+    if (!mac || done) return FirstVsync::Nothing;
+    return named || swapInterval != 0 ? FirstVsync::Remember : FirstVsync::TurnOn;
+}
+
+// Before the device is made, so that this very start has it. The engine's own setters change a latched dvar at once.
+static void macVsyncOnce(IDirect3D9* d3d) {
+    dvar_t* swap = Dvar_FindVar("r_swapInterval");
+    if (!swap || swap->type == 7 /* string: not registered by the renderer */ || !drawnByMtld3d(d3d)) return;
+    dvar_t* done = Dvar_RegisterBool("cod2o_macVsyncDone", false, DVAR_ARCHIVE);
+    FirstVsync what = firstVsync(true, !done || done->current.boolean, vsyncNamedForThisStart(), dvarInt("r_swapInterval", 0));
+    if (what == FirstVsync::Nothing) return;
+    if (what == FirstVsync::TurnOn) {
+        if (swap->type == 0 /* bool, what the 1.3 renderer registers */) Dvar_SetBool(swap, true);
+        else Dvar_SetInt(swap, 1);
+    }
+    Dvar_SetBool(done, true);
+    log_info("framepacing: first start on a Mac: vsync %s", what == FirstVsync::TurnOn ? "turned on (r_swapInterval 0 -> 1); from now on the player's own choice counts"
+                                                                                      : "left as it was chosen");
+}
+
 // See the header comment. r_gpuSync is an enum (off, beginning, beforePresent, adaptive) without the latch flag, so
 // the engine's int setter changes it at once.
 static void forceGpuSyncOff() {
@@ -508,6 +556,7 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     d3dguard::step("CreateDevice: DEP", [] { mod_wine_dep::keepDepOn(); });  // Wine only, idempotent (FIXES #34)
     logEnter("CreateDevice", pp, hwnd);
     d3dguard::step("CreateDevice: GPU sync", [] { forceGpuSyncOff(); });  // before the dvars are logged
+    d3dguard::step("CreateDevice: vsync on a Mac", [&] { macVsyncOnce(d3d); });
     d3dguard::step("CreateDevice: display log", [&] {
         logDvars("create");
         logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
@@ -683,6 +732,14 @@ void selfTest() {
                 chooseInterval(true, 0, IMMEDIATE) == IMMEDIATE && chooseInterval(true, 0, ONE) == IMMEDIATE;
     if (windows && wine) log_info("self-test: present interval choice ok (Windows and Wine)");
     else log_error("self-test: present interval choice wrong (Windows %s, Wine %s)", windows ? "ok" : "wrong", wine ? "ok" : "wrong");
+
+    typedef FirstVsync F;
+    bool other = firstVsync(false, false, false, 0) == F::Nothing && firstVsync(false, false, true, 1) == F::Nothing;
+    bool mac = firstVsync(true, false, false, 0) == F::TurnOn && firstVsync(true, false, false, 1) == F::Remember &&
+               firstVsync(true, false, true, 0) == F::Remember && firstVsync(true, true, false, 0) == F::Nothing &&
+               namesVsync("game.exe +set R_SwapInterval 0") && !namesVsync("game.exe +set r_swap 1") && !namesVsync("") && !namesVsync(NULL);
+    if (other && mac) log_info("self-test: vsync at the first start on a Mac ok");
+    else log_error("self-test: vsync at the first start on a Mac wrong (Mac %s, others %s)", mac ? "ok" : "wrong", other ? "ok" : "wrong");
 
     bool syncWindows = !mustForceGpuSyncOff(false, 3) && !mustForceGpuSyncOff(false, 0);
     bool syncWine = mustForceGpuSyncOff(true, 3) && mustForceGpuSyncOff(true, 1) && !mustForceGpuSyncOff(true, 0);

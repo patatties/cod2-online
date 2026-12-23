@@ -848,6 +848,7 @@ static StartLog ReadStartLog(uint64_t since) {
     CloseHandle(f);
     return ClassifyStartLog(t);
 }
+#include "shadercache.h"
 // Ends the game process and the game/winedbg processes below it (the winedbg.exe Wine starts on a crash). Only
 // descendants of the game we started with one of those names are touched: other games, servers and winedbg of other
 // sessions keep running. Returns the exe names, for the log.
@@ -958,7 +959,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 return 0;
             }
             ws loader = TempGameDir();
-            if (DirExists(loader)) { RemoveTree(loader); Log("removed old loader folder %s", A(loader).c_str()); }
+            if (DirExists(loader)) {
+                if (UnderWine()) shadercache::TakeOut(loader, 0);
+                RemoveTree(loader); Log("removed old loader folder %s", A(loader).c_str());
+            }
             MkDirs(loader);
             guard.dir = loader;
             BinReader br;
@@ -1083,6 +1087,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             Log("start-up guard: on (Wine): crash retry within %llu s and first-frame watchdog %llu s, up to %d restarts",
                 (unsigned long long)(StartCrashWindowMs() / 1000), (unsigned long long)(StartupLimitMs() / 1000), kMaxStartRetries);
         }
+        const bool shaders = UnderWine() && !sp && !dedicated && !vfsRoot.empty();   // the game runs from the loader folder
+        if (shaders) shadercache::PutIn(vfsRoot);
         int retries = 0;
         for (;;) {
             wchar_t evName[96]; swprintf_s(evName, L"Local\\CoD2OnlineStarted-%lu-%lu-%d", GetCurrentProcessId(), GetTickCount(), retries);
@@ -1126,6 +1132,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             if (ev) CloseHandle(ev);
             CloseHandle(pi.hProcess);
             if (killed) {
+                if (shaders) shadercache::Drop(vfsRoot);
                 if (retries < kMaxStartRetries) { retries++; Log("start-up guard: starting the game again (%d/%d)", retries, kMaxStartRetries); continue; }
                 Log("start-up guard: %d starts failed, not restarting", retries + 1);
                 return 1;
@@ -1133,6 +1140,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             Log("game ended: exit code %lu (0x%08lX) after %.1f s%s", (unsigned long)code, (unsigned long)code, ranMs / 1000.0,
                 started ? "" : " (before WinMain)");
             if (guard && IsStartCrash(started, code, ranMs)) {
+                if (shaders) shadercache::Drop(vfsRoot);
                 if (retries < kMaxStartRetries) {
                     retries++;
                     Log("start-up guard: the game crashed at start-up (0x%08lX after %.1f s); starting it again (%d/%d)", (unsigned long)code,
@@ -1141,6 +1149,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 }
                 Log("start-up guard: %d starts crashed, not retrying", retries + 1);
             }
+            if (shaders) shadercache::TakeOut(vfsRoot, since);
             return (int)code;
         }
     };

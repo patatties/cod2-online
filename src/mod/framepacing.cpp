@@ -398,6 +398,8 @@ static bool drawnByMtld3d(IDirect3D9* d3d) {
     D3DADAPTER_IDENTIFIER9 id = {};
     return runningUnderWine() && d3d && SUCCEEDED(d3d->GetAdapterIdentifier(0, 0, &id)) && strncmp(id.Driver, "mtld3d", sizeof(id.Driver)) == 0;
 }
+static bool g_mtld3d = false;  // the answer for the device in use
+bool drawnByMtld3d() { return g_mtld3d; }
 
 // Does this start itself say what vsync must be ("+set r_swapInterval 0", or TwoFly's settings)?
 static bool namesVsync(const char* text) {
@@ -556,6 +558,7 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     d3dguard::step("CreateDevice: DEP", [] { mod_wine_dep::keepDepOn(); });  // Wine only, idempotent (FIXES #34)
     logEnter("CreateDevice", pp, hwnd);
     d3dguard::step("CreateDevice: GPU sync", [] { forceGpuSyncOff(); });  // before the dvars are logged
+    d3dguard::step("CreateDevice: which Direct3D", [&] { g_mtld3d = drawnByMtld3d(d3d); });
     d3dguard::step("CreateDevice: vsync on a Mac", [&] { macVsyncOnce(d3d); });
     d3dguard::step("CreateDevice: display log", [&] {
         logDvars("create");

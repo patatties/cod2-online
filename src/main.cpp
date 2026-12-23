@@ -74,6 +74,7 @@ static void modInit() {
     mod_connlog::install();
     mod_lanlist::install();    // LAN server list: slow (Wi-Fi) hosts are listed too (fix 46); COD2O_LANLIST=0 = stock
     mod_framepacing::install();
+    mod_effectwarmup::install();   // shaders of all loaded effects ready before play (mtld3d on a Mac); COD2O_WARMUP=0|1|2
     mod_testmenu::install();   // COD2O_TESTMENU=1 only
     mod_bench::install();      // recordstart / recordstop commands; COD2O_BENCH* environment runs (bench.cpp)
     mod_ssecull::install();    // renderer culling tests in SSE instead of x87: Wine default, COD2O_SSECULL=0|1
@@ -142,6 +143,7 @@ static void selfTest(HMODULE self) {
     mod_renderer::selfTest(paths::exeDir());
     mod_widescreen::selfTest(paths::exeDir());
     mod_framepacing::selfTest();
+    mod_effectwarmup::selfTest(paths::exeDir());
     mod_macmouse::selfTest();
     mod_bench::selfTest();
     mod_msvcrt_memset::selfTest();

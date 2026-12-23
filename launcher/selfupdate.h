@@ -119,10 +119,14 @@ static bool LauncherSelfUpdate(const Payload& p, const ws& cacheRoot, bool wantU
     ui.Stop(); g_prog.cancel = false; g_prog.done = 0; g_prog.total = 0;
     if (!built) { Log("launcher: update to %s failed: %s", ver.c_str(), err.c_str()); *failed = true; return false; }
     SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW(old.c_str());
-    if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) { Log("launcher: cannot rename the running exe (error %lu)", GetLastError()); DeleteFileW(neu.c_str()); *failed = true; return false; }
-    if (!MoveFileExW(neu.c_str(), exe.c_str(), 0)) {
+    TestHoldFile(neu);
+    if (!busyfile::Retry(Log, "launcher: rename the running exe to .old", [&] { return MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; })) {
+        Log("launcher: cannot rename the running exe (error %lu)", GetLastError()); DeleteFileW(neu.c_str()); *failed = true; return false;
+    }
+    if (!busyfile::Retry(Log, "launcher: put the new exe in place", [&] { return MoveFileExW(neu.c_str(), exe.c_str(), 0) != 0; })) {
         Log("launcher: cannot put the new exe in place (error %lu), restoring", GetLastError());
-        MoveFileExW(old.c_str(), exe.c_str(), 0); DeleteFileW(neu.c_str()); *failed = true; return false;
+        if (!busyfile::Retry(Log, "launcher: restore the old exe", [&] { return MoveFileExW(old.c_str(), exe.c_str(), 0) != 0; })) Log("launcher: cannot restore the old exe (error %lu)", GetLastError());
+        DeleteFileW(neu.c_str()); *failed = true; return false;
     }
     Log("launcher: updated %s -> %s in place (payload id %s -> %s; overlay and .bin parts untouched)", LAUNCHER_VERSION, ver.c_str(), p.id.c_str(), newId.c_str());
     // run the new exe with the same command line; this process only waits and passes its exit code on

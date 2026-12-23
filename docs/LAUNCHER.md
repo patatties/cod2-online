@@ -59,7 +59,7 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
 `--mod-version X` (launcher >= 0.2.0, set by the prelauncher, docs\PRELAUNCHER.md): use exactly mod X: the payload's own files if X is its version (or older), else the installed
 `mod\X\`, else release `vX` is downloaded (`releases/tags/vX`, same checks as an update). No newer version is installed while pinned; a pinned dir is never pruned. Not available -> logged, payload's mod.
 Env: `COD2O_TEST_UPDATE_URL` (tests only: replaces the release API URL, https or http://127.0.0.1), `COD2_GAMEDIR` (Steam install override), `COD2O_UI_OFFSCREEN` (test aid: hide progress window off-screen),
-`COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes"),
+`COD2O_LAUNCHER_LOG=<file>` (test aid: append the launcher log there), `COD2O_TEST_BUSY_MS=<ms>` (test aid: hold a file the updater has just written, see "Auto-update (mod)"), mode test fakes `COD2O_TEST_MODE_INPUTS`, `COD2O_TEST_STEAM_REG`, `COD2O_TEST_ACTIVISION_REG` (see "Play modes"),
 start-up guard test fakes `COD2O_TEST_WINE`, `COD2O_TEST_WINE_REG`, `COD2O_TEST_CRASH_WINDOW_MS`, `COD2O_TEST_STARTUP_MS`, `COD2O_TEST_GAMELOG` (see "Start-up guard under Wine").
 `TWOFLY_COD2_SETTINGS` (set by TwoFly on macOS): game settings for this start, e.g. `r_fullscreen=0 com_maxfps=0 r_swapInterval=1`; allow-list `r_fullscreen`, `com_maxfps`, `r_swapInterval`, `r_aaSamples`, `r_textureMode`, `r_anisotropy`, `r_picmip_manual`, `r_picmip`, `r_picmip_bump`, `r_picmip_spec`, appended as `+set <name> <value>` after every other game argument for client starts (never dedicated servers or `--sp`). Exactly once: when the prelauncher's session arguments already end with the same `+set` pairs the launcher skips its own append (`twofly settings: ... already at the end of the game arguments (prelauncher); not appended again`); direct starts and older prelaunchers still get them appended here (fix 36). Without it nothing changes. See `docs\ARCHITECTURE.md` "TwoFly game settings".
 
@@ -164,13 +164,21 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
   size + SHA-256, and that paths are exactly `mss32.dll` or `patches\<name>.patch` (never `steam_api.dll`, never an iwd, never other names).
 - Install: stage in `mod\.stage-<ver>-<pid>\`, verify again, rename to `mod\<ver>\` (atomic), keep the newest 2 valid versions (rollback),
   delete older/invalid/stale ones. An update dir that fails its hash check at start is ignored (-> previous version -> payload's mod).
+- Busy files (fix 48, `launcher\busyfile.h`): a sync or scan client (OneDrive or iCloud on a synced Documents folder, Synology
+  Drive, a virus scanner) opens a file we have just written for a moment, and a rename/replace/delete of it or of its folder then
+  fails with access denied / sharing violation. Those steps (the stage rename, placing an overlay file, removing an old overlay file,
+  the prelauncher install rename, the exe renames of the launcher self-update) are tried up to 10 times in ~2 s, every retry and
+  the outcome in the log (`update: rename .stage-0.5.0-23560 -> 0.5.0: busy (error 5), retry 1 of 9 in 50 ms`, `...: done at try 2
+  (62 ms)` / `...: still busy, giving up at try 10 (2063 ms, error 5)`); other errors fail at once as before.
 - Apply: after the loader extraction / mod blob unpack, the files of the active update are copied over the loader folder (full
   repack) or run dir (`cache\<id>\`; mod-only variant, `.overlay-files` remembers which, so a rollback restores the payload's file
   even if the size is equal).
 - Package format `C2MODPK1` (uncompressed, ~230 KB) and manifest layout: header of `tools\release\make-modpkg.ps1`.
 - The launcher part of the exe updates itself too: see "Launcher self-update" below.
 - Tests: `tests\run_background_test.ps1 -Mode update` (fake feed `tests\update_feed_server.ps1` on 127.0.0.1): offline, newer, same/older, bad file hash,
-  bad package hash, path outside the whitelist (steam_api.dll, an iwd), `--no-update`, prune/rollback, damaged update dir.
+  bad package hash, path outside the whitelist (steam_api.dll, an iwd), `--no-update`, prune/rollback, damaged update dir; step 12
+  holds a just-written file with `COD2O_TEST_BUSY_MS=<ms>` (test aid: kept open without delete sharing for that long): 600 ms ->
+  retried and installed (mod, prelauncher, new launcher exe), 4 s -> gives up after ~2 s as before, the next start installs it.
 
 ## Launcher self-update (launcher\selfupdate.h)
 Peter (2026-12-11): the single exe updates itself in place, like his other games; a launcher change no longer needs a new private exe.
@@ -181,7 +189,8 @@ Peter (2026-12-11): the single exe updates itself in place, like his other games
   new stub + the unchanged overlay (mod blob + index + trailer) + the `.bin` parts stay untouched; all overlay offsets are
   relative to the overlay start, so the payload id and file hashes do not change.
   It is checked (size, trailer SHA-256, index hash, new stub bytes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
-  `.new` -> `CoD2Online.exe`, and the new exe runs with the same
+  `.new` -> `CoD2Online.exe` (each rename, and the restore of `.old` when the second one fails, is retried for ~2 s while a sync or
+  scan client holds the file: see "Busy files" above), and the new exe runs with the same
   command line and `COD2O_LAUNCHER_UPDATED=<old version>` (no second update); the old process waits and returns its exit code.
 - `.old`/`.new` leftovers are deleted at the next start. Needs free space for one more copy of the exe (else skipped, logged).
   Every failure: logged, the old launcher carries on.

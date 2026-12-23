@@ -60,6 +60,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 44 | On a Mac turning with the mouse stutters, whatever the frame rate: with vsync on (60 fps) the view moves only every second frame, at a few hundred fps it stands still now and then. Owner, 2026-12-23 (MacBook Air M4, Mach9): vsync on "one big stutter fest", vsync off "now and then stutters as if I have low fps while I push 300". A recording of real play (`peter1.rec`, 60 fps, vsync): after a frame that turns the view the next one stands still in 72% of the cases, after one that stands still it turns in 89%. Stock `IN_MouseMove` (exe 0x4649C0) puts the pointer back in the window centre with `SetCursorPos` in every frame with motion. Under Wine on macOS that is a real pointer warp, and Wine's Mac driver throws away every mouse event with a time stamp from before a warp, so the motion that is still on its way is lost to that frame. macOS 27 makes it worse: it hands the moves over once per refresh of the display, with the time stamp of the first report in them, so one warp costs a whole refresh of motion. The fault is in Wine, not in the Direct3D layer: Wine 11 with DXVK and Mach9 (Wine 12, Direct3D 9 on Metal) both have it | `src/mod/macmouse.cpp`, only when Wine runs on macOS (`wine_get_host_version` says `Darwin`): in game the motion comes from the mouse events (a low-level mouse hook on its own thread) instead of the pointer position. The hidden pointer moves over the window and goes back to the middle while the hand rests, or near the edge of the window (what the driver throws away then is filled in). The motion is spread evenly over the frames by the time stamps of the events. Same speed per move of the pointer as before, also in Retina mode of Wine's Mac driver (2 pixels per point: half the motion). `COD2O_MOUSEWARP=1` = the stock code, `COD2O_MOUSESPREAD=0` = motion as it arrives. Windows and Wine on Linux: unchanged |
 | 45 | On the MacBook (60 Hz panel, no variable refresh) CoD2 on Mach9 tears whenever vsync is off, which is the stock default (`r_swapInterval 0`), and the Mac package or TwoFly could not switch it on: the launcher took only `r_fullscreen` and `com_maxfps` from `TWOFLY_COD2_SETTINGS` and ignored everything else, so a fresh Mac or a wiped `My Games` starts with tearing and with the stock picture quality, while the M4 has a multiple of the needed speed left | The allow-list also takes vsync and picture quality: `r_swapInterval`, `r_aaSamples`, `r_textureMode`, `r_anisotropy`, `r_picmip_manual`, `r_picmip`, `r_picmip_bump`, `r_picmip_spec`. Names must be spelled as the game spells them (capitals are now valid in a name; another spelling is reported as an unknown setting). Everything else about the hand-over stays as in fix 35: strict parsing, never a command line, last on the game's command line, read-only in SETTINGS with the reason. Without the variable nothing changes. See "Vsync and picture settings" | `launcher/twoflysettings.h`, `launcher/prelauncher/gamesettings.h`, `launcher/prelauncher/selftest.h`, `tests/run_background_test.ps1`, `docs/ARCHITECTURE.md`, `docs/LAUNCHER.md`, `docs/PRELAUNCHER.md` | measured on a MacBook Air M4 with Mach9 v0.8.1 (when each frame reaches the glass, from the Metal HUD's present log and the display's refresh grid); tests `-Mode launcher`, `prelauncher`, `tests\macpkg_test.ps1` |
 | 47 | A MacBook Air has a fixed 60 Hz panel, and the game's own default is vsync off (`r_swapInterval 0`): on Mach9 the picture then tears all the time (281 to 330 frames a second, 14% of them put up at a refresh), until the player finds the option | The first start on Mach9 turns vsync on, once, before the device is made; `cod2o_macVsyncDone "1"` in the player's config remembers it, and from then on only the player's own choice counts. A first start that names `r_swapInterval` itself (command line, TwoFly's settings) is left as it is. Only when Direct3D says it is `mtld3d`, so nothing changes on Windows or with DXVK. See "Frame pacing and vsync" | `src/mod/framepacing.cpp` | Previous Mac measurements (Metal's present log against the display's refresh grid); test `-Mode fpslog` |
+| 48 | A self-update was lost when another program held a file the launcher had just written. The launcher writes a new mod into `cache\mod\.stage-<ver>-<pid>\` (a new prelauncher into `cache\prelauncher\.stage-<pid>\`, a new launcher into `CoD2Online.exe.new`) and renames it into place; a sync or scan client that opens a new file at that moment makes the rename fail (`update: rename failed (error 5)`, `launcher\update.h`), and the game starts with the old mod until a later start gets the update. v0.2.30 release tests with the test folder under `C:\DEV` (backed up by Synology Drive): `-Mode update` 41/7, 45/3, 44/4, under `%LOCALAPPDATA%` 48/0; again before this fix (2026-12-23): 48/0, 47/1, 41/7 under `C:\DEV`. Players hit it when `Documents` is synced (OneDrive on Windows, iCloud on a Mac) or the exe sits in a synced folder | `launcher\busyfile.h` (`busyfile::Retry`, shared by the launcher and the prelauncher): a rename, replace or delete that fails with access denied (5), sharing violation (32), lock violation (33), a mapped section (1224) or busy (170, EBUSY under Wine) is tried again, 10 tries in about 2 s (50, 100, 150, 200, 250, then 300 ms apart); every retry and the outcome are logged (`update: rename .stage-0.5.0-23560 -> 0.5.0: busy (error 5), retry 1 of 9 in 50 ms`, `...: done at try 2 (62 ms)`, or `...: still busy, giving up at try 10 (2063 ms, error 5)` followed by the old failure line). Any other error fails at once, as before, and nothing waits when nothing is held. Used for the mod install rename, the overlay copy and replace and the removal of an overlay file no longer used, the prelauncher install rename (launcher and the prelauncher's own self-update), and the exe renames of the launcher self-update (and the restore of `.old`, now logged when it fails). Test aid `COD2O_TEST_BUSY_MS=<ms>` holds a just-written file. See "Busy files during an update" | `launcher/busyfile.h`, `launcher/update.h`, `launcher/prelaunch.h`, `launcher/selfupdate.h`, `launcher/prelauncher/feed.h`, `tests/run_background_test.ps1`, `docs/LAUNCHER.md`, `docs/PRELAUNCHER.md` | v0.2.30 release tests (`work\notes\v0.2.30.md`); tests `-Mode update` (test folder under `C:\DEV` and under `%LOCALAPPDATA%`), `launcher`, `prelauncher` |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -873,6 +874,49 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
   Self-test (`COD2ONLINE_SELFTEST=1`, retail exe): 43 patch sites, 0 failed.
 * Not verified: the real Mac as the host with this build (its screen was locked that night); the Steam exe (same code; the
   self-test checks the sites).
+
+## Busy files during an update (fix 48)
+
+* Problem (v0.2.30 release, 2026-12-23): `tests\run_background_test.ps1 -Mode update` failed 41/7 and 45/3 with its test
+  folder under `C:\DEV\...\work\tmp`; a run with `COD2O_LAUNCHER_LOG` (44/4) showed `update: rename failed (error 5)`:
+  `MoveFileExW(.stage-<ver>-<pid> -> <ver>)` refused right after the staged files had been written and checked. With the test
+  folder under `%LOCALAPPDATA%` the same build passed 48/0. Before this fix again (same day, same launcher code): 48/0, 47/1 and
+  41/7 under `C:\DEV`, 48/0 under `%LOCALAPPDATA%`; in the release runs the prelauncher install (`--update-only`) failed the same way.
+* Cause: another program opens a file we have just written, for a moment. While it is open the folder holding it cannot be
+  renamed (error 5), and a file it holds without delete sharing cannot be renamed or replaced (error 32). `C:\DEV` is backed up
+  by Synology Drive and also seen by OneDrive, the search indexer and Defender. A diagnostic build (not shipped) asked right after
+  a refused rename which processes had the stage folder or a file in it open (`NtQueryInformationFile`,
+  FileProcessIdsUsingFileInformation): none any more, so the hold is shorter than that query; the next try 50 ms later worked.
+  Players get the same when `Documents` is synced (OneDrive on Windows, iCloud on a Mac: `My Games\CoD2-Online\cache\mod` and
+  `cache\prelauncher` live there) or the exe sits in a synced folder (`CoD2Online.exe.new` -> `CoD2Online.exe`). The launcher
+  behaved as designed (logged, the game starts with the mod it has, the next start tries again), but the update came a start
+  or more later.
+* What the launcher and the prelauncher do (`launcher\busyfile.h`, `busyfile::Retry`): a rename, replace or delete that fails
+  with 5 (access denied), 32 (sharing violation), 33 (lock violation), 1224 (a mapped section is open) or 170 (busy: what EBUSY
+  becomes under Wine) is tried again, 10 tries in about 2 s (50, 100, 150, 200, 250, 300, 300, 300, 300 ms apart). Every retry
+  is logged once, and the outcome; any other error returns at once with its error code, so every caller keeps its old handling
+  and log line. Steps: the mod install rename (`update.h`, also for a pinned version), placing an overlay file (copy to `.part`
+  and replace, each retried on its own so a replace that waits does not copy again) and removing an overlay file no longer used
+  (`update.h`), the prelauncher install rename (`prelaunch.h`: a plain start without an installed prelauncher and `--update-only`;
+  `prelauncher\feed.h`: its own self-update), and the launcher self-update's `CoD2Online.exe` -> `.old`, `.new` ->
+  `CoD2Online.exe` and the restore of `.old` (`selfupdate.h`; a failed restore is now logged). Left as they were: best-effort
+  cleanups (`.stage-*` and old versions are pruned at the next start; `.old`/`.new` are removed at the next start, where the old
+  image may still be running and a wait would cost every start after an update 2 s), reads and writes.
+* Test aid `COD2O_TEST_BUSY_MS=<ms>`: the launcher keeps a file it has just written open (no delete sharing) for that long on
+  another thread: the staged `.manifest.json` (mod), the staged `.sha256` (prelauncher), `CoD2Online.exe.new` (self-update).
+  `-Mode update` step 12 uses it.
+* Results (Windows, 2026-12-23; commands and logs in `work\notes\update-rename-retry.md`):
+
+  | `-Mode update` | before (launcher as in v0.2.30) | with fix 48 |
+  |---|---|---|
+  | test folder under `C:\DEV\...\work\tmp` | 48/0, 47/1, 41/7: 3 renames refused (error 5) | 57/0 in 9 of 9 runs; 6 renames were refused at the first try by a real (short) hold, all done at try 2 (47-78 ms; one was the prelauncher install). A diagnostic build: 3 runs 48/0, 4 refused renames done at try 2 |
+  | test folder under `%LOCALAPPDATA%` | 48/0 | 57/0 in 3 of 3 runs |
+  | step 12 (new), held 600 ms | - | mod, prelauncher and new exe each done at try 6 (781-829 ms) |
+  | step 12, held 4 s | - | gave up at try 10 (2063 ms, error 5), then the old `rename failed (error 5)`; the game started with 0.2.0, the next start installed 0.3.0, no `.stage` left |
+
+  `-Mode launcher` 90/0 (1 skip: no second volume), `-Mode prelauncher` 77/0, `-Mode selftest` 52/0: as in the v0.2.30 release.
+* Not verified: a player's synced `Documents` (OneDrive on Windows; iCloud on a Mac under Wine: whether macOS reports such a
+  hold at all, and as which error), and which program holds the files under `C:\DEV`.
 
 ## Statelessness (home folder)
 

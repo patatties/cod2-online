@@ -953,23 +953,27 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 * Log: `registry save: kept out of play (Mac)` at the start; `registry save: kept out of play, 1 time(s) so far (folder closed for 0.5 s in
   all)` after the first window and then every 20; `registry save: the folder was read-only, writable again` after a kill.
 * `COD2O_REGSAVE=0` = off (only to compare).
-* Measured live (2026-12-23, MacBook Air M4, Mach9 v0.8.1, vsync on, straight into mp_toujane, 60 s recorded per start, the released
-  build and this one in turns; "at the save" = the frame in which the released build saves):
+* Measured live (2026-12-23, MacBook Air M4, Mach9 v0.8.1, vsync on, straight into mp_toujane, 60 s recorded per start), opened as an
+  app, as a player does, with the game in front: five starts in a row through `launcher.sh` with the fix. The longest frame of the whole
+  60 s is 20.0, 19.8, 19.9, 19.5 and 35.1 ms, and there is no save in play (it comes 79.6 to 79.9 s after the start, when the game has
+  ended). The 35.1 ms is not from the registry: it is in a row of frames of 33 to 35 ms around a change of the screen's brightness by
+  macOS. Four starts without the fix on the same morning, also opened as an app (another start script, one of them with vsync off): 35.5,
+  39.2, 45.4 and 56.9 ms at the save.
+* Measured before that, the released build and this one in turns, but started from the shell of a background program (see the test rule
+  below). "At the save" = the frame in which the released build saves:
 
   | Route, starts | Released build: longest frame at the save | With the fix: longest frame in the 60 s |
   |---|---|---|
   | app (`launcher.sh`), 5 + 5 | 59.5, 45.9, 68.2, 51.9, 46.6 ms | 20.8, 21.5, 42.8, 41.7, 38.6 ms, no save in play |
   | TwoFly (`gamesmac.sh`, HOST), 2 + 5 | 46.5, 34.1 ms | 20.4, 22.9, 20.4, 20.7, 34.9 ms, no save in play (without the frame at 45 s, see below) |
 
-  In the app starts of this table the game was not the active program: the launcher's test mode does not bring it to the front. Through
-  TwoFly it was.
-
-  With the game in front both builds have one more long frame in many starts, 44 to 46 s after the start: 33.7 to 81.5 ms in 5 of these 7
-  TwoFly starts, 66 to 86 ms in 5 of 5 app starts of another test. There is no registry save and no shader work at that moment. macOS
-  starts up to eleven processes of Spotlight at once then. That is another cause, which this fix does not touch.
-
   The frames of 25 to 43 ms in the later starts are in both builds: macOS was busy with work of its own (`ANECompilerService`, 68 s of
   CPU in each run). The start takes as long as before (12.4 to 13.3 s to the spawn, before 12.6 to 13.2 s).
+* Test rule from this: start a Mac test with `open`, not from the shell of a background program. Nearly all threads of a game started
+  from such a shell run at priority 20 (opened as an app: its first thread 36, the renderer's frame threads 47), so other programs can
+  hold it up. Both builds then had one more long frame in many starts, 44 to 46 s after the start (33.7 to 81.5 ms in 5 of these 7 TwoFly
+  starts), when macOS replaces a group of Spotlight's processes. In the five starts opened as an app those processes came at the same
+  moment, and in four of them no frame of the whole 60 s is longer than 20 ms (the fifth has the row above).
 * `kill -9` in the moment the folder is closed (off screen, through the app and through TwoFly): only the game: the launcher opens the
   folder within 0.1 s and even that save still comes; everything at once, or Wine's server: the folder stays closed, the old files are
   whole, and the next start opens it within 1 s; the launcher or the start script: the game goes on and opens it itself.

@@ -449,6 +449,7 @@ if (Want "selftest") {
     Check ($st.Log -match "wine: (not Wine|running under Wine \S+)") "Wine detection logged"
     Check ($st.Log -match "d3d: exception 0xC0000005 in self-test \(deliberate\) at \S+ \(mss32\.dll\+0x[0-9A-F]+\)" -and $st.Log -match "self-test: d3d exception guard ok") "Direct3D exception guard catches a fault and logs step, address and module"
     Check ($st.Log -match "self-test: present interval choice ok \(Windows and Wine\)") "present interval: r_swapInterval 1 = ONE on Windows and under Wine; 0 = what the renderer asked on Windows, IMMEDIATE under Wine"
+    Check ($st.Log -match "self-test: vsync at the first start on a Mac ok") "vsync: turned on once at the first start on a Mac, never again, and not when the start itself names a value"
     Check ($st.Log -match "self-test: GPU sync choice ok \(Windows and Wine\)") "GPU sync: r_gpuSync untouched on Windows, off under Wine"
     Check ($st.Log -match "self-test: in-game mouse on a Mac ok \(even motion, none lost\)") "macOS in-game mouse: motion spread evenly over the frames, also with one event per refresh of the display (macOS 27): no frame without motion in a steady turn, no motion lost"
     Check ($st.Log -match "self-test: in-game mouse on a Mac: the pointer goes back to the middle without a jump in the view") "macOS in-game mouse: the hidden pointer goes back to the middle of the window without a jump in the view, motion against an edge still counts"
@@ -1535,6 +1536,21 @@ elseif (Want "fpslog") {
     Check ($r.Log -match "framepacing: create dvars: r_swapInterval=0 .* com_maxfps=30 ") "vsync off: com_maxfps stays 30"
     Check ($r.Log -notmatch "framepacing: com_maxfps ") "vsync off: no com_maxfps adjustment"
     Show-Log ($r.Log -split "`n" | Where-Object { $_ -match "framepacing: com_maxfps|framepacing: create dvars|error" })
+
+    Write-Host "== fpslog: vsync at the first start on a Mac (COD2O_TEST_MACVSYNC=1: this part behaves as on a Mac)"
+    $mvArgs = "$common +set r_fullscreen 0 +set r_customMode 640x480 +set com_maxfps 100 +set cod2o_fpslog 0 +wait 200 +exec cod2o_test.cfg"
+    $mvCfg = { param($h) $c = Get-ChildItem $h -Recurse -Filter config_mp.cfg -ErrorAction SilentlyContinue; if ($c) { Get-Content $c[0].FullName -Raw } else { "" } }
+    $mv = @{ COD2ONLINE_HEADLESS = "1"; COD2O_TEST_MACVSYNC = "1" }
+    $r = Invoke-Game "home-macvsync1" $mvArgs $mv "cod2otest" 7 $null "wait 100`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    $first = & $mvCfg $r.Home
+    Check ($r.Log -match "framepacing: first start on a Mac: vsync turned on \(r_swapInterval 0 -> 1\)" -and $r.Log -match "framepacing: device create requested: Windowed=1 PresentationInterval=0x00000001 \(ONE\) \(r_swapInterval=1\)") "first start: vsync is on in this very start"
+    Check ($first -match 'seta r_swapInterval "1"' -and $first -match 'seta cod2o_macVsyncDone "1"') "first start: the config has vsync on and remembers that this was done"
+    $r = Invoke-Game "home-macvsync2" $mvArgs $mv "cod2otest" 7 ($first -replace 'seta r_swapInterval "1"', 'seta r_swapInterval "0"') "wait 100`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Log -notmatch "first start on a Mac" -and $r.Log -match "framepacing: vsync off \(r_swapInterval=0, ") "the player turned vsync off after that: it stays off"
+    $r = Invoke-Game "home-macvsync3" "$mvArgs +set r_swapInterval 0" $mv "cod2otest" 7 $null "wait 100`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Log -match "framepacing: first start on a Mac: vsync left as it was chosen" -and $r.Log -match "framepacing: vsync off \(r_swapInterval=0, ") "a value on the command line of the first start counts as the player's choice"
+    $r = Invoke-Game "home-macvsync4" $mvArgs @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null "wait 100`r`nquit`r`n" -exeName "CoD2MP_s_retail.exe"
+    Check ($r.Log -notmatch "first start on a Mac" -and $r.Log -match "framepacing: vsync off \(r_swapInterval=0, " -and (& $mvCfg $r.Home) -notmatch "cod2o_macVsyncDone") "Windows: nothing changes, and the config has no line about it"
 
     # Commands come in through rcon, not "+wait N +exec cod2o_test.cfg": a waiting cfg blocks the command buffer the
     # hook's menu responses go through.

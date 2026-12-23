@@ -104,10 +104,17 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
         p = twofly::Parse("r_fullscreen com_maxfps=0;+quit r_fullscreen=0=1 =5 R_FULLSCREEN=0 r_fullscreen=\"0\" com_maxfps=abc! r_fullscreen=0");
         check("twofly settings: malformed pairs are ignored, never a command line", p.active.size() == 1 && p.active[0].name == "r_fullscreen" && p.active[0].value == "0" && p.ignored.size() == 7 &&
               p.ignored[0] == "malformed pair: r_fullscreen" && p.ignored[1] == "malformed pair: com_maxfps=0;+quit" && p.ignored[2] == "malformed pair: r_fullscreen=0=1" &&
-              p.ignored[3] == "malformed pair: =5" && p.ignored[4] == "malformed pair: R_FULLSCREEN=0" && p.ignored[5] == "malformed pair: r_fullscreen=\"0\"" &&
+              p.ignored[3] == "malformed pair: =5" && p.ignored[4] == "unknown setting: R_FULLSCREEN=0" && p.ignored[5] == "malformed pair: r_fullscreen=\"0\"" &&
               p.ignored[6] == "malformed pair: com_maxfps=abc!", twofly::Describe(p.active) + Fmt(" ignored=%zu", p.ignored.size()));
         p = twofly::Parse("");
         check("twofly settings: empty env is nothing", p.active.empty() && p.ignored.empty());
+        const char* mac = "r_fullscreen=0 com_maxfps=0 r_swapInterval=1 r_aaSamples=4 r_textureMode=anisotropic r_anisotropy=16 r_picmip_manual=1 r_picmip=0 r_picmip_bump=0 r_picmip_spec=0";
+        p = twofly::Parse(mac);
+        check("twofly settings: vsync and the picture settings for a Mac are accepted, names as the game spells them", p.active.size() == 10 && p.ignored.empty() && twofly::Describe(p.active) == mac,
+              twofly::Describe(p.active) + Fmt(" active=%zu ignored=%zu", p.active.size(), p.ignored.size()));
+        p = twofly::Parse("r_swapinterval=1 R_AASAMPLES=4 r_aaAlpha=1 sv_cheats=1 rcon_password=x fs_game=y");
+        check("twofly settings: other spellings and every other dvar are refused", p.active.empty() && p.ignored.size() == 6 && p.ignored[0] == "unknown setting: r_swapinterval=1" &&
+              p.ignored[3] == "unknown setting: sv_cheats=1" && p.ignored[5] == "unknown setting: fs_game=y", Fmt("active=%zu ignored=%zu", p.active.size(), p.ignored.size()));
     }
     // TwoFly settings for this start: the prelauncher stops forcing r_fullscreen 1, the SETTINGS rows are read-only with
     // TwoFly's hint and refuse a new value; without the variable everything is as before
@@ -146,6 +153,15 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
               gamesettings::TypeOf("r_fullscreen", "0") == gamesettings::Type::ReadOnly && gamesettings::TypeOf("com_maxfps", "85") == gamesettings::Type::ReadOnly &&
               gamesettings::Hint("sensitivity") == "Mouse speed" && gamesettings::TypeOf("sensitivity", "5") == gamesettings::Type::Float,
               gamesettings::Hint("r_fullscreen") + " | " + gamesettings::Hint("com_maxfps"));
+        {
+            twofly::Parsed two = g_twofly; g_twofly = twofly::Parse("r_swapInterval=1 r_aaSamples=4");
+            gamesettings::Config m; std::string no; m.Parse("seta r_swapInterval \"1\"\r\nseta r_aaSamples \"4\"\r\nseta r_anisotropy \"8\"\r\n");
+            bool v = m.SetValue("r_swapInterval", "0", no), a = m.SetValue("r_aaSamples", "2", no), free = m.SetValue("r_anisotropy", "16", no);
+            check("twofly settings: vsync from TwoFly is read-only and says why, other video rows can still be changed", !v && !a && free && m.Changed() == 1 &&
+                  gamesettings::Hint("r_swapInterval") == "Vsync on, no tearing (set by TwoFly on this Mac)" && gamesettings::Hint("r_aaSamples") == "Set by TwoFly (r_aaSamples 4)" &&
+                  gamesettings::TypeOf("r_swapInterval", "0") == gamesettings::Type::ReadOnly, gamesettings::Hint("r_swapInterval") + " | " + gamesettings::Hint("r_aaSamples"));
+            g_twofly = two;
+        }
         gamesettings::Config c; c.Parse("seta com_maxfps \"85\"\r\nseta r_fullscreen \"1\"\r\nseta sensitivity \"5\"\r\n"); std::string why;
         bool ok1 = c.SetValue("com_maxfps", "120", why); std::string why1 = why;
         bool ok2 = c.SetValue("r_fullscreen", "0", why); std::string why2 = why;

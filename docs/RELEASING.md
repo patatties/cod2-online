@@ -10,7 +10,7 @@ launchers (private `CoD2Online.exe` and the public variant) fetch at every start
 | `manifest.json` | format, version, package name/size/SHA-256, file list (path, size, SHA-256) |
 | `cod2online-mod-<version>.pkg` | our files only: `mss32.dll` (proxy), `patches\*.patch` (menu patches: `joinserver.menu.patch`, `options_look.menu.patch`, `ingame.menu.patch`, `options.menu.patch`; applied on the user's machine) |
 | `CoD2Online-Prelauncher.exe` | the prelauncher (our own exe, `launcher\prelauncher`); `manifest.json` names it under `prelauncher` (file, version, size, SHA-256). Prelaunchers update themselves from it (docs\PRELAUNCHER.md). Must contain the Discord webhook: `secrets\discord_webhook.txt` present at build time (`build.bat` warns if not). |
-| `CoD2Online-Launcher.exe` | the bare launcher stub (`build\launcher\launcher.exe`, no payload); `manifest.json` names it under `launcher`. Every `CoD2Online.exe` (launcher 0.2.2+) rebuilds itself around it when it is newer (docs\LAUNCHER.md "Launcher self-update"). A launcher change: bump `launcher\version.h`. |
+| `CoD2Online-Launcher.exe` | the bare launcher stub (`build\launcher\launcher.exe`, no payload); `manifest.json` names it under `launcher`. Every `CoD2Online.exe` (launcher 0.2.2+) replaces itself with it when it is newer (docs\LAUNCHER.md "Launcher self-update"). A launcher change: bump `launcher\version.h`. |
 | `twofly.json` | the TwoFly manifest (id, title, type, version, entry, update, save_dir, multiplayer). Kept in the repo root (`twofly.json`) and uploaded with every release, like `checksums.txt`. |
 | `twofly-mac.json` | the manifest of the Mac app `Call of Duty 2.app` (a copy of `mac\app\twofly.json`, see "Mac app" below); the app and TwoFly for Mac read it. Uploaded with every release. |
 | `cod2-mac-launcher.sh` | the Mac app's launcher (`mac\app\launcher.sh`); installed apps take a newer one from here (see "Mac app"). Uploaded with every release. |
@@ -27,6 +27,8 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
 2. `build.bat` (builds `build\mss32.dll` with that version, stages `build\mod`).
 3. `tools\release\make-modpkg.bat` -> `build\release\cod2online-mod-0.2.0.pkg` + `manifest.json` + `CoD2Online-Prelauncher.exe` + `CoD2Online-Launcher.exe`.
    It refuses to run if `mss32.dll` does not contain the VERSION string (stale build) or if a file is missing.
+   It signs `mss32.dll`, the prelauncher and the launcher first, before anything is packed or hashed, and stops without a `Valid` signature.
+   Never change these files afterwards, and run it before `tools\pack\make-full.bat`.
 4. Test offline first: `powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -Mode update` and `-Mode prelauncher`.
    A new prelauncher version: bump `launcher\prelauncher\version.h` (the manifest takes the version from the exe).
    The Mac app: `powershell -ExecutionPolicy Bypass -File tests\macpkg_test.ps1` (with `-Download` when its runtime pin changed).
@@ -44,7 +46,7 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    ```
 6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
    (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new
-   private exe (`tools\pack\make-full.bat` -> exe + `CoD2Online.bin*`); report that instead of building or copying it unasked.
+   private exe (`tools\pack\make-full.bat` -> exe + `CoD2Online.dat` + `CoD2Online.bin*`); report that instead of building or copying it unasked.
    Format change (VFS repack, launcher 0.3.0): old exes rebuild their old-format payload around the new stub and do not match it,
    so an exe older than the VFS repack must be replaced once by hand (the new build is exe + `.bin` parts).
 
@@ -105,5 +107,5 @@ runs. Nothing else goes into `OneDrive\games`: no runtime, no Mach9, no dev file
   automatically (falls back to the previous one, then to the payload's own mod).
 - Rolling back a bad release: publish a NEW higher version containing the old files (launchers never downgrade); to get a single machine
   back, delete its `mod\<version>` folder and start with `--no-update`.
-- Trust: integrity comes from the HTTPS release feed + SHA-256 in the manifest. There is no code signing yet; whoever controls the repo
+- Trust: integrity comes from the HTTPS release feed + SHA-256 in the manifest. Our programs are code signed (0.2.36+), but the launcher does not check that: whoever controls the repo
   controls the DLL users run. Protect the repo accordingly (2FA, no untrusted collaborators).

@@ -1,6 +1,7 @@
 # CoD2 Online launcher + packer
 
-`CoD2Online.exe` = native x86 launcher stub (`launcher\`) + VFS repack overlay (mod blob + vanilla index + trailer);
+`CoD2Online.exe` = native x86 launcher (`launcher\`), code signed and nothing behind it; `CoD2Online.dat` = mod blob + vanilla index + trailer
+(up to launcher 0.3.8 these were an overlay of the exe);
 the raw vanilla game data lives in `CoD2Online.bin`, `CoD2Online.bin.001`, ... next to the exe (built by `tools\pack`).
 No runtime dependencies; hashes are CNG SHA-256, the game reads its data straight from the `.bin` parts via the VFS in
 `mss32.dll` (`src\proxy\vfs.cpp`), so nothing large is ever unpacked.
@@ -12,24 +13,25 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
   `repack\build-repack.bat` (local, never on GitHub) copies the result to `repack\dist\` and verifies it.
 - `build\launcher\menutool.exe` (`tools\menutool`): the menu patcher of `launcher\menupatch.h` as a console tool (gen/extract/apply/make; see "Menus").
   Not named `*patch*`: Windows installer detection would ask for elevation.
-- Generic: `pack.exe --stub launcher.exe --out X.exe --stage <dir> [--rename from=to] [--mod-stage <dir>] [--mod-version V] [--args "..."] [--exclude name]`
+- Generic: `pack.exe --stub launcher.exe --out X.exe --stage <dir> [--rename from=to] [--mod-stage <dir>] [--mod-version V] [--args "..."] [--exclude name] [--dat] [--reuse <.dat or old exe>]`
+  `--dat`: the exe is the stub byte for byte and the rest goes to `X.dat` (the repack for players). `--reuse`: new mod files on the unchanged `.bin` parts.
   Files from `--stage` are vanilla data; files from `--mod-stage` are our mod files (mod blob). If no stage holds `CoD2MP_s.exe`,
   the output is the public mod-only payload (no bins, NeedsSteamBase): all staged files go into the mod blob.
   Default excludes: servercache.dat, games_mp.log, hunkusage.dat, instscript.vdf, pb/, punkbuster/, *.log,
   `zz_cod2online.iwd` (Activision-derived, always generated at runtime, see "Menus"), players/, mods/, steam_appid.txt.
-- Icon: if a stage holds `CoD2MP_s.exe`, pack.exe copies its first `RT_GROUP_ICON` + the `RT_ICON` images into the stub copy
+- Icon (not with `--dat`): if a stage holds `CoD2MP_s.exe`, pack.exe copies its first `RT_GROUP_ICON` + the `RT_ICON` images into the stub copy
   (`BeginUpdateResource`/`UpdateResource`, before the payload is appended: `UpdateResource` would drop an overlay). The icon is
   Activision's, so it is never in git; a source without an icon (public mod-only pack) just gives an exe without icon.
 
 ## Payload format (launcher\cod2pack.h, format 2)
-`CoD2Online.exe = [stub PE][overlay: mod blob][vanilla index][Trailer]`, plus `CoD2Online.bin`, `CoD2Online.bin.001`, ...
+`CoD2Online.exe` = the released `CoD2Online-Launcher.exe`, `CoD2Online.dat = [mod blob][vanilla index][Trailer]` ("overlay" below), plus `CoD2Online.bin`, `CoD2Online.bin.001`, ...
 `[BinHeader][raw file data]`.
 - Vanilla files are stored **raw** (uncompressed, no chunk headers), each file wholly inside one `.bin` part; parts stay below 2 GiB
-  (`1900 MiB` data per part). The vanilla index (in the exe overlay) holds every file's path, size, SHA-256 and stream offset.
+  (`1900 MiB` data per part). The vanilla index (in the `.dat`) holds every file's path, size, SHA-256 and stream offset.
 - The mod blob is small, raw, and holds our files (`mss32.dll`, `steam_api.dll`, `patches\*.patch`).
-- The Trailer (fixed size, at the very end of the exe) carries `overlaySize`, mod blob and index offsets/hashes, buildId, the
+- The Trailer (fixed size, at the very end of the `.dat`) carries `overlaySize`, mod blob and index offsets/hashes, buildId, the
   size and SHA-256 of every `.bin` part, repack/mod version, bin base name and its own SHA-256. All overlay offsets are relative
-  to the overlay start, so a stub self-update (new stub + same overlay) leaves the index and `.bin` parts untouched. Paths are
+  to the overlay start, so they are the same in the `.dat` and behind an old exe. Paths are
   validated (no `..`, drive or absolute paths). The payload id is the first 8 hex bytes of the trailer SHA-256.
 - Legacy format 1 (`pak_format.h`: 8 MB LZMS chunks in the exe) is kept only for reading old exes in the prelauncher.
 
@@ -43,7 +45,7 @@ No runtime dependencies; hashes are CNG SHA-256, the game reads its data straigh
 3. Menus: `main\zz_cod2online.iwd` is generated from the stock iwds read straight out of the `.bin` parts (virtual byte-range
    zip reader in `menupatch.h`) + `patches\*.patch`, see "Menus"; written into the loader folder.
 4. Play mode is picked from the extracted exes (see "Play modes"). The game is started from the loader folder with
-   `COD2ONLINE_VFS_EXE=<this exe>` and `COD2ONLINE_VFS_ROOT=<loader folder>`; the patch DLL (`src\proxy\vfs.cpp`) serves every
+   `COD2ONLINE_VFS_EXE=<the .dat>` (the exe when the data is still in it) and `COD2ONLINE_VFS_ROOT=<loader folder>`; the patch DLL (`src\proxy\vfs.cpp`) serves every
    vanilla file from the `.exe`/`.bin` parts through IAT hooks (main module only). `mss32.dll` proxy, `steam_api.dll` and patches
    are real files in the loader folder (physical files win over the archive). Settings/saves stay in `Documents\My Games\CoD2-Online\`.
 5. The launcher no longer creates `%LOCALAPPDATA%\CoD2-Online\cache\`; old 3.5 GB caches from earlier exes are removed best effort
@@ -206,15 +208,18 @@ Peter (2026-12-11): the single exe updates itself in place, like his other games
 - Each release carries the bare stub `CoD2Online-Launcher.exe` (`build\launcher\launcher.exe`, our code, no payload) and names it in
   `manifest.json` under `launcher` (file, version from its version resource, size, SHA-256).
 - At a normal start (UI; not `--no-ui`/`--no-update`/`--verify-only`), before the prelauncher step: if that version is newer than
-  `LAUNCHER_VERSION`, download + verify it (progress window "Updating CoD2 Online launcher ..."), and write `CoD2Online.exe.new` next to the exe:
-  new stub + the unchanged overlay (mod blob + index + trailer) + the `.bin` parts stay untouched; all overlay offsets are
-  relative to the overlay start, so the payload id and file hashes do not change.
-  It is checked (size, trailer SHA-256, index hash, new stub bytes), then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
+  `LAUNCHER_VERSION`, download + verify it (progress window "Updating CoD2 Online launcher ..."), and write it as `CoD2Online.exe.new` next to the exe.
+  It becomes the exe byte for byte: one byte more and its code signature is worthless. The `.dat` and the `.bin` parts stay untouched.
+  It is read back and checked, then `CoD2Online.exe` -> `.old` (a running exe can be renamed),
   `.new` -> `CoD2Online.exe` (each rename, and the restore of `.old` when the second one fails, is retried for ~2 s while a sync or
   scan client holds the file: see "Busy files" above), and the new exe runs with the same
   command line and `COD2O_LAUNCHER_UPDATED=<old version>` (no second update); the old process waits and returns its exit code.
-- `.old`/`.new` leftovers are deleted at the next start. Needs free space for one more copy of the exe (else skipped, logged).
+- `.old`/`.new` leftovers are deleted at the next start. 
   Every failure: logged, the old launcher carries on.
+- Launchers up to 0.3.8 write [new launcher][mod blob][index][trailer] into the exe. The first start of the new launcher moves that data to
+  `CoD2Online.dat` (`MoveDataOut`: `.dat` first, then the exe, so a start that is cut off can be done again) and the exe is the released
+  launcher again. Not possible (read-only folder, disk full): the game starts from the exe as it is and the next start tries again.
+  Data in the exe wins over a `.dat` next to it: only an older launcher or an older copy puts it there.
 - Bootstrapping: exes from before launcher 0.2.2 cannot update themselves; replace those once by hand.
 - Tests: `-Mode update` step 10 (padded stub announced as 9.0.0; `COD2O_TEST_SELFUPDATE=1` allows it with `--no-ui`).
 
@@ -262,7 +267,8 @@ payload or mod update). After extraction/overlay/Steam seeding, inside the extra
 ## Final layout
 Full VFS repack (on disk, next to each other):
 ```
-CoD2Online.exe        stub + overlay (mod blob, vanilla index, trailer)   ~1 MB
+CoD2Online.exe        the launcher, signed                                 ~0.5 MB
+CoD2Online.dat        mod blob, vanilla index, trailer                     ~1 MB
 CoD2Online.bin        raw vanilla stream part 0 (BinHeader + files)        ~1.79 GiB
 CoD2Online.bin.001    raw vanilla stream part 1                            ~1.74 GiB
 ```

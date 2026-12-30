@@ -9,7 +9,8 @@ rem LAN mode (docs\LAUNCHER.md "Play modes"): the official retail 1.3 CoD2MP_s.e
 rem override with COD2_RETAIL_EXE) is staged as CoD2MP_s_retail.exe after its SHA-256 is checked. A stage that already
 rem holds CoD2MP_s_retail.exe (e.g. a prepared game folder) is used as is. Any other file is refused (never a modified
 rem or no-CD exe); without it the exe is built without LAN mode.
-rem Run build.bat first. Usage: make-full.bat [extra pack args]
+rem The exe is the released launcher itself, signature and all; our mod files and the index go to CoD2Online.dat next to it.
+rem Run build.bat first, then tools\release\make-modpkg.bat (it signs our programs). Usage: make-full.bat [extra pack args]
 setlocal
 set ROOT=%~dp0..\..
 set B=%ROOT%\build\launcher
@@ -33,8 +34,9 @@ mkdir "%RSTAGE%" || exit /b 1
 copy /y "%RETAIL%" "%RSTAGE%\CoD2MP_s_retail.exe" >nul || exit /b 1
 set RETAILARG=--stage "%RSTAGE%"
 :pack
+powershell -NoProfile -Command "if (@($env:B + '\launcher.exe', ($env:ROOT + '\build\mod\mss32.dll') | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_).Status -ne 'Valid' })) { exit 1 }" || ( echo ERROR: launcher.exe or mss32.dll is not signed - run tools\release\make-modpkg.bat first & exit /b 1 )
 del /q "%ROOT%\build\CoD2Online.bin*" 2>nul
-"%B%\pack.exe" --stub "%B%\launcher.exe" --out "%ROOT%\build\CoD2Online.exe" --stage "%GAME%" --rename mss32.dll=mss32_orig.dll --mod-stage "%ROOT%\build\mod" %RETAILARG% --mod-version %MODVER% --repack-version %MODVER% --bin-dir "%ROOT%\build" %*
+"%B%\pack.exe" --dat --stub "%B%\launcher.exe" --out "%ROOT%\build\CoD2Online.exe" --stage "%GAME%" --rename mss32.dll=mss32_orig.dll --mod-stage "%ROOT%\build\mod" %RETAILARG% --mod-version %MODVER% --repack-version %MODVER% --bin-dir "%ROOT%\build" %*
 set RC=%ERRORLEVEL%
 if exist "%RSTAGE%" rmdir /s /q "%RSTAGE%"
 exit /b %RC%

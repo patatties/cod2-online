@@ -939,7 +939,7 @@ if (Want "update") {
         $m = Join-Path $ut "m-$name"; New-FakeMod $m $tag
         $la = @(if ($launcher) { "-Launcher", $launcher } else { "-NoLauncher" })   # @(): a lone string would be splatted char by char
         $pa = @(if ($prelauncher) { "-Prelauncher", $prelauncher } else { "-NoPrelauncher" })
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck @pa @la | Out-Null
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $mk -Version $ver -ModDir $m -Out "$d\files" -NoVersionCheck -Unsigned @pa @la | Out-Null
         if ($tamper) { & $tamper "$d\files" }
         $pkg = (Get-ChildItem "$d\files" -Filter *.pkg).Name
         $assets = @(@{ name = "manifest.json"; browser_download_url = "@BASE@/files/manifest.json" }, @{ name = $pkg; browser_download_url = "@BASE@/files/$pkg" })
@@ -1052,7 +1052,7 @@ if (Want "update") {
         # (10) launcher self-update in place (launcher\selfupdate.h): new stub + same payload, cache kept, exit code passed on
         Write-Host "== update: launcher self-update (in place)"
         $sup = Join-Path $ut "selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
-        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; Copy-Item ($upack -replace "exe$", "dat") (Join-Path $sup "CoD2Online.dat")
         $scache = Join-Path $ut "work-su\cache"; $slog = Join-Path $ut "selfup.log"
         $sargs = "--no-ui --steam --cache-dir `"$scache`" --game-dir `"$ufake`""
         $r = Invoke-Hidden $sexe $sargs $sup @{ COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$port/v010/api" }
@@ -1065,9 +1065,9 @@ if (Want "update") {
         Check ($sl -match "launcher: updated \S+ -> 9\.0\.0 in place" -and ([regex]::Matches($sl, "launcher: updated ")).Count -eq 1) "self-update: updated once (the new exe does not update again)"
         $fs = [IO.File]::OpenRead($sexe); $head = New-Object byte[] ((Get-Item $stubPad).Length); [void]$fs.Read($head, 0, $head.Length); $fs.Close()
         $sha = [Security.Cryptography.SHA256]::Create()
-        Check ((Get-Item $sexe).Length -eq $len0 + 4096 -and [BitConverter]::ToString($sha.ComputeHash($head)) -eq [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($stubPad)))) "self-update: exe = new stub + payload (4096 bytes longer)"
+        Check ((Get-Item $sexe).Length -eq $len0 + 4096 -and [BitConverter]::ToString($sha.ComputeHash($head)) -eq [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($stubPad)))) "self-update: exe = the new launcher byte for byte (4096 bytes longer)"
         $id1 = @(Get-ChildItem $scache -Directory | ForEach-Object Name)
-        Check ($id0.Count -eq 1 -and $id1.Count -eq 1 -and $id1[0] -eq $id0[0] -and $sl -match "overlay and \.bin parts untouched") "self-update: payload id and overlay unchanged (cache stays valid, nothing extracted again)"
+        Check ($id0.Count -eq 1 -and $id1.Count -eq 1 -and $id1[0] -eq $id0[0] -and $sl -match "\.dat and \.bin parts untouched") "self-update: payload id and .dat unchanged (cache stays valid, nothing extracted again)"
         Check (Test-Path "$sexe.old") "self-update: old exe kept as .old while it ran"
         $r = Invoke-Hidden $sexe "--verify-only --no-update --cache-dir `"$scache`" --game-dir `"$ufake`"" $sup @{}
         Check ($r -eq "exit:0" -and -not (Test-Path "$sexe.old")) "self-update: rebuilt exe passes --verify-only (every file hash), .old removed at the next start"
@@ -1105,7 +1105,7 @@ if (Want "update") {
         Check ($r -eq "exit:2") "--update-only on a launcher without payload: exit 2 (nothing to update)"
         # launcher self-update inside --update-only: new stub put in place, the new exe finishes the run (no window, no game)
         $sup = Join-Path $ut "uo-selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
-        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; $len0 = (Get-Item $sexe).Length; $slog = Join-Path $ut "uo-selfup.log"
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; Copy-Item ($upack -replace "exe$", "dat") (Join-Path $sup "CoD2Online.dat"); $len0 = (Get-Item $sexe).Length; $slog = Join-Path $ut "uo-selfup.log"
         $r = Start-UpdateOnly "selfup" "" $sexe @{ COD2O_LAUNCHER_LOG = $slog }
         $sl = if (Test-Path $slog) { Get-Content $slog -Raw } else { "" }
         Check ($r -eq "exit:0" -and (Get-Item $sexe).Length -eq $len0 + 4096 -and ([regex]::Matches($sl, "launcher: updated ")).Count -eq 1 -and $sl -match "update-only: exit 0") "--update-only: launcher updated in place once, the new exe ends with exit 0"
@@ -1137,7 +1137,7 @@ if (Want "update") {
         Check ($b.Dll -eq "proxy dll 0.3.0" -and (Test-Path "$bmod\0.3.0\.manifest.json") -and @(Get-ChildItem $bmod -Directory -Force -Filter ".stage-*").Count -eq 0) "next start, nothing held: 0.3.0 installed, no .stage leftovers"
         # launcher self-update: the new exe (.new) is held for 600 ms when it is put in place
         $sup = Join-Path $ut "busy-selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
-        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; $len0 = (Get-Item $sexe).Length
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; Copy-Item ($upack -replace "exe$", "dat") (Join-Path $sup "CoD2Online.dat"); $len0 = (Get-Item $sexe).Length
         $b = Start-Busy "selfup" 600 $sexe $sup "--no-ui --steam" (Join-Path $ut "work-busy-su\cache") @{ COD2O_TEST_SELFUPDATE = "1" }
         Check ($b.Res -eq "exit:7" -and (Get-Item $sexe).Length -eq $len0 + 4096 -and ([regex]::Matches($b.Log, "launcher: updated ")).Count -eq 1) "self-update with the new exe held for 600 ms: updated in place once, the game ran"
         Check ($b.Log -match "launcher: put the new exe in place: busy \(error 32\), retry 1 of 9" -and $b.Log -match "launcher: put the new exe in place: done at try \d+") "self-update: putting the held new exe in place was retried until it worked"

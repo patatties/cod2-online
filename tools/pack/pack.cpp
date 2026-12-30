@@ -2,7 +2,12 @@
 //
 //   pack --stub launcher.exe --out CoD2Online.exe --stage <vanilla dir> [--rename from=to] [--mod-stage <mod dir>]
 //        [--mod-version X] [--repack-version X] [--args "..."] [--exclude name] [--no-default-excludes]
-//        [--bin-dir <dir>] [--bin-base <name>]
+//        [--bin-dir <dir>] [--bin-base <name>] [--dat] [--reuse <CoD2Online.dat or an exe of the old form>]
+//
+// --dat (the repack for players): the exe is the stub byte for byte, so a code signature stays valid; mod blob, index and
+// trailer go to <out>.dat next to it. Without it (tests) they go behind the stub in the exe, as launchers up to 0.3.8 have them.
+// --reuse: no --stage; the vanilla index and the hashes of the .bin parts come from an existing repack whose .bin files stay as
+// they are. Only the mod files (--mod-stage) are new.
 //
 // Vanilla files (from --stage) are stored raw, each file wholly inside one <.bin> part (< 2 GiB per part);
 // our mod files (from --mod-stage) are stored raw in a small mod blob in the exe overlay. If no staged
@@ -34,6 +39,7 @@ static std::wstring Widen(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
     return w;
 }
+static std::string Narrow(const wchar_t* w) { return U8(fs::path(w)); }
 static std::string FmtMB(uint64_t b) { char s[32]; sprintf_s(s, "%.1f MB", b / 1048576.0); return s; }
 
 struct SrcFile { std::string rel; fs::path full; uint64_t size; uint8_t sha[32] = {}; };
@@ -109,11 +115,11 @@ static bool WriteAll(HANDLE h, const void* p, size_t n) {
 }
 
 int main(int argc, char** argv) {
-    std::string stub, out, modVersion, repackVersion, args, binDir, binBase;
+    std::string stub, out, modVersion, repackVersion, args, binDir, binBase, reuse;
     std::vector<std::string> stages, modStages;
     std::set<std::string> excl;
     std::vector<std::map<std::string, std::string>> renames, modRenames;
-    bool defExcl = true, lastMod = false;
+    bool defExcl = true, lastMod = false, dat = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i]; auto next = [&]() -> std::string { if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", a.c_str()); exit(2); } return argv[++i]; };
         if (a == "--stub") stub = next(); else if (a == "--out") out = next();
@@ -133,6 +139,7 @@ int main(int argc, char** argv) {
         else if (a == "--args") args = next();
         else if (a == "--exclude") excl.insert(Lower(next())); else if (a == "--no-default-excludes") defExcl = false;
         else if (a == "--bin-dir") binDir = next(); else if (a == "--bin-base") binBase = next();
+        else if (a == "--dat") dat = true; else if (a == "--reuse") reuse = next();
         else { fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
     }
     if (stub.empty() || out.empty() || (stages.empty() && modStages.empty())) {
@@ -178,10 +185,20 @@ int main(int argc, char** argv) {
     auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
 
     // ---- gather ----
-    std::map<std::string, SrcFile> vanMap, modMap;
+    std::map<std::string, SrcFile> vanMap, modMap; uint64_t vanRaw0 = 0;
     gather(stages, renames, vanMap);
     gather(modStages, modRenames, modMap);
-    bool fullMode = vanMap.count("cod2mp_s.exe") != 0;
+    bool fullMode = vanMap.count("cod2mp_s.exe") != 0 || !reuse.empty();
+    Trailer was{}; Index wasIx;
+    if (!reuse.empty()) {
+        std::vector<uint8_t> f;
+        if (!stages.empty() || !ReadWhole(reuse, f) || f.size() < sizeof was) { fprintf(stderr, "--reuse: cannot read %s, or --stage given too\n", reuse.c_str()); return 1; }
+        memcpy(&was, f.data() + f.size() - sizeof was, sizeof was);
+        uint8_t h[32]; const uint8_t* ov = nullptr;
+        if (TrailerValid(was) && was.overlaySize <= f.size() && was.vanIdxOff + was.vanIdxSize <= was.overlaySize) { ov = f.data() + f.size() - was.overlaySize + was.vanIdxOff; pak::Sha256Buf(ov, (size_t)was.vanIdxSize, h); }
+        if (!ov || memcmp(h, was.vanIdxSha, 32) || !ParseIndex(ov, (size_t)was.vanIdxSize, wasIx)) { fprintf(stderr, "--reuse: no valid repack data in %s\n", reuse.c_str()); return 1; }
+        vanRaw0 = was.vanRawBytes;
+    }
     if (!fullMode) {
         // public mod-only payload: every staged file is a mod file
         for (auto& kv : vanMap) modMap[kv.first] = kv.second;
@@ -194,13 +211,13 @@ int main(int argc, char** argv) {
     for (auto& kv : vanMap) vanFiles.push_back(kv.second);
     for (auto& kv : modMap) modFiles.push_back(kv.second);
     if (vanFiles.empty() && modFiles.empty()) { fprintf(stderr, "no files\n"); return 1; }
-    uint64_t vanRaw = 0; for (auto& f : vanFiles) vanRaw += f.size;
+    uint64_t vanRaw = vanRaw0; for (auto& f : vanFiles) vanRaw += f.size;
     printf("files: %zu, vanilla raw %s, mode: %s (%zu vanilla + %zu mod)\n", vanFiles.size() + modFiles.size(), FmtMB(vanRaw).c_str(),
            fullMode ? "embedded game" : "mod-only (needs Steam install)", vanFiles.size(), modFiles.size());
 
     // ---- output: stub copy + icon ----
     if (!CopyFileA(stub.c_str(), out.c_str(), FALSE)) { fprintf(stderr, "cannot copy stub (err %lu)\n", GetLastError()); return 1; }
-    if (fullMode && !CopyIcons(vanMap["cod2mp_s.exe"].full, out)) printf("icon: none copied (game exe has no usable icon)\n");
+    if (fullMode && !dat && reuse.empty() && !CopyIcons(vanMap["cod2mp_s.exe"].full, out)) printf("icon: none copied (game exe has no usable icon)\n");
 
     // ---- bin base/dir ----
     fs::path outPath(out);
@@ -215,6 +232,7 @@ int main(int argc, char** argv) {
     std::vector<BinInfo> bins;
     Index ix; ix.modVersion = modVersion; ix.args = args;
     if (!fullMode) ix.flags |= kFlagNeedsSteamBase;
+    if (!reuse.empty()) { ix.files = wasIx.files; if (args.empty()) ix.args = wasIx.args; }
     {
         std::vector<uint8_t> buf(4u << 20);
         HANDLE cur = INVALID_HANDLE_VALUE;
@@ -300,19 +318,25 @@ int main(int argc, char** argv) {
         }
     }
     tr.binCount = (uint32_t)bins.size();
+    if (!reuse.empty()) {   // the .bin files carry this buildId
+        tr.binCount = was.binCount; memcpy(tr.buildId, was.buildId, sizeof tr.buildId);
+        memcpy(tr.binSize, was.binSize, sizeof tr.binSize); memcpy(tr.binSha, was.binSha, sizeof tr.binSha);
+    }
 
-    // ---- overlay: mod blob + index + trailer; append to exe ----
+    // ---- overlay: mod blob + index + trailer; to the .dat, or behind the stub in the exe ----
     tr.modOff = 0; tr.modSize = modBlob.size();
     pak::Sha256Buf(modBlob.data(), modBlob.size(), tr.modSha);
     tr.vanIdxOff = modBlob.size(); tr.vanIdxSize = idx.size(); memcpy(tr.vanIdxSha, idxSha, 32);
     tr.vanRawBytes = vanRaw;
     strncpy_s(tr.repackVersion, (repackVersion.empty() ? modVersion : repackVersion).c_str(), _TRUNCATE);
     strncpy_s(tr.modVersion, modVersion.c_str(), _TRUNCATE);
+    if (!reuse.empty()) binBase = Narrow(was.binBase);
     std::wstring wbase = Widen(binBase); wcsncpy_s(tr.binBase, wbase.c_str(), _TRUNCATE);
     tr.overlaySize = (uint64_t)modBlob.size() + idx.size() + sizeof(Trailer);
     pak::Sha256Buf((const uint8_t*)&tr, offsetof(Trailer, sha), tr.sha);
 
-    HANDLE ho = CreateFileA(out.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (dat) out = fs::path(out).replace_extension(".dat").string();
+    HANDLE ho = CreateFileA(out.c_str(), GENERIC_WRITE, 0, nullptr, dat ? CREATE_ALWAYS : OPEN_EXISTING, 0, nullptr);
     if (ho == INVALID_HANDLE_VALUE) { fprintf(stderr, "cannot open output\n"); return 1; }
     LARGE_INTEGER sz{}; GetFileSizeEx(ho, &sz);
     SetFilePointerEx(ho, sz, nullptr, FILE_BEGIN);   // append right after the stub (FILE_END adds the offset)
@@ -320,9 +344,9 @@ int main(int argc, char** argv) {
     CloseHandle(ho);
     if (!ok) { fprintf(stderr, "write failed\n"); DeleteFileA(out.c_str()); return 1; }
     uint64_t total = (uint64_t)sz.QuadPart + tr.overlaySize;
-    printf("done in %.1fs: trailer id %s, mod blob %s (%zu files), index %zu files (%zu bytes), bins %u, exe %s\n",
+    printf("done in %.1fs: trailer id %s, mod blob %s (%zu files), index %zu files (%zu bytes), bins %u, %s %s\n",
            since(), Hex(tr.sha, 8).c_str(), FmtMB(modBlob.size()).c_str(), modEnts.size(), ix.files.size(), idx.size(),
-           tr.binCount, FmtMB(total).c_str());
+           tr.binCount, dat ? ".dat" : "exe", FmtMB(total).c_str());
     if (total >= (2ull << 30)) fprintf(stderr, "WARNING: exe is >= 2 GiB\n");
     return 0;
 }

@@ -1,6 +1,7 @@
 // CoD2 Online launcher. See docs\LAUNCHER.md.
 //
-// Single native exe. The payload (game + mod) is appended to this exe as an overlay (see pak_format.h).
+// The exe is this launcher and nothing else, so its code signature stays valid. The payload is next to it: CoD2Online.dat (our mod
+// files, the index and the trailer, cod2pack.h; up to launcher 0.3.8 behind the launcher in the exe) and the game in the .bin parts.
 // On start: extract/verify the payload into %LOCALAPPDATA%\CoD2-Online\cache\<payload-id>\, start the
 // game from there, wait, exit. Writes only under %LOCALAPPDATA%\CoD2-Online\ (cache\, mod\ for updates).
 #include "pak_format.h"
@@ -185,9 +186,14 @@ struct Ui {
 static bool IsOverlayPath(const std::string& rel);   // update.h
 // ------------------------------------------------------------------ payload (cod2pack v2: raw bins + mod blob + trailer)
 struct Payload {
-    ws exe; uint64_t exeSize = 0, stubSize = 0;
+    ws exe;                     // this exe
+    ws dat;                     // the .dat next to it: [mod blob][vanilla index][Trailer]
+    bool inExe = false;         // that data is still behind the launcher in the exe (see MoveDataOut in selfupdate.h)
+    uint64_t dataStart = 0;     // where it starts in the file that has it (.dat: 0)
+    const ws& Data() const { return inExe ? exe : dat; }
     cod2p::Trailer tr{};
     cod2p::Index ix;
+    std::vector<uint8_t> idx;   // the index as it is stored
     std::vector<uint8_t> modBlob;
     cod2p::ModBlobHdr modHdr{};
     std::vector<cod2p::Entry> modEntries;
@@ -203,44 +209,44 @@ static bool ReadAtHandle(HANDLE h, uint64_t off, void* buf, size_t n) {
     while (done < n) { DWORD g = 0; if (!ReadFile(h, p + done, (DWORD)(n - done), &g, nullptr) || !g) return false; done += g; }
     return true;
 }
+// Reads and checks the data at the end of `file` (the .dat, or the exe itself).
+static bool ReadPayload(Payload& p, const ws& file) {
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ok = false; LARGE_INTEGER sz; cod2p::Trailer& t = p.tr;
+    if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart > sizeof t && ReadAtHandle(h, (uint64_t)sz.QuadPart - sizeof t, &t, sizeof t) && cod2p::TrailerValid(t) &&
+        t.overlaySize <= (uint64_t)sz.QuadPart && t.binCount <= cod2p::kMaxBins &&
+        t.modSize < (64u << 20) && t.vanIdxSize < (64u << 20) &&
+        t.modOff + t.modSize <= t.overlaySize && t.vanIdxOff + t.vanIdxSize <= t.overlaySize &&
+        t.vanIdxOff + t.vanIdxSize + sizeof t <= t.overlaySize) {
+        p.dataStart = (uint64_t)sz.QuadPart - t.overlaySize;
+        p.modBlob.resize((size_t)t.modSize); p.idx.resize((size_t)t.vanIdxSize);
+        uint8_t sha[32];
+        ok = ReadAtHandle(h, p.dataStart + t.modOff, p.modBlob.data(), p.modBlob.size()) && ReadAtHandle(h, p.dataStart + t.vanIdxOff, p.idx.data(), p.idx.size());
+        if (ok) { Sha256Buf(p.modBlob.data(), p.modBlob.size(), sha); ok = HexEq(sha, t.modSha) && cod2p::ParseModBlob(p.modBlob.data(), p.modBlob.size(), p.modHdr, p.modEntries, p.modDataStart); }
+        if (ok) { Sha256Buf(p.idx.data(), p.idx.size(), sha); ok = HexEq(sha, t.vanIdxSha) && cod2p::ParseIndex(p.idx.data(), p.idx.size(), p.ix); }
+        if (ok) for (auto& f : p.ix.files) if (f.off + f.size > t.vanRawBytes) ok = false;
+        ok = ok && (t.binCount || p.ix.files.empty());
+        if (ok) { p.id = Hex(t.sha, 8); p.needsSteamBase = (p.ix.flags & cod2p::kFlagNeedsSteamBase) != 0; }
+    }
+    CloseHandle(h); return ok;
+}
+static const wchar_t* const kDataBase = L"CoD2Online";   // name of the .dat and .bin files, also when the exe was renamed
 static bool OpenPayload(Payload& p) {
     wchar_t me[MAX_PATH * 2]; DWORD n = GetModuleFileNameW(nullptr, me, MAX_PATH * 2); if (!n || n >= MAX_PATH * 2) return false;
     p.exe = me;
-    HANDLE h = CreateFileW(me, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    bool ok = false; LARGE_INTEGER sz;
-    if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart > sizeof(cod2p::Trailer)) {
-        p.exeSize = (uint64_t)sz.QuadPart;
-        cod2p::Trailer& t = p.tr;
-        if (ReadAtHandle(h, p.exeSize - sizeof(t), &t, sizeof t) && cod2p::TrailerValid(t) &&
-            t.overlaySize <= p.exeSize && t.binCount <= cod2p::kMaxBins &&
-            t.modSize < (64u << 20) && t.vanIdxSize < (64u << 20) &&
-            t.modOff + t.modSize <= t.overlaySize && t.vanIdxOff + t.vanIdxSize <= t.overlaySize &&
-            t.vanIdxOff + t.vanIdxSize + sizeof(t) <= t.overlaySize) {
-            p.stubSize = p.exeSize - t.overlaySize;
-            p.modBlob.resize((size_t)t.modSize);
-            std::vector<uint8_t> idx((size_t)t.vanIdxSize);
-            uint8_t sha[32]; Sha256 s;
-            if (ReadAtHandle(h, p.stubSize + t.modOff, p.modBlob.data(), p.modBlob.size())) {
-                s.update(p.modBlob.data(), p.modBlob.size()); s.final(sha);
-                if (HexEq(sha, t.modSha) && cod2p::ParseModBlob(p.modBlob.data(), p.modBlob.size(), p.modHdr, p.modEntries, p.modDataStart)) {
-                    if (ReadAtHandle(h, p.stubSize + t.vanIdxOff, idx.data(), idx.size())) {
-                        Sha256 si; si.update(idx.data(), idx.size()); si.final(sha);
-                        if (HexEq(sha, t.vanIdxSha) && cod2p::ParseIndex(idx.data(), idx.size(), p.ix)) {
-                            bool valid = true;
-                            for (auto& f : p.ix.files) if (f.off + f.size > t.vanRawBytes) valid = false;
-                            if (valid && (t.binCount || p.ix.files.empty())) {
-                                p.id = Hex(t.sha, 8);
-                                p.needsSteamBase = (p.ix.flags & cod2p::kFlagNeedsSteamBase) != 0;
-                                ok = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    CloseHandle(h); return ok;
+    ws dir = p.exe.substr(0, p.exe.find_last_of(L'\\') + 1), stem = p.exe.substr(0, p.exe.find_last_of(L'.')); uint64_t sz;
+    // The exe comes first: only a launcher up to 0.3.8 (or a fresh copy of such a repack) puts the data there, and then it is
+    // newer than a .dat that is still next to it.
+    p.inExe = ReadPayload(p, p.exe);
+    if (p.inExe) { p.dat = (!_wcsicmp(p.tr.binBase, kDataBase) ? dir + kDataBase : stem) + L".dat"; return true; }
+    p.dat = stem + L".dat"; if (!FileSize(p.dat, sz)) p.dat = dir + kDataBase + L".dat";
+    return ReadPayload(p, p.dat);
+}
+// No payload, but the game data is there: a player's copy without its .dat (a development launcher has none of these files).
+static bool DataFileMissing(const Payload& p) {
+    ws stem = p.dat.substr(0, p.dat.find_last_of(L'.')); uint64_t sz;
+    return !p.dat.empty() && (FileSize(p.dat, sz) || FileSize(stem + L".bin", sz));
 }
 
 // Reads the raw .bin parts of the repack (each part starts with a BinHeader; a file never crosses a part).
@@ -737,11 +743,10 @@ static int UpdateOnly(const Payload& p, bool hasPayload, const ws& cacheRoot, bo
     if (noUpdate) return finish(2, "updates are off (--no-update)");
     if (!hasPayload) return finish(2, "updates are off: this exe has no game payload (development launcher)");
     bool launcherFailed = false;
-    CleanSelfUpdateLeftovers(p.exe);
     if (EnvVar(L"COD2O_LAUNCHER_UPDATED").empty()) {
         DWORD code = 0;
         // a newer launcher was put in place and has run this same --update-only (mod + prelauncher): its exit code is ours
-        if (LauncherSelfUpdate(p, cacheRoot, ui, code, &launcherFailed)) return (int)code;
+        if (LauncherSelfUpdate(p, ui, code, &launcherFailed)) return (int)code;
     }
     // mod updates live in Documents\\My Games\\CoD2-Online\\cache\\mod (tests with --cache-dir: next to it)
     size_t sl = cacheRoot.find_last_of(L'\\');
@@ -926,14 +931,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (cacheRoot.empty()) { ws la = EnvVar(L"LOCALAPPDATA"); if (la.empty()) { Die(wantUi, "LOCALAPPDATA is not set"); return 1; } cacheRoot = la + L"\\CoD2-Online\\cache"; }
     while (cacheRoot.size() > 3 && cacheRoot.back() == L'\\') cacheRoot.pop_back();
     if (cacheOverride.empty()) CleanLegacyLocalRoots();   // old %LOCALAPPDATA%\CoD2-Online\mod|prelauncher|cache
-    if (updateOnly) return UpdateOnly(p, hasPayload, cacheRoot, !cacheOverride.empty(), !noUi, noUpdate, pinVer);
-    // Launcher self-update (payload exe only): rebuild this exe with the release's launcher stub, run it, pass its exit code on.
+    if (!hasPayload && DataFileMissing(p)) {
+        Die(wantUi && !updateOnly, "This file is missing or damaged:\n" + A(p.dat) + "\n\nIt belongs next to CoD2Online.exe and the .bin files. Copy or download the game again.");
+        return 1;
+    }
     if (hasPayload) {
-        CleanSelfUpdateLeftovers(p.exe);
+        CleanSelfUpdateLeftovers(p);
+        if (!verifyOnly && !detectOnly) MoveDataOut(p);
+    }
+    if (updateOnly) return UpdateOnly(p, hasPayload, cacheRoot, !cacheOverride.empty(), !noUi, noUpdate, pinVer);
+    // Launcher self-update (with a payload only): the release's launcher becomes this exe, run it, pass its exit code on.
+    if (hasPayload) {
         bool force = !EnvVar(L"COD2O_TEST_SELFUPDATE").empty();   // tests: also with --no-ui
         DWORD code = 0;
         if ((wantUi || force) && !noUpdate && !verifyOnly && !detectOnly && EnvVar(L"COD2O_LAUNCHER_UPDATED").empty() && EnvVar(L"COD2O_TEST_PRELAUNCH_ONLY").empty()
-            && LauncherSelfUpdate(p, cacheRoot, wantUi, code)) return (int)code;
+            && LauncherSelfUpdate(p, wantUi, code)) return (int)code;
     }
     // A plain start (no arguments) opens the prelauncher; it starts this exe again with COD2O_FROM_PRELAUNCHER=1 (prelaunch.h).
     // COD2O_LAUNCHER_LOG is set by every prelauncher session too (also by prelauncher 0.1/0.2, which predate the flag).
@@ -977,7 +989,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             MkDirs(loader);
             guard.dir = loader;
             BinReader br;
-            if (!br.Open(p, err, false)) { Die(wantUi, "Repack data is missing or corrupt: " + err + " (keep CoD2Online.exe and its .bin files together)"); return 1; }
+            if (!br.Open(p, err, false)) { Die(wantUi, "Repack data is missing or corrupt: " + err + " (keep CoD2Online.exe, its .dat and its .bin files together)"); return 1; }
             DWORD t0 = GetTickCount();
             if (!ExtractLoaderFiles(p, br, loader, err) || !ExtractModBlob(p, loader, err)) {
                 Die(wantUi, "Could not prepare the game files: " + err); return 1;
@@ -985,7 +997,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             if (haveMod) ApplyOverlay(activeMod, loader);
             GenerateMenusVfs(p, br, loader);
             br.Close();
-            gameDir = loader; vfsExe = p.exe; vfsRoot = loader;
+            gameDir = loader; vfsExe = p.Data(); vfsRoot = loader;
             Log("vfs repack ready in %lu ms: %s (game data stays in %u .bin part(s), VFS active in the game DLL)", GetTickCount() - t0, A(loader).c_str(), p.tr.binCount);
             CleanLegacyCache(cacheRoot);
         } else {

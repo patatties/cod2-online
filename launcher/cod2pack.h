@@ -1,8 +1,9 @@
 // CoD2 Online repack container format v2 ("cod2pack"): raw vanilla data in .bin parts,
-// a small raw mod blob + vanilla index + trailer inside the exe overlay. Shared by the
+// a small raw mod blob + vanilla index + trailer in the .dat. Shared by the
 // launcher/stub, the packer and (layouts duplicated in) src/proxy/vfs.cpp.
 //
-//   CoD2Online.exe = [stub PE][overlay: mod blob][vanilla index][Trailer]
+//   CoD2Online.exe = the launcher, byte for byte the CoD2Online-Launcher.exe of the release (code signed: nothing behind it)
+//   CoD2Online.dat = [mod blob][vanilla index][Trailer]   (up to launcher 0.3.8 the overlay of the exe; "overlay" below)
 //   CoD2Online.bin, CoD2Online.bin.001, ... = [BinHeader][raw file data]
 //
 // Vanilla files are stored raw (uncompressed), each file wholly inside one .bin part, so the VFS

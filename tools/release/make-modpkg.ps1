@@ -20,7 +20,9 @@ param(
     [string]$Prelauncher,     # default build\launcher\CoD2Online-Prelauncher.exe
     [switch]$NoPrelauncher,   # tests / mod-only: no prelauncher asset
     [string]$Launcher,        # default build\launcher\launcher.exe (the bare stub, no payload)
-    [switch]$NoLauncher       # tests / mod-only: no launcher asset
+    [switch]$NoLauncher,      # tests / mod-only: no launcher asset
+    [switch]$Unsigned,        # tests: do not sign (never for a release)
+    [string]$SignTool = "C:\DEV\GamesDev\twofly\tools\sign.ps1"
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -44,6 +46,17 @@ for ($i = 0; $i -le $dllBytes.Length - $needle.Length -and -not $found; $i++) {
     if ($m) { $found = $true }
 }
 if (-not $found -and -not $NoVersionCheck) { throw "build\mod\mss32.dll does not contain version $Version - rebuild (build.bat) after bumping VERSION" }
+
+# Our own programs are signed right after the build, before anything is packed or hashed: every byte written to them later
+# breaks the signature. The full repack (tools\pack\make-full.bat) takes the same signed files, so run this first.
+if (-not $Prelauncher) { $Prelauncher = Join-Path $repo "build\launcher\CoD2Online-Prelauncher.exe" }
+if (-not $Launcher) { $Launcher = Join-Path $repo "build\launcher\launcher.exe" }
+if (-not $Unsigned) {
+    $own = @((Join-Path $mod "mss32.dll")) + $(if (-not $NoPrelauncher) { $Prelauncher }) + $(if (-not $NoLauncher) { $Launcher })
+    $todo = @($own | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_).Status -ne "Valid" })
+    if ($todo) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $SignTool @todo; if ($LASTEXITCODE) { throw "signing failed or is not set up (exit $LASTEXITCODE): no release without signatures" } }
+    foreach ($f in $own) { if ((Get-AuthenticodeSignature -LiteralPath $f).Status -ne "Valid") { throw "$f has no valid signature: no release" } }
+} elseif ($Out -eq (Join-Path $repo "build\release")) { throw "-Unsigned is for tests: give another -Out" }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
 $pkgName = "cod2online-mod-$Version.pkg"
@@ -73,7 +86,6 @@ $manifest = [ordered]@{
 }
 # Prelauncher (self-updating, launcher\prelauncher): third release asset + its own entry. Old launchers ignore the key.
 # It is our own exe (no Activision code); its version comes from its version resource.
-if (-not $Prelauncher) { $Prelauncher = Join-Path $repo "build\launcher\CoD2Online-Prelauncher.exe" }
 if ((Test-Path $Prelauncher) -and -not $NoPrelauncher) {
     $pb = [IO.File]::ReadAllBytes($Prelauncher)
     $fv = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $Prelauncher).Path)
@@ -83,8 +95,7 @@ if ((Test-Path $Prelauncher) -and -not $NoPrelauncher) {
     Write-Host "  prelauncher $pv ($($pb.Length) bytes) -> CoD2Online-Prelauncher.exe (third release asset)"
 } elseif (-not $NoPrelauncher) { throw "$Prelauncher missing - run build.bat first (or pass -NoPrelauncher)" }
 # Launcher stub (launcher\selfupdate.h): fourth release asset CoD2Online-Launcher.exe + "launcher" entry. Existing
-# CoD2Online.exe files rebuild themselves around it (stub swap, payload kept). Our own exe, no payload, no Activision code.
-if (-not $Launcher) { $Launcher = Join-Path $repo "build\launcher\launcher.exe" }
+# CoD2Online.exe files replace themselves with it (the payload is in the .dat). Our own exe, no payload, no Activision code.
 if ((Test-Path $Launcher) -and -not $NoLauncher) {
     $lb = [IO.File]::ReadAllBytes($Launcher)
     $tail = [Text.Encoding]::ASCII.GetString($lb, $lb.Length - 8, 8)

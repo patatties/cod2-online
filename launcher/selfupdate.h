@@ -1,84 +1,88 @@
-// CoD2 Online launcher: in-place self-update of the single exe (included by launcher.cpp after update.h; single TU).
+// CoD2 Online launcher: in-place self-update of the exe (included by launcher.cpp after update.h; single TU).
 // See docs\LAUNCHER.md "Launcher self-update".
 //
-// The private CoD2Online.exe is [launcher stub][payload chunks][index][footer] (pak_format.h). Each release carries the bare
-// stub as CoD2Online-Launcher.exe, named in manifest.json under "launcher" (file, version, size, sha256). When that version is
-// newer than this launcher, the exe is rebuilt next to itself: new stub + the same chunk bytes + the index with every chunk
-// offset moved by the stub size difference (file contents and hashes unchanged). Then:
+// CoD2Online.exe is the release asset CoD2Online-Launcher.exe byte for byte, so its code signature stays valid; the mod blob,
+// the index and the trailer are in CoD2Online.dat (cod2pack.h). manifest.json names the asset under "launcher" (file, version,
+// size, sha256). When that version is newer than this launcher:
 //   CoD2Online.exe -> CoD2Online.exe.old (a running exe may be renamed), CoD2Online.exe.new -> CoD2Online.exe,
-//   cache\<old payload id> -> cache\<new payload id> (same files, so nothing is extracted again),
 //   the new exe is started with the same arguments (env COD2O_LAUNCHER_UPDATED=<old version>: no second update in that run),
 //   this process waits for it and returns its exit code (the prelauncher's session follows the whole run).
-// CoD2Online.exe.old is deleted at the next start. Any failure: logged, the old launcher carries on as if nothing happened.
+// The .dat and the .bin parts are not touched. The .old files are deleted at the next start. Any failure: logged, the old
+// launcher carries on as if nothing happened.
+// Launchers up to 0.3.8 write [new launcher][mod blob][index][trailer] into the exe; the first start moves that data out (MoveDataOut).
 // Only with UI (a normal start; tests force it with COD2O_TEST_SELFUPDATE=1), never with --no-update/--verify-only.
 #pragma once
 
 static const char* kLauncherAsset = "CoD2Online-Launcher.exe";
 
-// Deletes <exe>.old/.new left by an earlier update (best effort: the old image may still be running).
-static void CleanSelfUpdateLeftovers(const ws& exe) {
-    for (const wchar_t* suf : {L".old", L".new"}) {
-        ws f = exe + suf; if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+// A running exe can be renamed but not deleted. During an update two can run: the one before the update waits for the new one,
+// which moves its data out. So there is more than one name.
+static ws OldName(const ws& exe, int i) { return exe + L".old" + (i ? std::to_wstring(i) : ws()); }
+static const int kOldNames = 4;
+// Deletes what an earlier update left (best effort: the old image may still be running).
+static void CleanSelfUpdateLeftovers(const Payload& p) {
+    std::vector<ws> left{p.exe + L".new", p.dat + L".new"};
+    for (int i = 0; i < kOldNames; i++) left.push_back(OldName(p.exe, i));
+    for (auto& f : left) {
+        if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         SetFileAttributesW(f.c_str(), FILE_ATTRIBUTE_NORMAL);
         if (DeleteFileW(f.c_str())) Log("launcher: removed %s", A(f).c_str());
     }
 }
-
-static bool ReadAt(HANDLE h, uint64_t off, void* d, DWORD n) {
-    LARGE_INTEGER o; o.QuadPart = (LONGLONG)off; DWORD g = 0;
-    return SetFilePointerEx(h, o, nullptr, FILE_BEGIN) && ReadFile(h, d, n, &g, nullptr) && g == n;
+// Writes a new file and reads it back.
+static bool WriteNew(const ws& file, const std::vector<std::pair<const void*, size_t>>& parts) {
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { Log("launcher: cannot write %s (error %lu)", A(file).c_str(), GetLastError()); return false; }
+    Sha256 s; bool ok = true; uint64_t total = 0, size = 0;
+    for (auto& part : parts) {
+        DWORD w = 0; s.update(part.first, part.second); total += part.second;
+        ok = ok && WriteFile(h, part.first, (DWORD)part.second, &w, nullptr) && w == part.second;
+    }
+    ok = ok && FlushFileBuffers(h);
+    DWORD e = GetLastError(); CloseHandle(h);
+    uint8_t d[32]; s.final(d); std::string hex;
+    if (ok && HashFile(file, size, hex) && size == total && hex == Hex(d, 32)) return true;
+    Log("launcher: writing %s failed (error %lu)", A(file).c_str(), e); DeleteFileW(file.c_str()); return false;
 }
-
-// Writes `out` = new stub + the unchanged overlay (mod blob + index + trailer). All overlay offsets are relative
-// to the overlay start, so the index and the .bin parts need no changes. Returns the payload id in newId.
-static bool RebuildExe(const Payload& p, const std::string& stub, const ws& out, std::string& newId, std::string& err) {
-    HANDLE src = CreateFileW(p.exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (src == INVALID_HANDLE_VALUE) { err = "cannot read this exe"; return false; }
-    uint64_t overlaySize = p.tr.overlaySize;
-    if (p.stubSize + overlaySize != p.exeSize || overlaySize < sizeof(cod2p::Trailer) || p.stubSize < 64) {
-        CloseHandle(src); err = "payload layout unreadable"; return false;
+static bool Rename(const char* what, const ws& from, const ws& to) {
+    if (busyfile::Retry(Log, std::string("launcher: ") + what, [&] { return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; })) return true;
+    Log("launcher: %s failed (error %lu)", what, GetLastError()); return false;
+}
+// <exe>.new becomes the exe; the running one is kept as .old.
+static bool SwapExe(const ws& exe) {
+    ws old;
+    for (int i = 0; i < kOldNames; i++) {
+        old = OldName(exe, i); SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_NORMAL);
+        if (DeleteFileW(old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) break;
     }
-    Log("launcher: rebuilding exe: stub %llu -> %zu bytes, overlay %llu bytes, exe %llu -> %llu bytes",
-        (unsigned long long)p.stubSize, stub.size(), (unsigned long long)overlaySize, (unsigned long long)p.exeSize,
-        (unsigned long long)((uint64_t)stub.size() + overlaySize));
-    HANDLE dst = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (dst == INVALID_HANDLE_VALUE) { CloseHandle(src); err = "cannot create " + A(out) + " (error " + std::to_string(GetLastError()) + ")"; return false; }
-    DWORD w = 0;
-    bool ok = WriteFile(dst, stub.data(), (DWORD)stub.size(), &w, nullptr) && w == stub.size();
-    std::vector<uint8_t> buf(4u << 20); uint64_t left = overlaySize, pos = p.stubSize;
-    g_prog.done = 0; g_prog.total = (long long)left;
-    while (ok && left) {
-        if (g_prog.cancel) { err = "cancelled"; ok = false; break; }
-        DWORD k = left > buf.size() ? (DWORD)buf.size() : (DWORD)left;
-        if (!ReadAt(src, pos, buf.data(), k) || !WriteFile(dst, buf.data(), k, &w, nullptr) || w != k) { err = "copy failed (error " + std::to_string(GetLastError()) + ")"; ok = false; break; }
-        pos += k; left -= k; g_prog.done += k;
+    if (!Rename("rename the running exe to .old", exe, old)) return false;
+    if (Rename("put the new exe in place", exe + L".new", exe)) return true;
+    Rename("restore the old exe", old, exe);
+    return false;
+}
+// The data behind the launcher in the exe goes to the .dat, and the exe becomes the released launcher again: bytes behind a code
+// signature make it worthless. Not possible (read-only folder, disk full): the game starts from the exe as it is.
+static void MoveDataOut(Payload& p) {
+    if (!p.inExe) return;
+    HANDLE mtx = CreateMutexW(nullptr, FALSE, L"Local\\CoD2OnlineMoveData");   // a server and a game can start at the same moment
+    if (mtx) WaitForSingleObject(mtx, 15000);
+    Payload now; bool same = OpenPayload(now);
+    if (same && !now.inExe) p = now;   // the other one has done it
+    else if (same) {
+        std::string exe = ReadWholeFile(p.exe); size_t n = (size_t)now.dataStart;
+        // the .dat first: when this is cut off, the exe still has everything and the next start does it again
+        bool ok = exe.size() == n + now.tr.overlaySize &&
+                  WriteNew(p.dat + L".new", {{exe.data() + n, exe.size() - n}}) && WriteNew(p.exe + L".new", {{exe.data(), n}}) &&
+                  Rename("put the .dat in place", p.dat + L".new", p.dat) && SwapExe(p.exe);
+        if (ok) { p.inExe = false; p.dataStart = 0; Log("launcher: mod files and index moved from the exe to %s; the exe is the released launcher again (%zu bytes)", A(p.dat).c_str(), n); }
+        else { DeleteFileW((p.dat + L".new").c_str()); DeleteFileW((p.exe + L".new").c_str()); Log("launcher: mod files and index stay in the exe for now"); }
     }
-    if (ok) ok = FlushFileBuffers(dst);
-    CloseHandle(dst); CloseHandle(src);
-    if (!ok) { if (err.empty()) err = "write failed"; DeleteFileW(out.c_str()); return false; }
-    // check the result like a start would: size, trailer, overlay hash and vanilla index hash
-    bool good = false;
-    HANDLE h = CreateFileW(out.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER sz; cod2p::Trailer t2{};
-        std::vector<uint8_t> i2((size_t)p.tr.vanIdxSize);
-        if (GetFileSizeEx(h, &sz) && (uint64_t)sz.QuadPart == (uint64_t)stub.size() + overlaySize &&
-            ReadAt(h, (uint64_t)sz.QuadPart - sizeof t2, &t2, sizeof t2) && cod2p::TrailerValid(t2) &&
-            t2.overlaySize == overlaySize && !memcmp(t2.sha, p.tr.sha, 32) &&
-            ReadAt(h, (uint64_t)stub.size() + t2.vanIdxOff, i2.data(), (DWORD)i2.size())) {
-            uint8_t d[32]; Sha256 s; s.update(i2.data(), i2.size()); s.final(d);
-            good = !memcmp(d, t2.vanIdxSha, 32);
-            if (good) { uint8_t sd[32]; Sha256Buf(stub.data(), stub.size(), sd); std::vector<uint8_t> f((size_t)std::min<size_t>(stub.size(), 1 << 20)); good = ReadAt(h, 0, f.data(), (DWORD)f.size()) && !memcmp(f.data(), stub.data(), f.size()); }
-        }
-        CloseHandle(h);
-    }
-    if (!good) { err = "the rebuilt exe failed verification"; DeleteFileW(out.c_str()); return false; }
-    newId = Hex(p.tr.sha, 8); return true;
+    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
 }
 
 // Returns true when a new exe ran (exitCode = its exit code): the caller returns that at once.
 // failed (optional, for --update-only): set when an update was due or could not be checked and did not get done.
-static bool LauncherSelfUpdate(const Payload& p, const ws& cacheRoot, bool wantUi, DWORD& exitCode, bool* failed = nullptr) {
+static bool LauncherSelfUpdate(const Payload& p, bool wantUi, DWORD& exitCode, bool* failed = nullptr) {
     bool dummy = false; if (!failed) failed = &dummy;
     ws api = W(kApiUrl), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");
     if (!t.empty()) { api = t; bool hs; ws pq; INTERNET_PORT po; UrlParts(t, hs, testHost, po, pq); testHost = Lower(testHost); }
@@ -99,12 +103,7 @@ static bool LauncherSelfUpdate(const Payload& p, const ws& cacheRoot, bool wantU
     if (!VerNewer(ver, LAUNCHER_VERSION)) { Log("launcher: %s is current (release has %s)", LAUNCHER_VERSION, ver.c_str()); return false; }
     ws eu = assetUrl(file); if (eu.empty()) { Log("launcher: asset %s missing", file.c_str()); *failed = true; return false; }
 
-    // room for a second copy of the exe on its volume
-    ws dir = p.exe.substr(0, p.exe.find_last_of(L'\\') + 1); ULARGE_INTEGER freeB;
-    if (GetDiskFreeSpaceExW(dir.c_str(), &freeB, nullptr, nullptr) && freeB.QuadPart < (ULONGLONG)p.exeSize + (256ull << 20)) {
-        Log("launcher: update %s skipped: not enough free space next to the exe (%llu MB free, %llu MB needed)", ver.c_str(),
-            (unsigned long long)(freeB.QuadPart >> 20), (unsigned long long)((p.exeSize >> 20) + 256)); *failed = true; return false;
-    }
+    if (p.inExe) { Log("launcher: update %s skipped: the files next to the exe cannot be written", ver.c_str()); *failed = true; return false; }
     Ui ui; if (wantUi) { g_prog.done = 0; g_prog.total = (long long)sz->n; g_prog.SetStatus(ws(L"Updating CoD2 Online launcher ") + LAUNCHER_VERSION_W + L" -> " + W(ver) + L" ..."); ui.Start(); }
     std::string stub; bool okDl = HttpGet(eu, (size_t)sz->n + 1, 60000, true, stub, st);
     uint8_t d[32]; if (okDl) Sha256Buf(stub.data(), stub.size(), d);
@@ -112,23 +111,12 @@ static bool LauncherSelfUpdate(const Payload& p, const ws& cacheRoot, bool wantU
         ui.Stop(); g_prog.cancel = false; Log("launcher: download failed or hash mismatch (http %lu, %zu bytes)", st, stub.size()); *failed = true; return false;
     }
     if (stub.size() >= sizeof(Footer) && !memcmp(stub.data() + stub.size() - 8, kMagic, 8)) { ui.Stop(); Log("launcher: downloaded stub carries a payload, rejected"); *failed = true; return false; }
-    g_prog.SetStatus(ws(L"Updating CoD2 Online launcher to ") + W(ver) + L" (rewriting the exe) ...");
-    ws exe = p.exe, neu = exe + L".new", old = exe + L".old"; std::string newId, err;
-    DeleteFileW(neu.c_str());
-    bool built = RebuildExe(p, stub, neu, newId, err);
     ui.Stop(); g_prog.cancel = false; g_prog.done = 0; g_prog.total = 0;
-    if (!built) { Log("launcher: update to %s failed: %s", ver.c_str(), err.c_str()); *failed = true; return false; }
-    SetFileAttributesW(old.c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW(old.c_str());
-    TestHoldFile(neu);
-    if (!busyfile::Retry(Log, "launcher: rename the running exe to .old", [&] { return MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; })) {
-        Log("launcher: cannot rename the running exe (error %lu)", GetLastError()); DeleteFileW(neu.c_str()); *failed = true; return false;
-    }
-    if (!busyfile::Retry(Log, "launcher: put the new exe in place", [&] { return MoveFileExW(neu.c_str(), exe.c_str(), 0) != 0; })) {
-        Log("launcher: cannot put the new exe in place (error %lu), restoring", GetLastError());
-        if (!busyfile::Retry(Log, "launcher: restore the old exe", [&] { return MoveFileExW(old.c_str(), exe.c_str(), 0) != 0; })) Log("launcher: cannot restore the old exe (error %lu)", GetLastError());
-        DeleteFileW(neu.c_str()); *failed = true; return false;
-    }
-    Log("launcher: updated %s -> %s in place (payload id %s -> %s; overlay and .bin parts untouched)", LAUNCHER_VERSION, ver.c_str(), p.id.c_str(), newId.c_str());
+    ws exe = p.exe, neu = exe + L".new";
+    bool written = WriteNew(neu, {{stub.data(), stub.size()}});
+    if (written) TestHoldFile(neu);
+    if (!written || !SwapExe(exe)) { DeleteFileW(neu.c_str()); Log("launcher: update to %s not installed, this version carries on", ver.c_str()); *failed = true; return false; }
+    Log("launcher: updated %s -> %s in place (.dat and .bin parts untouched)", LAUNCHER_VERSION, ver.c_str());
     // run the new exe with the same command line; this process only waits and passes its exit code on
     SetEnvironmentVariableW(L"COD2O_LAUNCHER_UPDATED", W(std::string(LAUNCHER_VERSION)).c_str());
     ws cmd = GetCommandLineW(); std::vector<wchar_t> cl(cmd.begin(), cmd.end()); cl.push_back(0);

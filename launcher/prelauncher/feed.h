@@ -47,7 +47,7 @@ static std::string FileVersionOf(const ws& exe) {
     VS_FIXEDFILEINFO* fi = nullptr; UINT len = 0; if (!VerQueryValueW(b.data(), L"\\", (void**)&fi, &len) || !fi) return std::string();
     return Fmt("%u.%u.%u", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS));
 }
-// Reads only the payload trailer/index at the end of the (small) exe. Supports the VFS repack format
+// Reads only the payload trailer/index at the end of a file (CoD2Online.dat, or the exe up to launcher 0.3.8). Supports the VFS repack format
 // ("COD2RPK", mod version in the trailer) and the old packed format ("COD2ONLP") for existing exes.
 static std::string PayloadModVersion(const ws& exe) {
     HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -75,6 +75,8 @@ static std::string PayloadModVersion(const ws& exe) {
 static GameExeInfo ReadGameExe(const ws& exe) {
     GameExeInfo i; i.exists = FileExists(exe); if (!i.exists) return i;
     i.launcherVer = FileVersionOf(exe); i.payloadMod = PayloadModVersion(exe);
+    for (const ws& dat : {exe.substr(0, exe.find_last_of(L'.')) + L".dat", exe.substr(0, exe.find_last_of(L'\\') + 1) + L"CoD2Online.dat"})
+        if (i.payloadMod.empty()) i.payloadMod = PayloadModVersion(dat);
     i.canPin = !i.launcherVer.empty() && !VerNewer("0.2.0", i.launcherVer);
     return i;
 }

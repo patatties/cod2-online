@@ -65,6 +65,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 50 | On a Mac one frame takes 35 to 70 ms about 30 s after every start. With HOST and JOIN in TwoFly the game goes straight into a map, so the player sees it. Wine's server saves the registry at that moment: 3 to 4 MB of text, and it has one thread, so no program gets an answer meanwhile, and every frame asks it something. The first save after a start always writes everything, also when nothing changed | In a map the mod takes away the right to make files in the folder of the registry for half a second around the moment of each save (every 30 s). The server then changes nothing and tries again 30 s later, so the save comes at the first turn out of play (menu, loading map) or at the end of the game, as always. A CD key that is not on disk yet is saved right away. The right comes back after each window, when the game ends, by the launcher after a game that was killed, and at every start. Mac hosts only. See "Registry save on a Mac" | `src/mod/regsave.cpp`, `src/core/regfolder.h`, `launcher/launcher.cpp` | Wine source (`server/registry.c`, `file.c`, `change.c`); measured on a MacBook Air M4 |
 | 51 | On a Mac the picture stood still the first time an effect appeared: 80 to 96 ms at the first shot, 82 to 84 ms at the first model lit by the light grid, 50 to 84 ms at the first grenade shellshock (MacBook Air M4, Mach9 v0.8.1, empty shader caches). mtld3d builds the Metal shaders and the pipeline of an effect in the frame that draws it first. The list of what it built (`mtld3d_shaders.bin`, next to the running exe) was in the launcher's temporary folder, so it was gone after every game | (1) At the end of the map load the mod draws every combination of shaders, vertex layout and blend state of the loaded materials once, as a triangle without a surface: everything is built behind the loading screen and no pixel changes. (2) The launcher keeps `mtld3d_shaders.bin` in `My Games\CoD2-Online\cache\shaders` between two games. (1) only when Direct3D says it is `mtld3d`, (2) only under Wine: nothing changes on Windows. See "Effect warm-up and shader cache on a Mac" | `src/mod/effectwarmup.cpp`, `src/mod/framepacing.cpp` (`drawnByMtld3d`), `launcher/shadercache.h`, `launcher/launcher.cpp`, `docs/LAUNCHER.md` | mtld3d v0.19.1 source, own disassembly of the renderer; tests `-Mode selftest`, `-Mode launcher` (the kept file, nine cases), `-Mode fpslog` (every combination drawn, every texture of the kind its shader wants) |
 | 52 | A player had to enter his CD key again, with every key typed in the prelauncher when he used HOST or JOIN in TwoFly. The game reads the key only from its registry value, and only the prelauncher put it there; TwoFly starts the game without the prelauncher. A wrong key typed in the prelauncher was also put over the good one at every PLAY, and a key typed in the game was not kept by us | LAN mode, retail exe: the mod offers the key of `cdkey.dat` to the game's own read, then the registry's. A key the game accepts goes into `cdkey.dat`. The prelauncher never puts a refused key over another one, and says so next to the boxes. The launcher does not ask "Do you own ...?" when `cdkey.dat` has a key. In Steam mode the key is left alone. See "CD key" | `src/mod/cdkey.cpp`, `src/core/cdkeystore.h`, `launcher/launcher.cpp`, `launcher/prelauncher/cdkey.h` | own disassembly; tests `-Mode cdkey` (JOIN, HOST, PLAY, the game's own prompt; made-up keys), `-Mode selftest` and `-Mode prelauncher` (every combination, with a stand-in for the game's answer) |
+| 53 | White screen in the game with anti-aliasing on: only the compass, the clock and the ammo are drawn. Seen on the owner's laptop on 2026-12-30 (`r_aaSamples 4`, `msaa=4/2`), and reported for CoD2 on AMD cards since 2007 with "turn anti-aliasing off" as the advice. A fault in the renderer, not in the driver: it takes the highest quality level the driver has for the samples, and when that is not 0 and soft smoke (`r_zFeather`) or shadows (`sc_enable`) are on, it starts the view with a Clear of the colour only. It takes the depth of an earlier pass to be there already, but with anti-aliasing that pass has a depth buffer of its own. So the depth of the view is never cleared, the whole world fails the depth test, and the glow makes the empty picture white. No Direct3D call fails, so nothing was in the log. AMD has 5 levels at 2x and 3 at 4x, NVIDIA has 1 now (level 0), so there it does not show | The four places that choose the short Clear always take the way of level 0: colour, depth and stencil. Samples, quality level and settings stay as they were. When the renderer has other bytes there nothing is changed and the log says so. A log line `aa: GPU "..."` names the GPU, the driver, the samples and the way that was taken. See "Anti-aliasing: white screen" | `src/mod/renderer.cpp`, `src/game/cod2.h` | own disassembly and a trace of the Direct3D calls; pictures on an AMD Radeon 780M and an NVIDIA RTX 4070 Laptop; test `-Mode selftest` checks the bytes |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -1021,6 +1022,27 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
     the kept file stays small (207 KB after the first game on Toujane; mtld3d packs it into 24 KB at the next start).
 * Other long frames have another cause and are still there: Wine saves its registry about 29 s after the start, and macOS starts
   Spotlight workers about 44 s after the start.
+
+## Anti-aliasing: white screen (fix 53)
+
+* RVAs in `gfx_d3d_mp_x86_s.dll`: `0x11480` picks the samples and the quality level (`0x1D4814`, `0x1D4818`). `0x24DB0`,
+  `0x250E1`, `0x251C0` and `0x253C0` choose the flags of the first Clear of the view: 7 (colour, depth, stencil) at level 0,
+  else 1 (colour) when `sc_enable` or `r_zFeather` is on.
+* Proof, AMD Radeon 780M (32.0.11038.3), AA 4x, `mp_toujane`, share of white pixels (AA off: 0.07%):
+
+  | Changed | White | Clear of the view |
+  |---|---|---|
+  | nothing (4 samples, level 2) | 97.6% | 1 |
+  | level 1 | 97.6% | 1 |
+  | level 0 | 0.07% | 7 |
+  | only the renderer's own number to 0, the surfaces stay at level 2 | 0.08% | 7 |
+  | `r_zFeather 0` and `sc_enable 0` (only one of the two: 97.6%) | 0.07% | 7 |
+  | this fix | 0.08% | 7 |
+
+  The other way round on NVIDIA: with only the renderer's number set to 1 its picture breaks too (40.6% white, Clear 1).
+* Not the cause, although it looked like it: the copy of the multisampled picture to a texture for the glow. It works on both
+  GPUs, and with `r_glow 0` the world is gone as well (one flat colour, the fog).
+* Test mode only: `COD2O_TEST_AAFIX=0` leaves the renderer as it was, to show the fault.
 
 ## Statelessness (home folder)
 

@@ -457,6 +457,59 @@ static uintptr_t importSlotRva(HMODULE module, const char* dll, const char* func
     return 0;
 }
 
+// ================================================================ anti-aliasing: the world is gone (FIXES 53)
+// The view starts with a Clear. With soft smoke (r_zFeather) or shadows (sc_enable) on the renderer clears only the colour
+// when the quality level of the anti-aliasing is not 0: it takes the depth of an earlier pass to be there already. That pass
+// has its own depth buffer (no samples), so the multisampled one is never cleared, nothing passes the depth test, and the
+// glow makes the empty picture white. The renderer takes the highest level the driver has: 0 on NVIDIA now, 2 at 4x on AMD.
+// The four places below test that level. Now they always take the way of level 0: clear colour, depth and stencil. The
+// samples and the level itself stay as they were.
+struct ClearBranch { uintptr_t rva; uint8_t len; uint8_t from[5], to[5]; };
+static const ClearBranch CLEAR_BRANCHES[] = {
+    {0x00024DB8, 5, {0x85, 0xC0, 0x56, 0x74, 0x2E}, {0x85, 0xC0, 0x56, 0xEB, 0x2E}},  // test eax,eax / push esi / je -> jmp
+    {0x000250E6, 4, {0x85, 0xC0, 0x74, 0x26}, {0x85, 0xC0, 0xEB, 0x26}},              // test eax,eax / je -> jmp
+    {0x000251C8, 4, {0x85, 0xC0, 0x74, 0x26}, {0x85, 0xC0, 0xEB, 0x26}},
+    {0x000253C5, 4, {0x85, 0xC0, 0x74, 0x26}, {0x85, 0xC0, 0xEB, 0x26}},
+};
+static const char* g_aaWay = "";  // for the log line of the device
+
+static void fixAntiAliasing() {
+    char t[4] = "";  // test mode only: COD2O_TEST_AAFIX=0 leaves the renderer as it was, to show the fault
+    if (mod_testmode::active() && GetEnvironmentVariableA("COD2O_TEST_AAFIX", t, sizeof(t)) == 1 && t[0] == '0') {
+        g_aaWay = "the game's own (test)";
+        return;
+    }
+    bool ok = true;
+    for (const ClearBranch& b : CLEAR_BRANCHES)
+        ok = patch::bytes("depth clear with anti-aliasing", g_gfx + b.rva, b.from, b.to, b.len) && ok;
+    g_aaWay = ok ? "full clear" : "NOT fixed, the renderer has other bytes";  // patch::bytes logs which place
+}
+
+// One line per device, and again when a vid_restart changes the anti-aliasing: which GPU draws and with what samples, so that
+// a report from a player can be read from the log alone. Looked at once per frame: a few reads and compares.
+static void logDevice() {
+    static IDirect3DDevice9* seen = NULL;
+    static DWORD seenType = 0, seenQuality = 0;
+    HMODULE module = *(HMODULE*)VAR_GFX_MODULE;
+    if (!module || (uintptr_t)module != g_gfx) return;
+    IDirect3DDevice9* dev = *(IDirect3DDevice9**)(g_gfx + gfx::RVA_VAR_DEVICE);
+    IDirect3D9* d3d = *(IDirect3D9**)(g_gfx + gfx::RVA_VAR_DIRECT3D);
+    DWORD type = *(DWORD*)(g_gfx + gfx::RVA_VAR_AA_TYPE), quality = *(DWORD*)(g_gfx + gfx::RVA_VAR_AA_QUALITY);
+    if (!dev || !d3d || (dev == seen && type == seenType && quality == seenQuality)) return;
+    seen = dev; seenType = type; seenQuality = quality;
+    d3dguard::step("GPU log", [&] {
+        D3DADAPTER_IDENTIFIER9 id = {};
+        UINT adapter = *(UINT*)(g_gfx + gfx::RVA_VAR_ADAPTER);
+        HRESULT hr = d3d->GetAdapterIdentifier(adapter, 0, &id);
+        id.Description[sizeof(id.Description) - 1] = id.Driver[sizeof(id.Driver) - 1] = 0;
+        log_info("aa: GPU \"%s\" vendor 0x%04X device 0x%04X driver %s %u.%u.%u.%u (adapter %u, hr=0x%08X), anti-aliasing %ux "
+                 "quality %u, depth clear: %s",
+                 id.Description, (unsigned)id.VendorId, (unsigned)id.DeviceId, id.Driver, HIWORD(id.DriverVersion.HighPart),
+                 LOWORD(id.DriverVersion.HighPart), HIWORD(id.DriverVersion.LowPart), LOWORD(id.DriverVersion.LowPart), adapter,
+                 (unsigned)hr, type ? (unsigned)type : 1u, (unsigned)quality, g_aaWay);
+    });
+}
+
 static void onGfxLoaded(HMODULE module) {
     g_gfx = (uintptr_t)module;
 
@@ -468,6 +521,7 @@ static void onGfxLoaded(HMODULE module) {
                 g_gfx + gfx::RVA_FN_CREATEWINDOW);
     patch::call("R_RecoverLostDevice", g_gfx + gfx::RVA_CALL_RECOVERLOST, (void*)recoverLostDevice,
                 g_gfx + gfx::RVA_FN_RECOVERLOST);
+    fixAntiAliasing();
 
     uintptr_t slot = g_gfx + gfx::RVA_IAT_DIRECT3DCREATE9;
     if (patch::dryRun()) {  // self-test on an unbound image: check the import table instead
@@ -491,6 +545,7 @@ void install() {
         log_info("twofly: started by TwoFly on macOS (TWOFLY_MAC=1): a windowed game fills the current display, "
                  "borderless, whatever r_mode / r_customMode say");
     hooks::onGfxLoaded(onGfxLoaded);
+    hooks::onFrame(logDevice);
 }
 
 void selfTest(const char* gameDir) {

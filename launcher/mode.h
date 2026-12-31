@@ -5,7 +5,8 @@
 //   steam: Steam running + logged in + CoD2 (AppID 2630) in the library -> the Steam exe; its own SteamStub DRM is the
 //          final ownership check (the launcher falls back when it refuses, see launcher.cpp).
 //   lan:   the official, unmodified retail 1.3 exe (SHA-256 checked) with the player's OWN CD key, entered in the
-//          game's stock CD-key prompt (or in the prelauncher's PLAY tab) and kept in the registry (codkey). LAN / direct IP only, no Steam.
+//          game's stock CD-key prompt or in the prelauncher's PLAY tab, and kept in the registry (codkey) and in our own
+//          cdkey.dat. LAN / direct IP only, no Steam.
 //   none:  neither -> a message, nothing is started.
 #pragma once
 #include <string>
@@ -27,7 +28,7 @@ struct Inputs {
     bool steamRunning = false;    // HKCU\Software\Valve\Steam\ActiveProcess pid is a live steam.exe
     bool steamLoggedIn = false;   // ActiveProcess\ActiveUser != 0
     bool ownsApp = false;         // Steam\Apps\2630 key or appmanifest_2630.acf (heuristic; the DRM decides)
-    bool cdKeyStored = false;     // the game's codkey registry value exists (presence only, never read)
+    bool cdKeyStored = false;     // the game's codkey registry value exists (presence only, never read), or cdkey.dat has a key
 };
 
 struct Decision { Outcome outcome; std::string reason; };

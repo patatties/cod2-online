@@ -47,23 +47,70 @@ static int SelfTest(const ws& outFile, const ws& gameExe) {
               Fmt("%zu entries", rc.size()));
         if (had) WriteWhole(RecentPath(), old.data(), old.size()); else DeleteFileW(RecentPath().c_str());
     }
-    // CD key: format, DPAPI round trip, hand-over to a fake registry key, scrubbed from uploads (a made-up key; the real file is put back)
+    // CD key: format, DPAPI round trip, the game's answer, a fake registry key, scrubbed from uploads (made-up keys; the real files are put back)
     {
+        using cdkeystore::Verdict; using cdkeystore::Registry; using cdkeystore::Key; using cdkeystore::Source;
         check("cd key format", cdkey::Clean("abcd-1234 efgh-5678-ijkl") == "ABCD1234EFGH5678IJKL" && cdkey::Valid("ABCD1234EFGH5678IJKL") &&
               !cdkey::Valid("ABCD1234") && cdkey::Dashed("ABCD1234EFGH5678IJKL") == "ABCD-1234-EFGH-5678-IJKL");
         bool had = FileExists(cdkey::KeyFile()); std::string old = ReadWholeFile(cdkey::KeyFile(), 4096);
+        const ws vf = cdkeystore::verdictFile(g_home); bool hadV = FileExists(vf); std::string oldV = ReadWholeFile(vf, 4096);
         bool sv = cdkey::Save("ABCD1234EFGH5678IJKL"); std::string raw = ReadWholeFile(cdkey::KeyFile(), 4096);
         check("cd key stored encrypted", sv && cdkey::Load() == "ABCD1234EFGH5678IJKL" && raw.find("ABCD") == std::string::npos);
         std::string red = Redact("seta x \"abcd-1234-efgh-5678-ijkl\"\r\nkey ABCD1234EFGH5678IJKL here\r\n");
         check("cd key scrubbed from uploads", red.find("ABCD") == std::string::npos && red.find("abcd") == std::string::npos && red.find("[CD key]") != std::string::npos, red);
-        ws treg = L"Software\\CoD2OnlineSelftest\\Call of Duty 2"; SetEnvironmentVariableW(L"COD2O_TEST_ACTIVISION_REG", treg.c_str());
-        std::string where = cdkey::GiveToGame(cdkey::Load());
-        wchar_t buf[64] = {}; DWORD sz = sizeof buf, ty = 0; HKEY k; bool got = false;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, treg.c_str(), 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) { got = RegQueryValueExW(k, L"codkey", nullptr, &ty, (BYTE*)buf, &sz) == ERROR_SUCCESS; RegCloseKey(k); }
-        check("cd key handed to the game's codkey value", where == "test key" && got && ty == REG_SZ && ws(buf) == L"ABCD1234EFGH5678IJKL", where);
+        {   // the files of a session as they would be sent, and the preview of them
+            SessionInfo s; s.dir = g_home + L"\\key-selftest"; MkDirs(s.dir);
+            const std::string line = "x ABCD1234EFGH5678IJKL y abcd-1234-efgh-5678-ijkl z\r\n";
+            for (auto f : {L"\\cod2online.log", L"\\launcher.log", L"\\console_mp.log", L"\\config_mp.cfg", L"\\system.txt"}) WriteWhole(s.dir + f, line.data(), line.size());
+            std::string all = FeedbackPreview(&s, "", "x", "", ""); size_t n = 0; for (auto& f : SessionFiles(s)) { all += f.data; n++; }
+            check("cd key not in the upload or its preview", n >= 5 && LowerA(all).find("efgh") == std::string::npos && all.find("[CD key]") != std::string::npos, Fmt("%zu files", n));
+            RemoveTree(s.dir);
+        }
+        // what the game said about it: kept with the key, gone with another key
+        auto stamp = [&] { return cdkeystore::load(g_home).stamp; };
+        bool v0 = cdkeystore::verdict(g_home) == Verdict::Unknown; cdkeystore::setVerdict(g_home, stamp(), Verdict::Refused);
+        bool v1 = cdkey::Refused(); cdkeystore::setVerdict(g_home, stamp(), Verdict::Accepted); bool v2 = cdkeystore::verdict(g_home) == Verdict::Accepted;
+        cdkeystore::setVerdict(g_home, stamp(), Verdict::Refused); std::string vt = ReadWholeFile(vf, 4096); cdkey::Save("ABCD1234EFGH5678IJKM");
+        check("cd key: the game's answer belongs to one key", v0 && v1 && v2 && vt.find("ABCD") == std::string::npos && cdkeystore::verdict(g_home) == Verdict::Unknown);
+        cdkey::Save("ABCD1234EFGH5678IJKL");
+        // the rules, every case. The answers are made up here: only the game checks a key.
+        {
+            struct { Key saved, registry; Source use; bool save; Verdict verdict; } st[] = {
+                {Key::None, Key::None, Source::None, false, Verdict::Unknown},        {Key::None, Key::Refused, Source::None, false, Verdict::Unknown},
+                {Key::None, Key::Accepted, Source::Registry, true, Verdict::Unknown}, {Key::Refused, Key::None, Source::None, false, Verdict::Refused},
+                {Key::Refused, Key::Refused, Source::None, false, Verdict::Refused},  {Key::Refused, Key::Accepted, Source::Registry, true, Verdict::Unknown},
+                {Key::Accepted, Key::None, Source::Saved, false, Verdict::Accepted},  {Key::Accepted, Key::Refused, Source::Saved, false, Verdict::Accepted},
+                {Key::Accepted, Key::Accepted, Source::Saved, false, Verdict::Accepted}};
+            std::string wrong; int i = 0;
+            for (auto& c : st) { auto d = cdkeystore::decideStart(c.saved, c.registry); i++; if (d.use != c.use || d.save != c.save || d.saved != c.verdict) wrong += Fmt("start %d ", i); }
+            struct { Verdict saved; Registry registry; bool put; } ho[] = {
+                {Verdict::Unknown, Registry::Empty, true},   {Verdict::Unknown, Registry::Same, false},  {Verdict::Unknown, Registry::Other, false},
+                {Verdict::Refused, Registry::Empty, false},  {Verdict::Refused, Registry::Same, false},  {Verdict::Refused, Registry::Other, false},
+                {Verdict::Accepted, Registry::Empty, true},  {Verdict::Accepted, Registry::Same, false}, {Verdict::Accepted, Registry::Other, true}};
+            i = 0; for (auto& c : ho) { i++; if (cdkeystore::handOver(c.saved, c.registry) != c.put) wrong += Fmt("registry %d ", i); }
+            check("cd key rules", wrong.empty() && cdkeystore::needRegistry(Key::None) && cdkeystore::needRegistry(Key::Refused) && !cdkeystore::needRegistry(Key::Accepted), wrong);
+            check("cd key: Steam mode is recognised", cdkey::SteamStart({}, true) && !cdkey::SteamStart({}, false) && cdkey::SteamStart({L"--steam"}, false) && !cdkey::SteamStart({L"--lan"}, true) &&
+                  !cdkey::SteamStart({L"--steam", L"--lan"}, true) && cdkey::SteamStart({L"--lan", L"+set", L"x", L"--steam"}, false));
+        }
+        // the registry, a fake one: put there when it is empty, never over a key that may be a good one
+        const ws oldReg = EnvVar(L"COD2O_TEST_ACTIVISION_REG"), treg = L"Software\\CoD2OnlineSelftest\\Call of Duty 2"; SetEnvironmentVariableW(L"COD2O_TEST_ACTIVISION_REG", treg.c_str());
+        auto inReg = [&] { wchar_t b[64] = {}; DWORD sz = sizeof b; return RegGetValueW(HKEY_CURRENT_USER, treg.c_str(), L"codkey", RRF_RT_REG_SZ, nullptr, b, &sz) == ERROR_SUCCESS ? A(b) : std::string(); };
+        RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\CoD2OnlineSelftest");
+        const std::string mine = "ABCD1234EFGH5678IJKL", game = "ZZZZ1234EFGH5678IJKL"; std::string wrong;
+        auto put = [&](Verdict v, const std::string& before, const std::string& after, const char* what) {
+            cdkey::Save(mine); cdkeystore::setVerdict(g_home, stamp(), v);
+            RegDeleteTreeW(HKEY_CURRENT_USER, treg.c_str()); if (!before.empty()) cdkey::GiveToGame(before);
+            cdkey::PutInRegistry(); if (inReg() != after) wrong += std::string(what) + "; ";
+        };
+        put(Verdict::Unknown, "", mine, "empty registry"); put(Verdict::Unknown, game, game, "another key there"); put(Verdict::Refused, "", "", "refused key, empty registry");
+        put(Verdict::Refused, game, game, "refused key, another key there"); put(Verdict::Accepted, game, mine, "accepted key, another key there");
+        check("cd key in the registry for an older mod, never over a key the game may have accepted", wrong.empty(), wrong);
         RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\CoD2OnlineSelftest"); SetEnvironmentVariableW(L"COD2O_TEST_ACTIVISION_REG", nullptr);
-        if (had) WriteWhole(cdkey::KeyFile(), old.data(), old.size()); else cdkey::Save("");
-        check("cd key removed", had || cdkey::Load().empty());
+        check("cd key: a test folder never touches the real registry key", EnvVar(L"COD2ONLINE_HOME").empty() || cdkey::Places().empty());
+        SetEnvironmentVariableW(L"COD2O_TEST_ACTIVISION_REG", oldReg.empty() ? nullptr : oldReg.c_str());
+        cdkey::Save(""); check("cd key removed", cdkey::Load().empty() && !FileExists(cdkey::KeyFile()) && !FileExists(vf));
+        if (had) WriteWhole(cdkey::KeyFile(), old.data(), old.size());
+        if (hadV) WriteWhole(vf, oldV.data(), oldV.size());
     }
     // server names: UTF-8, Cyrillic 1251, Latin 1252, colour codes and control chars
     check("display name utf-8", DisplayName("^2Caf\xc3\xa9") == L"Café");

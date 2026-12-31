@@ -11,6 +11,7 @@
 #include "mode.h"
 #include "twoflysettings.h"
 #include "../src/core/regfolder.h"
+#include "../src/core/cdkeystore.h"
 #include <compressapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -1046,6 +1047,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     in.cdKeyStored = CdKeyStored();
     ApplyFakeInputs(in);
     mode::Decision dec = mode::ChooseMode(in);
+    // About to ask whether the player owns the game with a CD key of his own: not when he already typed one in the prelauncher.
+    // Only looked at here, so never in Steam mode; the mod gives that key to the game (src\mod\cdkey.cpp).
+    if (dec.outcome == mode::kAskLan && !cdkeystore::load(HomeDir()).key.empty()) { in.cdKeyStored = true; dec = mode::ChooseMode(in); }
     Log("mode: %s (%s) [steamExe=%d retailExe=%d steamRunning=%d loggedIn=%d owns2630=%d cdKeyStored=%d forced=%d]", mode::Name(dec.outcome),
         dec.reason.c_str(), in.haveSteamExe, in.haveRetailExe, in.steamRunning, in.steamLoggedIn, in.ownsApp, in.cdKeyStored, (int)forced);
     if (verifyOnly) { Log("verify OK"); return 0; }

@@ -34,7 +34,7 @@ static regfolder::Keeper g_keeper;
 
 static bool inPlay() { return *(volatile int*)cod2::VAR_CLIENT_STATE == cod2::CLIENT_STATE_ACTIVE; }
 
-// The game asks for the CD key once and keeps it in the registry only. A key that is not on disk yet goes there with the
+// The game keeps the CD key in the registry (our own copy is cdkey.dat). A key that is not on disk yet goes there with the
 // next save, in play or not. Only the time of the change is looked at, never the key.
 static bool cdKeyOnDisk() {
     HKEY key;

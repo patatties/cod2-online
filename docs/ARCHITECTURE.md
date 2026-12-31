@@ -55,6 +55,7 @@ Call of Duty 2\
 | `src/core/detour.*` | inline detour with trampoline (caller supplies exact prologue bytes) |
 | `src/core/address.h` | code address -> `module.dll+0xRVA` for the log (watchdog, profiler) |
 | `src/core/paths.*` | home folder (FOLDERID_Documents / `COD2ONLINE_HOME`), ANSI conversion |
+| `src/core/cdkeystore.h` | the player's own CD key in `cdkey.dat` (DPAPI) and the game's answer to it; shared by the mod, the launcher and the prelauncher (docs/PRELAUNCHER.md "CD key") |
 | `src/game/cod2.*` | exe/gfx addresses, `dvar_t`, engine function wrappers |
 | `src/game/hooks.*` | lifecycle events, command-line prefix, `uiScript` dispatcher |
 | `src/game/menu.*` | safe access to loaded menus/items (UI display context) |

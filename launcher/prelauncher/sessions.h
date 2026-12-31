@@ -60,15 +60,16 @@ static bool RegDwordV(HKEY root, const wchar_t* key, const wchar_t* val, DWORD& 
     return ok;
 }
 // Same heuristic as the launcher (launcher\mode.h): Steam running + logged in, CoD2 (AppID 2630) known to this Steam account.
+static ws SteamReg() { ws t = EnvVar(L"COD2O_TEST_STEAM_REG"); return t.empty() ? ws(L"Software\\Valve\\Steam") : t; }   // tests: a fake key, as in the launcher
 static bool SteamRunningLoggedIn() {
-    DWORD pid = 0, user = 0;
-    if (!RegDwordV(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", pid) || !pid) return false;
+    DWORD pid = 0, user = 0; ws ap = SteamReg() + L"\\ActiveProcess";
+    if (!RegDwordV(HKEY_CURRENT_USER, ap.c_str(), L"pid", pid) || !pid) return false;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!h) return false;
     DWORD code = 0; bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE; CloseHandle(h);
-    return alive && RegDwordV(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", user) && user != 0;
+    return alive && RegDwordV(HKEY_CURRENT_USER, ap.c_str(), L"ActiveUser", user) && user != 0;
 }
 static bool SteamKnowsCod2() {
-    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\Apps\\2630", 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
+    HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, (SteamReg() + L"\\Apps\\2630").c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return false;
     RegCloseKey(k); return true;
 }
 static BOOL CALLBACK MonEnum(HMONITOR m, HDC, LPRECT, LPARAM lp) {

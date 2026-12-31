@@ -43,6 +43,10 @@
   LAN mode with the official retail 1.3 exe (-RetailExe, copied as CoD2MP_s_retail.exe; no Steam needed):
     lan        retail client offscreen: lan mode, no SteamAPI, Steam tab shows only the LAN note
                (screenshot <TestRoot>\home-lan\lan_steamtab.bmp); retail dedicated server.
+    cdkey      the player's CD key on every start route, with made-up keys and a fake registry key: JOIN and HOST as TwoFly
+               starts them (launcher, retail exe, local server on 127.0.0.1:28964), a wrong key next to another one in the
+               registry, the game's own key menu, PLAY in LAN and Steam mode, the line under the key boxes (screenshots
+               <TestRoot>\prelauncher-shots\cdkey-*.bmp), and no key in any log.
     lanplay    per mode (lan: retail exe; steam: Steam exe, needs Steam): dedicated server on 28962 (invisible
                desktop, own folder game-srv) + offscreen client: stock "Local" browser (screenshot lanbrowser.bmp)
                and direct IP connect (server games_mp.log J; line). Binds UDP: on a machine with the Windows
@@ -106,7 +110,7 @@
   powershell -ExecutionPolicy Bypass -File tests\run_background_test.ps1 -FullExe
 #>
 param(
-    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "lanplay", "fpslog", "bench", "recordstart", "replayexact", "replayfile", "twoflymac", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
+    [ValidateSet("selftest", "steamlayer", "launcher", "update", "lan", "cdkey", "lanplay", "fpslog", "bench", "recordstart", "replayexact", "replayfile", "twoflymac", "profile", "client", "sensitivity", "widescreen", "menucursor", "ingameoptions", "connect", "dedicated", "packed", "steamonline", "prelauncher", "repack", "all")] [string]$Mode = "all",
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\Call of Duty 2",
     # The official retail 1.3 multiplayer exe (LAN mode, docs\LAUNCHER.md "Play modes"); only ever COPIED, never modified.
     [string]$RetailExe = "W:\Call of Duty 2\CoD2MP_s.exe",
@@ -136,6 +140,10 @@ if (-not (Test-Path $dll)) { throw "build\mss32.dll missing - run build.bat firs
 # Default state folder for every process this script starts (the launcher writes mod-version.txt and logs\update.log there):
 # never the owner's real Documents\My Games\CoD2-Online. Tests that need their own home still pass COD2ONLINE_HOME.
 $env:COD2ONLINE_HOME = Join-Path $TestRoot "home-default"
+# The same for the CD key: every process gets a fake, empty registry key under HKCU, never the player's real one. A client that
+# connects by IP only gets on a server with a key the game accepts: lanplay and connect take the variable out for that client.
+# The game then reads its own registry value, as it always does, and the mod copies nothing (a test home, src\mod\cdkey.cpp).
+$env:COD2O_TEST_ACTIVISION_REG = "Software\CoD2-Online-test\Call of Duty 2"
 
 Add-Type -TypeDefinition @"
 using System;
@@ -455,6 +463,7 @@ if (Want "selftest") {
     Check ($st.Log -match "self-test: in-game mouse on a Mac: the pointer goes back to the middle without a jump in the view") "macOS in-game mouse: the hidden pointer goes back to the middle of the window without a jump in the view, motion against an edge still counts"
     Check ($st.Log -match "self-test: in-game mouse in the Mac driver's Retina mode ok") "macOS in-game mouse in Wine's Retina mode (2 pixels per point): half the motion, the odd pixel carried to the next frame, none lost"
     Check ($st.Log -match "self-test: registry save windows ok \(Mac only: off here\)") "Wine's registry save on a Mac: the moments to keep it out of play follow from the start of its server or its last save; off on Windows"
+    Check ($st.Log -notmatch "CD key") "Steam mode: the CD key is left alone (nothing installed, nothing logged)"
     Check ($st.Log -match "self-test: DEP keep rule ok \(Wine: on by default, off with COD2O_DEP_KEEP=0; Windows: untouched\)") "DEP keep rule: on under Wine by default, skipped with COD2O_DEP_KEEP=0, untouched on Windows"
     Check ($st.Log -match "self-test: ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve \(DEP keep under Wine\)") "ntdll!NtSetInformationProcess and ntdll!NtQueryInformationProcess resolve with GetProcAddress (not imported)"
     Check ($st.Log -match "self-test: ssecull rule ok \(Wine: on by default, off with COD2O_SSECULL=0; Windows: off unless COD2O_SSECULL=1; COD2O_SSECULL_VERIFY=1 on\)") "SSE culling rule: on under Wine by default, off with COD2O_SSECULL=0; on Windows off unless COD2O_SSECULL=1"
@@ -498,6 +507,7 @@ if (Want "selftest") {
         Check (($st.Log -match "self-test: \d+ patch sites checked, 0 failed -> PASS") -and $st.Result -eq "exit:0") "retail: every patch site has the expected bytes"
         Check ($st.Log -match "self-test: bench engine sites ok \(24 sites" -and $st.Log -match "self-test: bench command-exact replay ok" -and $st.Log -match "self-test: bench usercmd wire ok") "retail: bench engine sites, the command-exact replay and the usercmd wire self-tests"
         Check ($st.Log -match "mode: lan \(exe: retail 1\.3, COD2ONLINE_MODE=steam\)" -and $st.Log -match "COD2ONLINE_MODE=steam ignored") "retail exe is always lan (COD2ONLINE_MODE=steam ignored)"
+        Check ($st.Log -match "self-test: CD key ok \(9 starts, 2 keys entered in the game; stand-in for the game's answer\)" -and $st.Log -notmatch "self-test: CD key[^\r\n]*wrong" -and -not (Test-Path (Join-Path $st.Home "cdkey.dat"))) "retail: CD key, every combination of a saved key and a registry key (none, refused, accepted): which one the game plays with and what goes into cdkey.dat"
         Check ($st.Log -match "self-test: ssefx code ok" -and $st.Log -match "self-test: ssefx equivalence ok" -and $st.Log -match "self-test: ssefx mutation test ok" -and $st.Log -notmatch "self-test: ssefx[^\r\n]*(wrong|differs)") "retail: the same 4 FX functions, SSE FX equivalence and mutation test"
         Show-Log $st.Log
     } else { Skip "self-test on the retail exe ($RetailExe missing or not the official 1.3 file)" }
@@ -1521,8 +1531,7 @@ if ($FullExe) {
 
 # ---------------------------------------------------------------- LAN mode with the retail exe (no Steam needed)
 # The official retail 1.3 exe (copied into the test folder as CoD2MP_s_retail.exe) runs the same DLL in LAN mode:
-# no SteamAPI, the Steam tab only shows the LAN note. The stock game reads the player's own CD key from the registry
-# itself; if none is stored it shows its stock CD-key prompt (never filled in by a test).
+# no SteamAPI, the Steam tab only shows the LAN note. There is no CD key here (a fake, empty registry key): see -Mode cdkey.
 if ((Want "lan") -and -not $script:haveRetail) { Skip "lan ($RetailExe missing or not the official 1.3 file)" }
 elseif (Want "lan") {
     Write-Host "== lan: retail exe, main menu, server browser Steam tab (offscreen)"
@@ -2299,7 +2308,7 @@ function Test-LanPlay($label, $exeName, $modeEnv) {
     try {
         $cfg = @("set ui_netSource 0", "localservers", "wait 200", "cod2o_menu open joinserver", "wait 300", "cod2o_screenshot lanbrowser", "wait 10",
                  "cod2o_menu close joinserver", "connect 127.0.0.1:28962", "wait 1500", "cod2o_screenshot ingame", "wait 20", "quit")
-        $r = Invoke-Game "home-lp-cl-$label" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1"; COD2ONLINE_MODE = $modeEnv } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName $exeName
+        $r = Invoke-Game "home-lp-cl-$label" "$common +set r_fullscreen 0 +set r_mode 640x480 +set logfile 2 +wait 400 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1"; COD2ONLINE_MODE = $modeEnv; COD2O_TEST_ACTIVISION_REG = "" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -exeName $exeName
     } finally { $s = Complete-Game $srv 1 }
     Check ($r.Result -like "exit:*") "$label client ran the script and quit"
     Check ($r.Log -match "mode: $(if ($label -eq 'steam') { 'steam' } else { 'lan' }) ") "$label mode in client and server"
@@ -2320,6 +2329,127 @@ function Test-LanPlay($label, $exeName, $modeEnv) {
 if (Want "lanplay") {
     if ($script:haveRetail) { Test-LanPlay "lan" "CoD2MP_s_retail.exe" "lan" } else { Skip "lanplay lan (no official retail exe)" }
     if (Test-SteamRunning) { Test-LanPlay "steam" "CoD2MP_s.exe" "steam" } else { Skip "lanplay steam (Steam client not running)" }
+}
+
+# ---------------------------------------------------------------- the player's CD key on every start route (FIXES #52)
+# Made-up keys only, so the game refuses them: that is the expected answer. The registry key is a fake one under HKCU
+# (COD2O_TEST_ACTIVISION_REG, honoured by the launcher, the prelauncher and the mod), every home is a test folder: the
+# player's real key is never read, used or changed. What happens after the game accepts a key cannot run here without a
+# real one: -Mode selftest (the mod) and -Mode prelauncher go through those cases with made-up answers.
+if ((Want "cdkey") -and -not $script:haveRetail) { Skip "cdkey ($RetailExe missing or not the official 1.3 file)" }
+elseif (Want "cdkey") {
+    Add-Type -AssemblyName System.Security
+    $ckReg = "Software\CoD2-Online-test\cdkey"; $ckSaved = "TESTKEYSAVED00000001"; $ckOther = "TESTKEYINREG00000002"
+    $ckRoot = Join-Path $TestRoot "cdkey"; if (Test-Path $ckRoot) { Remove-Item $ckRoot -Recurse -Force }
+    New-Item -ItemType Directory -Force $ckRoot | Out-Null
+    $ckGame = Prepare-TestGame; $ckLauncher = Join-Path $launcherDir "launcher.exe"
+    $ckEnv = @{ COD2O_TEST_ACTIVISION_REG = $ckReg; COD2O_TEST_STEAM_REG = "Software\CoD2-Online-test\nosteam" }   # no Steam: the launcher picks LAN
+    function New-KeyHome($name, $key) {   # cdkey.dat as the prelauncher writes it (DPAPI, this Windows user)
+        $h = Join-Path $ckRoot $name; New-Item -ItemType Directory -Force "$h\main\players\cod2otest" | Out-Null
+        [IO.File]::WriteAllText("$h\main\players\active.txt", "cod2otest")
+        if ($key) { [IO.File]::WriteAllBytes("$h\cdkey.dat", [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::ASCII.GetBytes($key), $null, "CurrentUser")) }
+        return $h
+    }
+    function Get-SavedKey($h) { if (Test-Path "$h\cdkey.dat") { [Text.Encoding]::ASCII.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes("$h\cdkey.dat"), $null, "CurrentUser")) } else { "" } }
+    function Set-RegKey($key) {
+        Remove-Item "HKCU:\$ckReg" -Recurse -Force -ErrorAction SilentlyContinue
+        if ($key) { New-Item -Force "HKCU:\$ckReg" | Out-Null; New-ItemProperty "HKCU:\$ckReg" -Name codkey -Value $key -Force | Out-Null }
+    }
+    function Get-RegKey { "$((Get-ItemProperty "HKCU:\$ckReg" -ErrorAction SilentlyContinue).codkey)" }
+    function Get-Verdict($h) { if (Test-Path "$h\cdkey.verdict") { ([IO.File]::ReadAllText("$h\cdkey.verdict") -split " ")[0] } else { "" } }
+    function Read-Text($f) { if (Test-Path $f) { Get-Content $f -Raw } else { "" } }
+    # The launcher as TwoFly starts it (its arguments first), without a window or a question (--no-ui).
+    function Start-Route($h, $routeArgs, $more = "") {
+        $e = $ckEnv.Clone(); $e["COD2ONLINE_HOME"] = $h; $e["COD2ONLINE_HEADLESS"] = "1"; $e["COD2ONLINE_TESTMODE"] = "1"; $e["COD2O_LAUNCHER_LOG"] = "$h\launcher.log"
+        $r = Invoke-Hidden $ckLauncher "$routeArgs --no-ui --game-dir `"$ckGame`" $common +set r_fullscreen 0 +set r_mode 640x480 +set net_ip 127.0.0.1 +set logfile 2 $more" $ckRoot $e -Game -Show 4
+        $t = @{ Result = $r; Log = (Read-Text "$h\cod2online.log"); Launcher = (Read-Text "$h\launcher.log") }
+        @(($t.Launcher -split "`r?`n") -match "^mode:|not asked"; ($t.Log -split "`r?`n") -match "CD key|connect:|engine error") | ForEach-Object { Write-Host "  | $_" }
+        return $t
+    }
+    # The prelauncher with "skip this window": it starts the stand-in game by itself, like PLAY, and closes after it.
+    function Start-Play($h, $mode) {
+        [IO.File]::WriteAllText("$h\prelauncher.ini", "[prelauncher]`r`nskip_window=1`r`nask_after_crash=0`r`nmode=$mode`r`n")
+        $g = Join-Path $ckRoot "play"; New-Item -ItemType Directory -Force $g | Out-Null
+        Copy-Item (Join-Path $launcherDir "CoD2MP_s.exe") "$g\CoD2Online.exe" -Force
+        $e = $ckEnv.Clone(); $e["COD2ONLINE_HOME"] = $h; $e["COD2O_LOCAL_ROOT"] = "$ckRoot\local"; $e["COD2O_PRELAUNCHER_FEED"] = "http://127.0.0.1:9/none"; $e["DUMMY_EXITS"] = "0"
+        $r = Invoke-Hidden (Join-Path $launcherDir "CoD2Online-Prelauncher.exe") "--no-update --game-exe `"$g\CoD2Online.exe`"" $ckRoot $e
+        return @{ Result = $r; Log = (Read-Text "$h\logs\prelauncher.log") }
+    }
+    $saved = $TimeoutSec; $TimeoutSec = 40
+    try {
+        Write-Host "== cdkey: JOIN in TwoFly (+connect to a local server), key only in cdkey.dat"
+        Set-RegKey ""; $h = New-KeyHome "join" $ckSaved
+        $srv = Invoke-Game "home-cdkey-srv" "$common +set dedicated 1 +set net_ip 127.0.0.1 +set net_port 28964 +set sv_maxclients 4 +map mp_toujane" @{ COD2ONLINE_HEADLESS = "1"; COD2ONLINE_MODE = "lan"; COD2O_TEST_ACTIVISION_REG = $ckReg } "cod2otest" -exeName "CoD2MP_s_retail.exe" -Async -folder "game-srv"
+        try {
+            [void](Wait-GameLog $srv "Com_Init done \(dedicated server\)" 30)
+            $r = Start-Route $h "+connect 127.0.0.1:28964" "+wait 300 +quit"
+        } finally { $s = Complete-Game $srv 1 }
+        Check ($r.Launcher -match "mode: lan \(.*CD key stored\).*cdKeyStored=1" -and $r.Launcher -notmatch "not asked") "JOIN: a key in cdkey.dat counts as entered, no 'Do you own ...?' question"
+        Check ($r.Log -match "CD key: refused \(saved key\)") "JOIN: the game was offered the saved key and gave its answer (refused: made up)"
+        Check ($s.Log -match "dedicated server" -and $s.Log -notmatch "CD key") "a dedicated server leaves the key alone"
+
+        Write-Host "== cdkey: HOST in TwoFly (--no-prelauncher --lan ... +map), key only in cdkey.dat"
+        $h = New-KeyHome "host" $ckSaved
+        $r = Start-Route $h "--no-prelauncher --lan" "+set sv_hostname cdkeytest +set g_gametype dm +set sv_maxclients 4 +map mp_toujane +wait 100 +quit"
+        Check ($r.Result -eq "exit:0" -and $r.Log -match "Com_Init done \(client\)") "HOST: the game starts, loads the map and quits"
+        Check ($r.Log -match "CD key: refused \(saved key\)" -and $r.Log -notmatch "CD key: (none|\w+ \(registry\))") "HOST: the game was offered the saved key; the empty registry adds nothing"
+        Check ((Get-Verdict $h) -eq "refused" -and (Get-SavedKey $h) -ceq $ckSaved -and (Get-RegKey) -eq "") "HOST: the answer is remembered, the key stays, nothing goes to the registry"
+        $h = New-KeyHome "nokey" ""
+        $r = Start-Route $h "--no-prelauncher --lan" "+wait 100 +quit"
+        Check ($r.Log -match "CD key: none" -and -not (Test-Path "$h\cdkey.dat") -and -not (Test-Path "$h\cdkey.verdict")) "no key anywhere: said once, no file made"
+
+        Write-Host "== cdkey: a wrong key in cdkey.dat, another key in the registry"
+        Set-RegKey $ckOther; $h = New-KeyHome "both" $ckSaved
+        # the game's own prompt too: the key menu, a made-up key typed in its five boxes, checked when it closes
+        [IO.File]::WriteAllText("$h\main\cod2o_test.cfg", (@("cod2o_menu open cdkey_menu", "wait 30", "set cdkey1 TEST", "set cdkey2 KEYT", "set cdkey3 YPED", "set cdkey4 0000", "set cdkey5 0003", "wait 10",
+            "cod2o_screenshot cdkey_menu", "wait 10", "cod2o_menu close cdkey_menu", "wait 30", "ui_cdkeyvalid", "wait 10", "quit") -join "`r`n") + "`r`n")
+        $r = Start-Route $h "--no-prelauncher --lan" "+wait 300 +exec cod2o_test.cfg"
+        $a = $r.Log.IndexOf("CD key: refused (saved key)"); $b = $r.Log.IndexOf("CD key: refused (registry)")
+        Check ($a -ge 0 -and $b -gt $a) "the game tries the saved key first, then its own registry value"
+        $con = Read-Text "$h\main\console_mp.log"; $valid = [regex]::Match($con, "(?im)^.*ui_cdkeyvalid.*$").Value.Trim(); Write-Host "  | $valid"
+        Check ($valid -and $r.Log -match "cod2o_menu: closed cdkey_menu" -and $r.Log -notmatch "CD key: accepted") "a made-up key typed in the game's own menu: the game refuses it"
+        Check ((Get-SavedKey $h) -ceq $ckSaved -and (Get-RegKey) -ceq $ckOther -and (Get-Verdict $h) -eq "refused") "refused keys change nothing: cdkey.dat and the registry are as they were"
+        $p = Start-Play $h 2
+        Check ($p.Result -eq "exit:0" -and (Get-RegKey) -ceq $ckOther -and $p.Log -notmatch "CD key") "the next PLAY does not put the refused key over the registry's key"
+
+        Write-Host "== cdkey: PLAY, an older mod and Steam mode"
+        Set-RegKey ""; $h = New-KeyHome "play-lan" $ckSaved
+        $p = Start-Play $h 2
+        Check ($p.Result -eq "exit:0" -and (Get-RegKey) -ceq $ckSaved -and $p.Log -match "CD key: put in the registry for an older mod \(test key\)") "PLAY in LAN mode, no key in the registry yet: it is put there for an older mod"
+        Set-RegKey ""; $h = New-KeyHome "play-steam" $ckSaved; $stamp = (Get-Item "$h\cdkey.dat").LastWriteTimeUtc
+        $p = Start-Play $h 1
+        Check ($p.Result -eq "exit:0" -and (Get-RegKey) -eq "" -and $p.Log -notmatch "CD key" -and (Get-Item "$h\cdkey.dat").LastWriteTimeUtc -eq $stamp -and (Get-Verdict $h) -eq "") "PLAY in Steam mode: the key is left alone (registry, cdkey.dat, log)"
+        if (Test-SteamRunning) {
+            $e = $ckEnv.Clone(); $e["COD2ONLINE_HOME"] = $h; $e["COD2ONLINE_HEADLESS"] = "1"; $e["COD2ONLINE_TESTMODE"] = "1"; $e["COD2ONLINE_MODE"] = "steam"
+            $sd = Get-SteamClientDir; if ($sd) { $e["PATH"] = "$env:PATH;$sd" }
+            $r = Invoke-Hidden (Join-Path $ckGame "CoD2MP_s.exe") "$common +set r_fullscreen 0 +set r_mode 640x480 +set net_ip 127.0.0.1 +wait 100 +quit" $ckGame $e -Game -Show 4
+            $log = Read-Text "$h\cod2online.log"
+            Check ($r -like "exit:*" -and $log -match "mode: steam" -and $log -match "Com_Init done" -and $log -notmatch "CD key") "the Steam exe in Steam mode: the mod does not touch the key, no log line"
+            Check ((Get-RegKey) -eq "" -and (Get-SavedKey $h) -ceq $ckSaved -and (Get-Item "$h\cdkey.dat").LastWriteTimeUtc -eq $stamp -and (Get-Verdict $h) -eq "") "Steam mode: cdkey.dat and the registry unchanged"
+        } else { Skip "cdkey: the Steam exe in Steam mode (Steam client not running)" }
+
+        Write-Host "== cdkey: the line under the boxes (hidden desktop)"
+        $shots = Join-Path $TestRoot "prelauncher-shots"; New-Item -ItemType Directory -Force $shots | Out-Null
+        foreach ($c in @(@("both", "cdkey-refused"), @("play-lan", "cdkey-saved"))) {
+            $bmp = Join-Path $shots "$($c[1]).bmp"; Remove-Item $bmp -ErrorAction SilentlyContinue
+            $e = $ckEnv.Clone(); $e["COD2ONLINE_HOME"] = Join-Path $ckRoot $c[0]; $e["COD2O_LOCAL_ROOT"] = "$ckRoot\local"; $e["COD2O_PRELAUNCHER_FEED"] = "http://127.0.0.1:9/none"
+            $e["COD2ONLINE_TESTMODE"] = "1"; $e["COD2O_SCREENSHOT"] = $bmp; $e["COD2O_TAB"] = "0"; $e["COD2O_SCREENSHOT_MS"] = "1500"
+            $r = Invoke-Hidden (Join-Path $launcherDir "CoD2Online-Prelauncher.exe") "--no-update --game-exe `"$ckRoot\play\CoD2Online.exe`"" $ckRoot $e
+            Check ($r -eq "exit:0" -and (Test-Path $bmp) -and (Get-Item $bmp).Length -gt 100000) "screenshot ($bmp)"
+        }
+
+        # every text file of these runs, the logs of the sessions included: no key, plain, with dashes or in lower case
+        $keys = @($ckSaved, $ckOther, "TESTKEYTYPED00000003"); $found = @(); $n = 0
+        foreach ($f in @(Get-ChildItem $ckRoot, (Join-Path $TestRoot "home-cdkey-srv") -Recurse -File | Where-Object { $_.Extension -in ".log", ".txt", ".ini", ".cfg", ".verdict", ".old" })) {
+            $n++; $t = ([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f.FullName)) -replace "[\0-]", "").ToUpperInvariant()
+            foreach ($k in $keys) { if ($t.Contains($k)) { $found += $f.FullName } }
+        }
+        $names = @(Get-ChildItem $ckRoot -Recurse -File | ForEach-Object Name | Select-Object -Unique)
+        Check ($found.Count -eq 0 -and -not (@("cod2online.log", "launcher.log", "prelauncher.log", "console_mp.log") | Where-Object { $names -notcontains $_ })) "no key in any of $n text files (cod2online.log, launcher.log, prelauncher.log, console_mp.log, session files)$(if ($found.Count) { ': ' + ($found -join ', ') })"
+    } finally {
+        $TimeoutSec = $saved
+        Remove-Item "HKCU:\Software\CoD2-Online-test" -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # ---------------------------------------------------------------- runtime cases (need Steam)
@@ -2554,7 +2684,7 @@ if ($runtime -contains "connect") {
     try {
         Start-Sleep 6
         $cfg = @("connect 127.0.0.1:28963", "wait 1500", "cod2o_menus", "cod2o_teststall 12", "wait 200", "quit")
-        $r = Invoke-Game "home-cn" "$common +set r_fullscreen 0 +set r_mode 640x480 +set com_maxfps 100 +set cl_allowDownload 1 +wait 300 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -HomeFiles @{ "main\console_mp.log" = "previous session`r`n" }
+        $r = Invoke-Game "home-cn" "$common +set r_fullscreen 0 +set r_mode 640x480 +set com_maxfps 100 +set cl_allowDownload 1 +wait 300 +exec cod2o_test.cfg" @{ COD2ONLINE_HEADLESS = "1"; COD2O_TEST_ACTIVISION_REG = "" } "cod2otest" 7 $null (($cfg -join "`r`n") + "`r`n") -HomeFiles @{ "main\console_mp.log" = "previous session`r`n" }
     } finally { $s = Complete-Game $srv 1 }
     Check ($r.Result -like "exit:*") "client ran the script and quit"
     Check ($r.Log -match "connect: disconnected -> connecting \(awaiting connection\), server 127\.0\.0\.1:28963") "log: connect started (server address)"
@@ -2576,7 +2706,7 @@ if ($runtime -contains "connect") {
     # client after 45 s (job) and the checks read the log.
     $savedTimeout = $TimeoutSec; $TimeoutSec = 45
     try {
-        $r = Invoke-Game "home-cn-to" "$common +set r_fullscreen 0 +set r_mode 640x480 +set cod2o_connectTimeout 8 +wait 300 +connect 127.0.0.1:28999" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
+        $r = Invoke-Game "home-cn-to" "$common +set r_fullscreen 0 +set r_mode 640x480 +set cod2o_connectTimeout 8 +wait 300 +connect 127.0.0.1:28999" @{ COD2ONLINE_HEADLESS = "1"; COD2O_TEST_ACTIVISION_REG = "" } "cod2otest"
     } finally { $TimeoutSec = $savedTimeout }
     Check ($r.Log -match "connect: no answer from 127\.0\.0\.1:28999 after 8 s \(connecting \(awaiting connection\)\); giving up") "no answer: given up after cod2o_connectTimeout (8 s)"
     Check ($r.Log -match "engine error: Server 127\.0\.0\.1:28999 does not answer \(8 seconds\)\.") "stock error popup message set (Com_Error drop)"
@@ -2601,7 +2731,7 @@ if ($runtime -contains "connect") {
     $fakeRun = $fake.BeginInvoke()
     $savedTimeout = $TimeoutSec; $TimeoutSec = 30
     try {
-        $r = Invoke-Game "home-cn-kg" "$common +set r_fullscreen 0 +set r_mode 640x480 +wait 300 +connect 127.0.0.1:28997" @{ COD2ONLINE_HEADLESS = "1" } "cod2otest"
+        $r = Invoke-Game "home-cn-kg" "$common +set r_fullscreen 0 +set r_mode 640x480 +wait 300 +connect 127.0.0.1:28997" @{ COD2ONLINE_HEADLESS = "1"; COD2O_TEST_ACTIVISION_REG = "" } "cod2otest"
     } finally { $TimeoutSec = $savedTimeout; $fakeSeen = $fake.EndInvoke($fakeRun); $fake.Dispose() }
     Check ($fakeSeen -contains "getchallenge") "fake server got the client's getchallenge (seen: $($fakeSeen | Select-Object -Unique))"
     Check ($r.Log -match "engine error: KEY_IS_GOOD") "client dropped with the server's KEY_IS_GOOD error"

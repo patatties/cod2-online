@@ -212,15 +212,28 @@ static void SteamOff();
 static void RefreshSessions();
 
 // ------------------------------------------------------------------ CD key boxes (PLAY tab)
-static bool g_keyBusy = false;
+static bool g_keyBusy = false, g_keyRefused = false;
 static std::string KeyFromBoxes() {
     std::string k; for (int i = 0; i < cdkey::kGroups; i++) { ws t = GetText(IDC_KEY0 + i); std::string a = A(t); k += cdkey::Clean(a); cdkey::Wipe(a); SecureZeroMemory(&t[0], t.size() * sizeof(wchar_t)); }
     return k;
 }
 static void KeyInfo(const std::string& k) {
+    g_keyRefused = cdkey::Valid(k) && cdkey::Refused();   // the game said so at the last LAN start; another key clears it
     SetWindowTextW(H(IDC_KEYINFO), k.empty() ? L"Only for LAN / IP play (retail game)."
+                                 : g_keyRefused ? L"The game did not accept this key."
                                  : cdkey::Valid(k) ? L"Saved encrypted. Never logged or sent."
                                                    : L"Enter all 20 characters (5 x 4).");
+}
+// After a game: the mod may have saved another key (typed in the game's own prompt, or the one the game already had). Show that
+// one, or a later edit of one box would save a mix of two keys. Not while the player is typing one.
+static void RefreshKey() {
+    std::string shown = KeyFromBoxes(), k = cdkey::Load();
+    if ((shown.empty() || cdkey::Valid(shown)) && !k.empty() && k != shown) {
+        g_keyBusy = true;
+        for (int i = 0; i < cdkey::kGroups; i++) SetWindowTextA(H(IDC_KEY0 + i), k.substr(i * cdkey::kGroupLen, cdkey::kGroupLen).c_str());
+        g_keyBusy = false; KeyInfo(k);
+    } else KeyInfo(shown);
+    cdkey::Wipe(shown); cdkey::Wipe(k);
 }
 static void OnKeyChange(int idx) {
     if (g_keyBusy) return;
@@ -235,7 +248,7 @@ static void OnKeyChange(int idx) {
         if (t.size() == (size_t)cdkey::kGroupLen && GetFocus() == box && idx + 1 < cdkey::kGroups) { HWND n = H(IDC_KEY0 + idx + 1); SetFocus(n); SendMessageW(n, EM_SETSEL, 0, -1); }
     }
     std::string k = KeyFromBoxes();
-    if (k.empty() || cdkey::Valid(k)) { if (!cdkey::Save(k)) Status(L"Could not save the CD key."); }
+    if (k.empty() || (cdkey::Valid(k) && k != cdkey::Load())) { if (!cdkey::Save(k)) Status(L"Could not save the CD key."); }
     KeyInfo(k);
     cdkey::Wipe(k); cdkey::Wipe(t); cdkey::Wipe(a); if (!raw.empty()) SecureZeroMemory(&raw[0], raw.size() * sizeof(wchar_t));
     g_keyBusy = false;
@@ -245,11 +258,8 @@ static bool StartSession(const Launch& L) {
     if (!FileExists(g_gameExe)) { Status(L"CoD2Online.exe not found."); return false; }
     if (L.client && g_clientRunning) { Status(L"The game is already running."); return false; }
     SteamOff();   // the game itself runs the Steam layer; the prelauncher lets go of Spacewar first
-    if (L.client) {   // the player's own CD key, where the stock game keeps it (cdkey.h); never logged
-        std::string k = cdkey::Load();
-        if (!k.empty()) { std::string where = cdkey::GiveToGame(k); Log(where.empty() ? "CD key: could not hand it to the game (registry)" : "CD key handed to the game (%s)", where.c_str()); }
-        cdkey::Wipe(k);
-    }
+    // The mod gives the player's CD key to the game (src\mod\cdkey.cpp); an older mod needs it in the registry. In Steam mode it is left alone.
+    if (L.client && !cdkey::SteamStart(L.args, SteamRunningLoggedIn() && SteamKnowsCod2())) cdkey::PutInRegistry();
     const char* modes[] = {"auto", "steam", "lan"}; int m = ComboBox_GetCurSel(H(IDC_MODE));
     SessionStart st; st.kind = L.kind; st.args = L.args; st.debug = Checked(IDC_DEBUG); st.mode = modes[m < 0 || m > 2 ? 0 : m];
     if (L.client) AppendTwoFlyArgs(st.args);   // TwoFly's settings last, also for an older launcher (common.h)
@@ -720,7 +730,7 @@ static void BuildUi() {
     g_curPage = 0;
     SendMessageW(Anch(Ctl(L"STATIC", L"Checking for updates...", SS_LEFT | SS_ENDELLIPSIS, 26, 96, 538, 28, IDC_UPD), 0, 0), WM_SETFONT, (WPARAM)g_fontSub, TRUE);
     Anch(LinkBtn(L"WHAT'S NEW", 572, 96, 122, 28, IDC_NOTESBTN), 2, 0);
-    // CD key: five boxes of four, kept encrypted (cdkey.h), handed to the game before it starts
+    // CD key: five boxes of four, kept encrypted (cdkey.h); the mod gives it to the game
     Anch(Label(L"CD key", 26, 170, 100, 22, IDC_KEYLBL), 0, 0);
     {
         std::string k = cdkey::Load();
@@ -936,7 +946,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return (LRESULT)g_panel;
         }
         SetBkMode(dc, TRANSPARENT); SetBkColor(dc, kBg);
-        SetTextColor(dc, (id == IDC_STATUS || id == IDC_INFO || id == IDC_KEYINFO || id == IDC_S_PATH || id == IDC_S_HINT) ? kDim : id == IDC_S_COUNT && g_cfg.Changed() ? kFriend : kText);
+        SetTextColor(dc, id == IDC_KEYINFO && g_keyRefused ? kFriend : (id == IDC_STATUS || id == IDC_INFO || id == IDC_KEYINFO || id == IDC_S_PATH || id == IDC_S_HINT) ? kDim : id == IDC_S_COUNT && g_cfg.Changed() ? kFriend : kText);
         return (LRESULT)g_bg; }
     case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         HDC dc = (HDC)w; SetTextColor(dc, kText); SetBkColor(dc, kPanel); return (LRESULT)g_panel; }
@@ -1073,6 +1083,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SessionDone* d = (SessionDone*)l;
         if (d->client) g_clientRunning = std::max(0, g_clientRunning - 1); else g_serverRunning = std::max(0, g_serverRunning - 1);
         RefreshSessions(); UpdateInfo();
+        if (d->client) RefreshKey();
         if (g_tabSel == 4 && !SettingsLocked()) SettingsRefresh();   // the game wrote its settings when it exited
         bool startFail = d->hung || IsStartCrash(d->client, d->code, d->ranMs);
         std::string what = d->hung ? Fmt("session %s did not reach the main menu in %llu s", A(d->dir).c_str(), WatchLimitMs(d->launch.retries) / 1000)

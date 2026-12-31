@@ -80,6 +80,7 @@ static void modInit() {
     mod_ssecull::install();    // renderer culling tests in SSE instead of x87: Wine default, COD2O_SSECULL=0|1
     mod_ssefx::install();      // FX curve/transform functions in SSE instead of x87: Wine default, COD2O_SSEFX=0|1
     mod_regsave::install();    // Mac: Wine's save of the registry stays out of play
+    mod_cdkey::install();      // LAN mode: the game gets the player's key from cdkey.dat, and what it accepts goes there
     log_info("patching done, %d patch(es) skipped", patch::failures());
 }
 
@@ -152,6 +153,7 @@ static void selfTest(HMODULE self) {
     mod_ssecull::selfTest(paths::exeDir());
     mod_ssefx::selfTest();
     mod_regsave::selfTest();
+    mod_cdkey::selfTest();
     int failed = patch::failures() + unresolved;
     log_info("self-test: %d patch sites checked, %d failed -> %s", patch::count(), failed, failed ? "FAIL" : "PASS");
     log_close();

@@ -36,12 +36,28 @@ Peter, 2026-12-11 (like his CoD4 prelauncher): the PLAY tab has five boxes for t
 - Typing moves to the next box after 4 characters; a pasted `XXXX-XXXX-XXXX-XXXX-XXXX` is spread over the boxes. Saved as soon
   as all 20 characters are there (clearing all boxes deletes it), encrypted with DPAPI for the current Windows user in
   `cdkey.dat` in the state folder.
-- Before every game client start it is written as the game's own `codkey` value (REG_SZ, 20 characters) under
-  `HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2` (only works with admin rights) and its UAC VirtualStore copy
-  `HKCU\Software\Classes\VirtualStore\MACHINE\SOFTWARE\WOW6432Node\Activision\Call of Duty 2`, which is what the
-  (unmanifested) game reads and writes without admin rights. That is exactly where the stock game keeps the key after its own
-  prompt: nothing is patched or bypassed, and the launcher's LAN-mode check (`codkey` present) then passes.
-- Never logged (the log only says where it was written), never in a status line, never sent: Redact() blanks the key itself, plain
+- `cdkey.dat` is the one place where our programs keep the key (`src\core\cdkeystore.h`, used by the prelauncher, the launcher and the
+  mod). **The mod gives it to the game** at every LAN start, also when TwoFly starts the game without the prelauncher (HOST, JOIN). A key
+  that the game accepts, from its own prompt or from its registry value, goes into `cdkey.dat` too (`docs\FIXES.md` "CD key").
+- The game itself checks the key at every start. Its answer is kept in `cdkey.verdict`: `accepted` or `refused`, and a checksum of the
+  encrypted file, so it counts for that key only. After a refused key the line next to the boxes says "The game did not accept this key.";
+  typing another key clears it. When a game ends the boxes show the key that is in `cdkey.dat` then.
+- **Registry, for an older mod only** (a pinned version reads the key nowhere else): before a LAN start of a game client the key is
+  written as the game's own `codkey` value (REG_SZ, 20 characters) under `HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2` (only
+  works with admin rights) and its UAC VirtualStore copy
+  `HKCU\Software\Classes\VirtualStore\MACHINE\SOFTWARE\WOW6432Node\Activision\Call of Duty 2`, which is what the (unmanifested) game
+  reads and writes without admin rights. That is where the stock game keeps the key after its own prompt; nothing is patched or bypassed.
+
+  | The game's answer to the saved key | No key in the registry | Another key in the registry |
+  |---|---|---|
+  | not known yet | written | left alone |
+  | refused | not written | left alone |
+  | accepted | written | written |
+
+  Left alone, because the game may have accepted the key that is there. An older mod gives no answer: with such a mod, correct a wrong
+  key in the game's own prompt.
+- In Steam mode the prelauncher and the mod do not touch the key: that one belongs to Steam.
+- Never logged (the logs only have the game's answer and the place), never in a status line, never sent: Redact() blanks the key itself, plain
   or dashed, in every upload, on top of the lines with "cd key"/"codkey"/"key_" (the engine's `console_mp.log` can contain it).
 - A wrong key is refused by servers like any wrong key; "KEY_IS_GOOD" refusals come from modified servers (see `src\mod\connlog.cpp`).
 
@@ -148,7 +164,7 @@ docs\LAUNCHER.md "Auto-update (mod)").
 ## State (CLAUDE.md: stateless exe, state in Documents\My Games)
 `Documents\My Games\CoD2-Online\prelauncher.ini` (UTF-16: exe path, version choice, mode, debug, extra options, name, host
 settings, server source, filters, `skip_window`, `master_servers`, `discord_webhook`), `favorites.txt` (`ip:port<TAB>name`),
-`recent-servers.txt` (`ip:port<TAB>name<TAB>unix time`, newest first), `cdkey.dat` (DPAPI), `logs\`.
+`recent-servers.txt` (`ip:port<TAB>name<TAB>unix time`, newest first), `cdkey.dat` (DPAPI), `cdkey.verdict` (the game's answer to that key), `logs\`.
 `COD2ONLINE_HOME` overrides the folder (tests), like the patch DLL. The old `borderless` / `borderless_applied` keys (removed option) are deleted from the ini at start.
 
 ## Flags

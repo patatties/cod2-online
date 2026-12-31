@@ -64,6 +64,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 | 49 | A prelauncher that updated itself while it was open left no window at all: it showed for a second or two, disappeared, and the player had to start the exe again. The open copy installs the new one, starts it with `--origin` and keeps its own window until the new one is up (`HandOver` in `launcher\prelauncher\feed.h` waits for that); the new copy looked for a prelauncher window first, found that one, took it for "already running" and ended itself, and then the old copy closed as planned. In every prelauncher up to 0.3.13, on Windows and on a Mac. TwoFly hides it, because it updates the prelauncher before the start (`--update-only`); a plain start of the exe and the Mac app do not. Seen on 2026-12-23 on a MacBook Air M4: launcher 0.3.7 opened the installed 0.3.12, that one installed 0.3.13 and handed over, and no window came for 120 s | A copy started with `--origin` counts only a window of its own version (window title) as "already running". A hand-over always goes to a newer version, so the window of the copy that is about to close no longer counts, while two quick starts still end up with one window. Only the new copy decides, so a prelauncher with this fix also takes over correctly from every older one | `launcher/prelauncher/prelauncher.cpp`, `tests/run_background_test.ps1`, `docs/PRELAUNCHER.md` | test `-Mode prelauncher` (an open prelauncher installs 9.0.0 and hands over; the new copy must make its own window): fails before the fix, passes after it |
 | 50 | On a Mac one frame takes 35 to 70 ms about 30 s after every start. With HOST and JOIN in TwoFly the game goes straight into a map, so the player sees it. Wine's server saves the registry at that moment: 3 to 4 MB of text, and it has one thread, so no program gets an answer meanwhile, and every frame asks it something. The first save after a start always writes everything, also when nothing changed | In a map the mod takes away the right to make files in the folder of the registry for half a second around the moment of each save (every 30 s). The server then changes nothing and tries again 30 s later, so the save comes at the first turn out of play (menu, loading map) or at the end of the game, as always. A CD key that is not on disk yet is saved right away. The right comes back after each window, when the game ends, by the launcher after a game that was killed, and at every start. Mac hosts only. See "Registry save on a Mac" | `src/mod/regsave.cpp`, `src/core/regfolder.h`, `launcher/launcher.cpp` | Wine source (`server/registry.c`, `file.c`, `change.c`); measured on a MacBook Air M4 |
 | 51 | On a Mac the picture stood still the first time an effect appeared: 80 to 96 ms at the first shot, 82 to 84 ms at the first model lit by the light grid, 50 to 84 ms at the first grenade shellshock (MacBook Air M4, Mach9 v0.8.1, empty shader caches). mtld3d builds the Metal shaders and the pipeline of an effect in the frame that draws it first. The list of what it built (`mtld3d_shaders.bin`, next to the running exe) was in the launcher's temporary folder, so it was gone after every game | (1) At the end of the map load the mod draws every combination of shaders, vertex layout and blend state of the loaded materials once, as a triangle without a surface: everything is built behind the loading screen and no pixel changes. (2) The launcher keeps `mtld3d_shaders.bin` in `My Games\CoD2-Online\cache\shaders` between two games. (1) only when Direct3D says it is `mtld3d`, (2) only under Wine: nothing changes on Windows. See "Effect warm-up and shader cache on a Mac" | `src/mod/effectwarmup.cpp`, `src/mod/framepacing.cpp` (`drawnByMtld3d`), `launcher/shadercache.h`, `launcher/launcher.cpp`, `docs/LAUNCHER.md` | mtld3d v0.19.1 source, own disassembly of the renderer; tests `-Mode selftest`, `-Mode launcher` (the kept file, nine cases), `-Mode fpslog` (every combination drawn, every texture of the kind its shader wants) |
+| 52 | A player had to enter his CD key again, with every key typed in the prelauncher when he used HOST or JOIN in TwoFly. The game reads the key only from its registry value, and only the prelauncher put it there; TwoFly starts the game without the prelauncher. A wrong key typed in the prelauncher was also put over the good one at every PLAY, and a key typed in the game was not kept by us | LAN mode, retail exe: the mod offers the key of `cdkey.dat` to the game's own read, then the registry's. A key the game accepts goes into `cdkey.dat`. The prelauncher never puts a refused key over another one, and says so next to the boxes. The launcher does not ask "Do you own ...?" when `cdkey.dat` has a key. In Steam mode the key is left alone. See "CD key" | `src/mod/cdkey.cpp`, `src/core/cdkeystore.h`, `launcher/launcher.cpp`, `launcher/prelauncher/cdkey.h` | own disassembly; tests `-Mode cdkey` (JOIN, HOST, PLAY, the game's own prompt; made-up keys), `-Mode selftest` and `-Mode prelauncher` (every combination, with a stand-in for the game's answer) |
 
 ## High and modern resolutions (fixes 10, 14-18)
 
@@ -949,7 +950,7 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 * Never left behind: the right comes back at the end of the window, when the process ends (`DllMain`), by the launcher when the game was
   killed inside a window, and at the next start by the launcher and the mod. With the right gone Wine starts and runs as always; it only
   saves no registry.
-* CD key: the game keeps it in the registry only. As long as the key changed after the last save, the mod does not hold the save back.
+* CD key: the game keeps it in the registry (our own copy is `cdkey.dat`, see "CD key"). As long as the key changed after the last save, the mod does not hold the save back.
   It looks at the time of the change, never at the key. All other settings of the game are in its config files.
 * Log: `registry save: kept out of play (Mac)` at the start; `registry save: kept out of play, 1 time(s) so far (folder closed for 0.5 s in
   all)` after the first window and then every 20; `registry save: the folder was read-only, writable again` after a kill.
@@ -1041,9 +1042,35 @@ Where a fix was learned from CoD2x it was reimplemented and the source file is n
 
 ## CD key
 
-Unchanged. The Steam installer (`instscript.vdf`) writes the key to
-`HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2\codkey`; the exe reads it there as
-it always did. The DLL neither reads nor logs the key.
+The game keeps its key in `HKLM\SOFTWARE\(WOW6432Node\)Activision\Call of Duty 2\codkey`. It reads it at start-up and every
+time it starts its file system again (a map start), and writes it there after its own prompt, only when it accepts the key.
+
+**Steam mode:** the Steam installer (`instscript.vdf`) writes the key. The DLL does nothing with it.
+
+**LAN mode, retail exe (fix 52, `src/mod/cdkey.cpp`):** the player's own key is kept in `My Games\CoD2-Online\cdkey.dat` (DPAPI).
+
+1. The game's own read (`0x433230`, called at `0x42572A`) runs with the key of `cdkey.dat` as the registry's answer. For this the exe's
+   imports of the five registry functions are replaced; the exe uses them for this key only.
+2. When there is no such key or the game refuses it, the same read runs on the real registry, as in the stock game. A key it accepts
+   there goes into `cdkey.dat`.
+3. When the game stores a key after its own prompt, that key goes into `cdkey.dat` too, also when Windows refuses the registry key.
+
+| `cdkey.dat` | Registry | The game plays with | `cdkey.dat` afterwards |
+|---|---|---|---|
+| accepted | not looked at | `cdkey.dat` | the same |
+| none or refused | accepted | the registry | the registry's key |
+| none or refused | none or refused | no key: the game asks | the same |
+
+The game's check is not changed, and every key goes through it. The answer is kept in `cdkey.verdict`, for the prelauncher
+(`docs\PRELAUNCHER.md` "CD key"); it is never given to the game. A dedicated server needs no key and is left alone.
+
+Log: `CD key: accepted (saved key)`, `CD key: refused (saved key)`, `CD key: accepted (registry), saved`, `CD key: refused (registry)`,
+`CD key: accepted (entered in the game), saved`, `CD key: none`. Never the key or a part of it.
+
+Tests: `COD2O_TEST_ACTIVISION_REG=<key under HKCU>` takes the place of the registry key for every read and write, in both modes. With
+a test home (`COD2ONLINE_HOME`) and without that variable the mod does nothing with the key, so a real key never ends up in a test
+folder. `-Mode cdkey` starts the game as TwoFly and the prelauncher do, with made-up keys, which the game refuses. What follows after
+the game accepts a key is tested in the self-tests with a stand-in answer: that needs a real key otherwise.
 
 A server that answers `KEY_IS_GOOD` as an error refuses a VALID key (fix 23): a modified server; join another one.
 

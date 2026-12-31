@@ -76,6 +76,15 @@ constexpr uintptr_t VAR_UI_DISPLAYCONTEXT = 0x005DCB10; // char* UI display cont
 constexpr uintptr_t VAR_CMD_ARGC         = 0x00B1A480;  // int
 constexpr uintptr_t VAR_CMD_ARGV         = 0x00B17A80;  // char*[]
 constexpr uintptr_t IAT_MESSAGEBOXA      = 0x005932C8;  // exe import slot of user32!MessageBoxA
+// The game's CD key in the registry (src/mod/cdkey.cpp). The registry imports below are used for nothing else.
+constexpr uintptr_t CALL_READ_CDKEY      = 0x0042572A;  // in FS_Startup (start-up, and every restart of the file system) -> FN_READ_CDKEY
+constexpr uintptr_t FN_READ_CDKEY        = 0x00433230;  // void(): reads `codkey`, checks it, keeps it only when it is good
+constexpr uintptr_t VAR_CDKEY            = 0x005CEFB4;  // char[17], spaces = no key
+constexpr uintptr_t IAT_REGCREATEKEYA    = 0x00593000;
+constexpr uintptr_t IAT_REGSETVALUEEXA   = 0x00593008;
+constexpr uintptr_t IAT_REGQUERYVALUEEXA = 0x0059300C;
+constexpr uintptr_t IAT_REGOPENKEYA      = 0x00593010;
+constexpr uintptr_t IAT_REGCLOSEKEY      = 0x00593014;
 
 // ---------------------------------------------------------------- dvars
 enum DvarFlags : uint16_t {

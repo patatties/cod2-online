@@ -39,6 +39,8 @@ Peter, 2026-12-11 (like his CoD4 prelauncher): the PLAY tab has five boxes for t
 - `cdkey.dat` is the one place where our programs keep the key (`src\core\cdkeystore.h`, used by the prelauncher, the launcher and the
   mod). **The mod gives it to the game** at every LAN start, also when TwoFly starts the game without the prelauncher (HOST, JOIN). A key
   that the game accepts, from its own prompt or from its registry value, goes into `cdkey.dat` too (`docs\FIXES.md` "CD key").
+- TwoFly may write `cdkey.dat` too (Peter, 2026-12-31): a guest in a LAN PARTY whose game has no key at all gets one of the host's own spare
+  keys when he joins. It never replaces or reads a key that is there.
 - The game itself checks the key at every start. Its answer is kept in `cdkey.verdict`: `accepted` or `refused`, and a checksum of the
   encrypted file, so it counts for that key only. After a refused key the line next to the boxes says "The game did not accept this key.";
   typing another key clears it. When a game ends the boxes show the key that is in `cdkey.dat` then.

@@ -1204,6 +1204,12 @@ if (Want "update") {
         $e = @{ COD2O_LOCAL_ROOT = (Join-Path $ut "list-n-local"); COD2O_TEST_UPDATES = "http://127.0.0.1:$closed/u/"; COD2O_TEST_UPDATES_KEY = $pub; COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$closed/x/api" }
         $r = Invoke-Hidden $upack "--no-ui --steam --cache-dir `"$ut\list-n\cache`" --game-dir `"$ufake`"" $ut $e
         Check ($r -eq "exit:7") "neither: a normal start still starts the game"
+        # servers that take the connection and never answer (Windows itself takes it, nobody reads it): 4 s each, once per start
+        $sil = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0); $sil.Start(); $sp = $sil.LocalEndpoint.Port
+        $e.COD2O_LOCAL_ROOT = Join-Path $ut "list-s-local"; $e.COD2ONLINE_HOME = Join-Path $ut "list-s-home"; $e.COD2O_LAUNCHER_LOG = Join-Path $ut "list-s.log"
+        $e.COD2O_TEST_UPDATES = "http://127.0.0.1:$sp/u/"; $e.COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$sp/x/api"; $sw = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-Hidden $upack "--update-only --no-ui --cache-dir `"$ut\list-s\cache`" --game-dir `"$ufake`"" $ut $e; $sw.Stop(); $sil.Stop()
+        Check ($r -eq "exit:1" -and $sw.Elapsed.TotalSeconds -lt 11 -and (Get-Content $e.COD2O_LAUNCHER_LOG -Raw) -match "not asked again") "both servers silent: launcher, mod and prelauncher together wait $([int]$sw.Elapsed.TotalSeconds) s (at most 10)"
 
         # lists that do not count: GitHub (0.5.0) is asked
         New-Item -ItemType Directory -Force "$feed\l2\u" | Out-Null; Copy-Item "$feed\l1\u\r" "$feed\l2\u\r" -Recurse

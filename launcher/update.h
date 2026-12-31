@@ -15,6 +15,7 @@ static const char* kApiUrl = "https://api.github.com/repos/patatties/cod2-online
 static const DWORD kHttpTimeoutMs = 3000;      // resolve / connect / send / receive
 static const DWORD kCheckBudgetMs = 9000;      // whole "ask the API + fetch manifest" phase
 static const DWORD kDownloadBudgetMs = 120000; // package download
+static const DWORD kFeedBudgetMs = 5000;       // one question for the list or to GitHub's API, with the whole answer
 
 #include "json_ver.h"   // Json, JParse, ParseVer/VerCmp/VerStr/VerNewer
 #include "updatelist.h" // the signed update list: asked first, GitHub second
@@ -62,7 +63,9 @@ static bool HttpGet(const ws& url, size_t maxBytes, DWORD budgetMs, bool progres
                 ok = true; char buf[16384];
                 for (;;) {
                     if (g_prog.cancel || GetTickCount() - t0 > budgetMs) { ok = false; break; }
-                    DWORD got = 0; if (!WinHttpReadData(req, buf, sizeof buf, &got)) { ok = false; break; }
+                    // only what is there: a read of a full buffer waits for all of it, and a server that sends a byte now and then would get past the budget
+                    DWORD got = 0, there = 0; if (!WinHttpQueryDataAvailable(req, &there)) { ok = false; break; }
+                    if (there && !WinHttpReadData(req, buf, there < sizeof buf ? there : (DWORD)sizeof buf, &got)) { ok = false; break; }
                     if (!got) break;
                     if (body.size() + got > maxBytes) { ok = false; break; }
                     body.append(buf, got); if (progress) g_prog.done = (long long)body.size();
@@ -82,9 +85,15 @@ static updatelist::GetFn Getter(DWORD budgetMs, bool progress, DWORD& status) {
     return [budgetMs, progress, &status](const ws& url, size_t maxBytes, std::string& body) { return HttpGet(url, maxBytes, budgetMs, progress, body, status); };
 }
 // The latest release (tag: that one) in the form of GitHub's API; `api` is where GitHub is asked.
+// One start asks up to three times (launcher, mod, prelauncher). A GitHub that let us wait for nothing is not asked again by this
+// program, so servers that take the connection and never answer cost a start 4 s each, once (updatelist.h asks for the list once too).
 static bool GetFeed(const ws& api, const std::string& tag, std::string& body, DWORD& status) {
-    return updatelist::Feed(LocalRoot(), false, tag, Getter(kCheckBudgetMs, false, status), Log,
-                            [&](std::string& b) { return HttpGet(api, 1 << 20, kCheckBudgetMs, false, b, status); }, body);
+    static bool silent = false;
+    return updatelist::Feed(LocalRoot(), false, tag, Getter(kFeedBudgetMs, false, status), Log, [&](std::string& b) {
+        if (silent) { Log("update: GitHub gave no answer just now, not asked again"); return false; }
+        DWORD t0 = GetTickCount(); bool ok = HttpGet(api, 1 << 20, kFeedBudgetMs, false, b, status);
+        silent = !ok && GetTickCount() - t0 > 2500; return ok;
+    }, body);
 }
 static bool GetAsset(const ws& url, size_t maxBytes, DWORD budgetMs, bool progress, std::string& body, DWORD& status) {
     return updatelist::Get(url, maxBytes, Getter(budgetMs, progress, status), Log, body);

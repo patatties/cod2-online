@@ -182,7 +182,7 @@ unpacked image of Valve's Steam exe (only imports, debug directory and resources
 Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `github.com/patatties/cod2-online`; procedure in `docs\RELEASING.md`.
 - Every start (payload mode; not with `--no-update`; `--verify-only` stays offline): WinHTTP GET
   `https://api.github.com/repos/patatties/cod2-online/releases/latest`, User-Agent `CoD2Online-Launcher` (nothing else is sent), timeouts 3 s each
-  (whole check <= 9 s). Offline/404/timeout/garbage: log and carry on, the game starts with what is there.
+  (one question <= 5 s; a GitHub that never answers is asked once per start: 4 s, and 4 s more when the update list never answers either). Offline/404/timeout/garbage: log and carry on, the game starts with what is there.
 - **Signed update list first, GitHub second** (Peter, 2026-12-31; `launcher\updatelist.h`, used by the mod update, the launcher self-update and
   the prelauncher): one signed file (ECDSA P-256) names the newest releases with the size and SHA-256 of every file, and the files are next to it.
   A wrong signature, a lower serial than the last list, or half a file is no answer: GitHub is asked as described here. A file with

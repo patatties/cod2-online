@@ -44,6 +44,8 @@ The launcher accepts only `mss32.dll` and `patches\<name>.patch` from a manifest
    powershell -Command "Get-ChildItem build\release\cod2online-mod-0.2.0.pkg,build\release\manifest.json,build\release\CoD2Online-Prelauncher.exe,build\release\CoD2Online-Launcher.exe,build\release\twofly.json,build\release\twofly-mac.json,build\release\cod2-mac-launcher.sh,build\release\CoD2Online-mac-app.zip | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower() + ' *' + $_.Name } | Set-Content -Encoding ascii build\release\checksums.txt"
    gh release create v0.2.0 build\release\cod2online-mod-0.2.0.pkg build\release\manifest.json build\release\CoD2Online-Prelauncher.exe build\release\CoD2Online-Launcher.exe build\release\twofly.json build\release\twofly-mac.json build\release\cod2-mac-launcher.sh build\release\CoD2Online-mac-app.zip build\release\checksums.txt --repo patatties/cod2-online --title "CoD2 Online 0.2.0" --notes-file build\release\notes-0.2.0.md
    ```
+   Then put the same release on the signed update list, always after GitHub and never before it:
+   `python C:\DEV\GamesDev\_tools\r2\updates.py publish cod2-online` (it downloads the release from GitHub, checks it and reads it back).
 6. Do NOT put anything on `W:\` or in OneDrive after a release (Peter, 2026-12-11): no new private exe, no copies. Existing private exes
    (launcher 0.2.2+) update themselves (mod, prelauncher, launcher) from the release above. Only a game-payload change needs a new
    private exe (`tools\pack\make-full.bat` -> exe + `CoD2Online.dat` + `CoD2Online.bin*`); report that instead of building or copying it unasked.

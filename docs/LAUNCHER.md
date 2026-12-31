@@ -183,6 +183,13 @@ Policy (CLAUDE.md): mods in public repos auto-update at start. Public repo `gith
 - Every start (payload mode; not with `--no-update`; `--verify-only` stays offline): WinHTTP GET
   `https://api.github.com/repos/patatties/cod2-online/releases/latest`, User-Agent `CoD2Online-Launcher` (nothing else is sent), timeouts 3 s each
   (whole check <= 9 s). Offline/404/timeout/garbage: log and carry on, the game starts with what is there.
+- **Signed update list first, GitHub second** (Peter, 2026-12-31; `launcher\updatelist.h`, used by the mod update, the launcher self-update and
+  the prelauncher): one signed file (ECDSA P-256) names the newest releases with the size and SHA-256 of every file, and the files are next to it.
+  A wrong signature, a lower serial than the last list, or half a file is no answer: GitHub is asked as described here. A file with
+  another size or SHA-256 is fetched from GitHub, and must be the same file there. When the list was compared with GitHub more than a
+  day ago GitHub is asked as well (once a day), and when it has another version that one counts until the list is newer. Kept in
+  `cache\updates-list.json` and `cache\updates-github.txt`. Not used by the Mac app (`mac\app`), which still asks GitHub.
+  Test env: `COD2O_TEST_UPDATES`, `COD2O_TEST_UPDATES_KEY`, `COD2O_TEST_UPDATES_GITHUB`, `COD2O_TEST_UNREACHABLE=<part of a server name>[;<part>]`. Tests: `-Mode update` step 13, `-Mode prelauncher`.
 - "Mod version in use" = the newest valid update in `Documents\My Games\CoD2-Online\cache\mod\<version>\`, else the payload's `--mod-version`. If the tag is newer:
   download `manifest.json` (asset urls must be https on github.com / *.githubusercontent.com), check version == tag, download the
   `.pkg` named there (progress window "Updating mod X -> Y ...", only shown when a download happens), verify package SHA-256, every file's

@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include "../pak_format.h"   // Sha256, Hex, payload footer/index (read the mod version of CoD2Online.exe)
 #include "../cod2pack.h"     // VFS repack trailer (mod version in the trailer)
+#include "../updatelist.h"   // the signed update list: asked first, GitHub second
 #include "../json_ver.h"     // Json, JParse, ParseVer, VerNewer
 #include "../twoflysettings.h"   // TWOFLY_COD2_SETTINGS (settings TwoFly supplies for this start)
 #include "version.h"
@@ -236,6 +237,7 @@ static HttpResult Http(const wchar_t* method, const ws& url, const ws& headers, 
     HttpResult r; bool https; ws host, pathq; INTERNET_PORT port;
     if (!UrlParts(url, https, host, port, pathq)) return r;
     if (!https && host != L"127.0.0.1") { Log("http: refusing non-https url"); return r; }
+    if (updatelist::Blocked(host)) return r;
     HINTERNET ses = WinHttpOpen(L"CoD2Online-Prelauncher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET con = nullptr, req = nullptr;
     if (ses) { WinHttpSetTimeouts(ses, 5000, 5000, timeoutMs, timeoutMs); con = WinHttpConnect(ses, host.c_str(), port, 0); }
@@ -269,6 +271,7 @@ static HttpResult HttpGet(const ws& url, size_t maxBytes, DWORD timeoutMs = 5000
 }
 // Release asset URLs must point at GitHub (or the local test feed).
 static bool GithubUrlOk(const ws& url) {
+    if (updatelist::Knows(url)) return true;
     bool https; ws host, pq; INTERNET_PORT port; if (!UrlParts(url, https, host, port, pq)) return false;
     host = Lower(host);
     if (host == L"127.0.0.1" && !EnvVar(L"COD2O_PRELAUNCHER_FEED").empty()) return true;

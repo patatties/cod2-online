@@ -5,6 +5,7 @@
 // download the small "mod package" (our files only), verify SHA-256 of the package and of every file against the manifest,
 // stage it in Documents\My Games\CoD2-Online\cache\mod\.stage-*, rename it atomically to mod\<version>\ and prune old versions.
 // The newest valid mod\<version>\ is overlaid onto the run dir (cache\<payload id>) after the payload is extracted.
+// First from the signed update list and the files next to it (updatelist.h), from GitHub when that does not work.
 // Every failure (offline, timeout, bad hash, ...) is logged and ignored: the game always starts with what is there.
 #pragma once
 #include <winhttp.h>
@@ -16,6 +17,7 @@ static const DWORD kCheckBudgetMs = 9000;      // whole "ask the API + fetch man
 static const DWORD kDownloadBudgetMs = 120000; // package download
 
 #include "json_ver.h"   // Json, JParse, ParseVer/VerCmp/VerStr/VerNewer
+#include "updatelist.h" // the signed update list: asked first, GitHub second
 #include "busyfile.h"   // busyfile::Retry: renames/replaces that a sync or scan client blocks for a moment are tried again
 
 // Test aid (tests\run_background_test.ps1 -Mode update): COD2O_TEST_BUSY_MS=<ms> keeps `path` open without FILE_SHARE_DELETE
@@ -42,6 +44,7 @@ static bool HttpGet(const ws& url, size_t maxBytes, DWORD budgetMs, bool progres
     bool https; ws host, pathq; INTERNET_PORT port;
     if (!UrlParts(url, https, host, port, pathq)) return false;
     if (!https && host != L"127.0.0.1") { Log("update: refusing non-https url"); return false; }
+    if (updatelist::Blocked(host)) return false;
     DWORD t0 = GetTickCount(); bool ok = false;
     HINTERNET ses = WinHttpOpen(L"CoD2Online-Launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET con = nullptr, req = nullptr;
@@ -71,6 +74,20 @@ static bool HttpGet(const ws& url, size_t maxBytes, DWORD budgetMs, bool progres
     if (con) WinHttpCloseHandle(con);
     if (ses) WinHttpCloseHandle(ses);
     return ok;
+}
+
+// ------------------------------------------------------------------ the update list first, then GitHub (updatelist.h)
+static ws LocalRoot();   // prelaunch.h: Documents\My Games\CoD2-Online\cache
+static updatelist::GetFn Getter(DWORD budgetMs, bool progress, DWORD& status) {
+    return [budgetMs, progress, &status](const ws& url, size_t maxBytes, std::string& body) { return HttpGet(url, maxBytes, budgetMs, progress, body, status); };
+}
+// The latest release (tag: that one) in the form of GitHub's API; `api` is where GitHub is asked.
+static bool GetFeed(const ws& api, const std::string& tag, std::string& body, DWORD& status) {
+    return updatelist::Feed(LocalRoot(), false, tag, Getter(kCheckBudgetMs, false, status), Log,
+                            [&](std::string& b) { return HttpGet(api, 1 << 20, kCheckBudgetMs, false, b, status); }, body);
+}
+static bool GetAsset(const ws& url, size_t maxBytes, DWORD budgetMs, bool progress, std::string& body, DWORD& status) {
+    return updatelist::Get(url, maxBytes, Getter(budgetMs, progress, status), Log, body);
 }
 
 // ------------------------------------------------------------------ manifest / package
@@ -210,6 +227,7 @@ static void ApplyOverlay(const ModDir& m, const ws& root) {
 static bool AssetUrlOk(const ws& url, const ws& testHost) {
     bool https; ws host, pq; INTERNET_PORT port; if (!UrlParts(url, https, host, port, pq)) return false;
     host = Lower(host);
+    if (updatelist::Knows(url)) return true;
     if (!testHost.empty()) return host == testHost;
     auto ends = [&](const wchar_t* suf) { size_t n = wcslen(suf); return host.size() > n && host.compare(host.size() - n, n, suf) == 0; };
     return https && (host == L"github.com" || ends(L".github.com") || ends(L".githubusercontent.com"));
@@ -225,7 +243,7 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
     ws mu = assetUrl("manifest.json"); if (mu.empty()) { Log("update: manifest.json asset missing"); return false; }
     std::string mtext; DWORD st = 0;
     DWORD left = kCheckBudgetMs > GetTickCount() - t0 ? kCheckBudgetMs - (GetTickCount() - t0) : 1;
-    if (!HttpGet(mu, 256 << 10, left, false, mtext, st)) { Log("update: manifest download failed (http %lu)", st); return false; }
+    if (!GetAsset(mu, 256 << 10, left, false, mtext, st)) { Log("update: manifest download failed (http %lu)", st); return false; }
     ModDir m; if (!ParseManifest(mtext, m)) { Log("update: manifest invalid"); return false; }
     std::vector<int> tagv; ParseVer(api.Str("tag_name"), tagv);
     if (VerStr(tagv) != m.ver) { Log("update: manifest version %s != tag %s", m.ver.c_str(), api.Str("tag_name").c_str()); return false; }
@@ -241,7 +259,7 @@ static bool InstallRelease(const Json& api, const ws& modRoot, const std::string
     bool ok = false; std::string pkg;
     do {
         Log("update: downloading %s (%llu bytes)", m.pkg.c_str(), (unsigned long long)m.pkgSize);
-        if (!HttpGet(pu, (size_t)m.pkgSize + 1, kDownloadBudgetMs, true, pkg, st) || pkg.size() != m.pkgSize) { Log("update: package download failed (http %lu, %zu bytes)", st, pkg.size()); break; }
+        if (!GetAsset(pu, (size_t)m.pkgSize + 1, kDownloadBudgetMs, true, pkg, st) || pkg.size() != m.pkgSize) { Log("update: package download failed (http %lu, %zu bytes)", st, pkg.size()); break; }
         uint8_t d[32]; Sha256Buf(pkg.data(), pkg.size(), d);
         if (Hex(d, 32) != m.pkgSha) { Log("update: package SHA-256 mismatch, rejected"); break; }
         std::vector<std::pair<std::string, std::string>> ents;
@@ -292,7 +310,7 @@ static bool PinnedVersion(const ws& modRoot, const std::string& baseVer, const s
     if (mtx && WaitForSingleObject(mtx, 15000) == WAIT_TIMEOUT) { CloseHandle(mtx); mtx = nullptr; }
     bool ok = false; std::string body; DWORD st = 0; Json j;
     if (FindInstalled(modRoot, baseVer, active, false, pin)) ok = true;
-    else if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st) || !JParse(body, j) || j.t != 5) Log("update: release v%s not available (http %lu)", pin.c_str(), st);
+    else if (!GetFeed(api, "v" + pin, body, st) || !JParse(body, j) || j.t != 5) Log("update: release v%s not available (http %lu)", pin.c_str(), st);
     else {
         ModDir nd;
         if (InstallRelease(j, modRoot, baseVer, testHost, wantUi, GetTickCount(), nd)) Log("update: installed pinned mod %s", nd.ver.c_str());
@@ -316,7 +334,7 @@ static bool UpdateCheck(const ws& modRoot, const std::string& baseVer, bool want
     bool installed = FindInstalled(modRoot, baseVer, active, true);   // re-read under the lock (another launcher may have finished), and prune
     DWORD t0 = GetTickCount(); std::string body; DWORD st = 0;
     std::string cur = installed ? active.ver : baseVer;
-    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st)) { Log("update: feed unavailable (http %lu), using mod %s", st, cur.c_str()); if (failed) *failed = true; }
+    if (!GetFeed(api, "", body, st)) { Log("update: feed unavailable (http %lu), using mod %s", st, cur.c_str()); if (failed) *failed = true; }
     else {
         Json j; std::vector<int> v;
         if (!JParse(body, j) || j.t != 5 || !ParseVer(j.Str("tag_name"), v)) { Log("update: feed unreadable"); if (failed) *failed = true; }

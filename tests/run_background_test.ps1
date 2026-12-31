@@ -1156,6 +1156,94 @@ if (Want "update") {
         Check ($b.Res -eq "exit:0" -and (Test-Path "$ut\work-busy-uo\mod\0.6.0\.manifest.json") -and (Test-Path "$ut\busy-local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe")) "--update-only with both staged folders held for 600 ms: exit 0, mod 0.6.0 and prelauncher 9.0.0 installed"
         Check ($b.Log -match "update: rename \.stage-0\.6\.0-\d+ -> 0\.6\.0: done at try \d+" -and $b.Log -match "prelauncher: rename \.stage-\d+ -> 9\.0\.0: done at try \d+") "--update-only: both renames were retried until they worked"
         Remove-Item $sup -Recurse -Force -ErrorAction SilentlyContinue
+
+        # (13) the signed update list (launcher\updatelist.h): asked first, GitHub second, else the game starts with what is there.
+        # Everything through --update-only (mod, launcher and prelauncher) with a key made here; "GitHub" is a scenario of the feed.
+        Write-Host "== update: the signed update list"
+        $ec = New-Object Security.Cryptography.ECDsaCng 256; $other = New-Object Security.Cryptography.ECDsaCng 256
+        function Hex($b) { -join ($b | ForEach-Object { $_.ToString("x2") }) }
+        $pub = Hex ($ec.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)[8..71])
+        function Get-Signed($json, $key = $ec) {
+            $h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($json))
+            return "updates 1 " + (Hex $key.SignHash($h)) + "`n" + $json
+        }
+        function New-List($name, $from, $ver, $serial, $checked = [DateTime]::UtcNow) {   # scenario $name\u: the release of scenario $from
+            $d = "$feed\$name\u"; $rd = "$d\r\cod2-online\$ver"; New-Item -ItemType Directory -Force $rd | Out-Null
+            Copy-Item "$feed\$from\files\*" $rd
+            $as = @(Get-ChildItem $rd -File | ForEach-Object { '{"name":"' + $_.Name + '","size":' + $_.Length + ',"sha256":"' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() + '"}' }) -join ","
+            $json = '{"format":1,"serial":' + $serial + ',"repos":{"cod2-online":{"latest":"' + $ver + '","checked":"' + $checked.ToString("yyyy-MM-ddTHH:mm:ssZ") + '","more":false,"releases":[' +
+                '{"version":"' + $ver + '","tag":"v' + $ver + '","time":"2026-12-30T10:00:00Z","notes":"Notes \"quoted\"\n- one","assets":[' + $as + ']}]}}}'
+            [IO.File]::WriteAllText("$d\list.json", (Get-Signed $json)); return $json
+        }
+        function Start-Listed($name, $list, $github, $exe = $upack) {   # $name: its own folders, kept between the starts of one case
+            $llog = Join-Path $ut "list.log"; Remove-Item $llog, "$feed\requests.log" -Force -ErrorAction SilentlyContinue
+            $script:lmod = Join-Path $ut "list-$name\mod"; $script:lloc = Join-Path $ut "list-$name-local"
+            if (Test-Path "$script:lloc\updates-list.json") { (Get-Item "$script:lloc\updates-list.json").LastWriteTime = (Get-Date).AddMinutes(-5) }
+            $e = @{ COD2ONLINE_HOME = (Join-Path $ut "list-$name-home"); COD2O_LOCAL_ROOT = $script:lloc; COD2O_LAUNCHER_LOG = $llog; COD2O_TEST_UPDATES_KEY = $pub
+                    COD2O_TEST_UPDATES = $(if ($list) { "http://127.0.0.1:$port/$list/u/" } else { "http://127.0.0.1:$closed/u/" })
+                    COD2O_TEST_UPDATE_URL = $(if ($github) { "http://127.0.0.1:$port/$github/api" } else { "http://127.0.0.1:$closed/x/api" })
+                    COD2O_TEST_UPDATES_GITHUB = $(if ($github) { "http://127.0.0.1:$port/$github/files/" } else { "http://127.0.0.1:$closed/x/" }) }
+            $r = Invoke-Hidden $exe "--update-only --no-ui --cache-dir `"$ut\list-$name\cache`" --game-dir `"$ufake`"" (Split-Path $exe) $e
+            $script:lastLog = if (Test-Path $llog) { Get-Content $llog -Raw } else { "" }
+            return @{ Res = $r; Log = $script:lastLog; Mods = (@(Get-ChildItem $script:lmod -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object Name) -join ",")
+                      Pl = (Test-Path "$script:lloc\prelauncher\9.0.0\CoD2Online-Prelauncher.exe"); Asked = @(Get-Content "$feed\requests.log" -ErrorAction SilentlyContinue) }
+        }
+        function Check-L($ok, $what) { Check $ok $what; if (-not $ok) { $script:lastLog -split "`r?`n" | Where-Object { $_ } | ForEach-Object { Write-Host "  | $_" } } }
+
+        $good = New-List "l1" "uopl" "0.6.0" 7
+        $l = Start-Listed "a" "l1" ""
+        Check-L ($l.Res -eq "exit:0" -and $l.Mods -eq "0.6.0" -and $l.Pl) "only the list (GitHub gone): mod 0.6.0 and prelauncher 9.0.0 installed"
+        Check-L (@($l.Asked | Where-Object { $_ -like "*/list.json" }).Count -eq 1 -and @($l.Asked | Where-Object { $_ -like "*/api" }).Count -eq 0) "one question for the list, none to GitHub: $($l.Asked -join ' ')"
+        New-List "l1b" "uopl" "0.6.0" 8 | Out-Null
+        $l = Start-Listed "a" "l1b" "v050"
+        Check-L ($l.Res -eq "exit:0" -and $l.Mods -eq "0.6.0" -and @($l.Asked | Where-Object { $_ -like "*.pkg" -or $_ -like "*.exe" -or $_ -like "*/api" }).Count -eq 0) "nothing new: nothing downloaded, GitHub not asked"
+        $l = Start-Listed "b" "" "uopl"
+        Check-L ($l.Res -eq "exit:0" -and $l.Mods -eq "0.6.0" -and $l.Pl) "only GitHub (no answer for the list): updated as before"
+        $l = Start-Listed "c" "" ""
+        Check-L ($l.Res -eq "exit:1" -and $l.Mods -eq "" -and -not $l.Pl) "neither: exit 1, nothing installed"
+        $e = @{ COD2O_LOCAL_ROOT = (Join-Path $ut "list-n-local"); COD2O_TEST_UPDATES = "http://127.0.0.1:$closed/u/"; COD2O_TEST_UPDATES_KEY = $pub; COD2O_TEST_UPDATE_URL = "http://127.0.0.1:$closed/x/api" }
+        $r = Invoke-Hidden $upack "--no-ui --steam --cache-dir `"$ut\list-n\cache`" --game-dir `"$ufake`"" $ut $e
+        Check ($r -eq "exit:7") "neither: a normal start still starts the game"
+
+        # lists that do not count: GitHub (0.5.0) is asked
+        New-Item -ItemType Directory -Force "$feed\l2\u" | Out-Null; Copy-Item "$feed\l1\u\r" "$feed\l2\u\r" -Recurse
+        foreach ($b in @(@("signed by another key", (Get-Signed $good $other), "its signature is wrong"), @("changed after signing", ((Get-Signed $good) -replace '"latest":"0\.6\.0"', '"latest":"0.6.1"'), "its signature is wrong"),
+                         @("without a signature", $good, "this is not a list"), @("signed but cut off", (Get-Signed $good.Substring(0, 300)), "it cannot be read"))) {
+            [IO.File]::WriteAllText("$feed\l2\u\list.json", $b[1]); Remove-Item (Join-Path $ut "list-d*") -Recurse -Force -ErrorAction SilentlyContinue
+            $l = Start-Listed "d" "l2" "v050"
+            Check-L ($l.Res -eq "exit:0" -and $l.Mods -eq "0.5.0" -and $l.Log -match "the list is not used: $($b[2])") "a list $($b[0]): not used, GitHub's 0.5.0 installed"
+        }
+        [IO.File]::WriteAllText("$feed\l2\u\list.json", (Get-Signed $good)); Set-Content "$feed\l2\u\list.json.half" "x"
+        $l = Start-Listed "e" "l2" "v050"
+        Check-L ($l.Mods -eq "0.5.0" -and $l.Log -match "updates: no list") "half a list: GitHub's 0.5.0 installed"
+        New-List "l3" "uopl" "0.6.0" 6 | Out-Null
+        $l = Start-Listed "a" "l3" "v050"
+        Check-L ($l.Log -match "serial 6 is older than 8" -and @($l.Asked | Where-Object { $_ -like "v050/api" }).Count -ge 1 -and $l.Mods -eq "0.6.0") "a list with a lower serial: not used, GitHub asked, nothing goes back"
+
+        # files that are not right at the address of the list
+        foreach ($how in "damaged", "half", "missing") {
+            foreach ($gh in "uopl", "") {
+                $n = "f-$how$gh"; New-List $n "uopl" "0.6.0" 3 | Out-Null
+                foreach ($f in @(Get-ChildItem "$feed\$n\u\r\cod2-online\0.6.0" -File | Where-Object { $_.Name -match "\.(pkg|exe)$" })) {
+                    if ($how -eq "damaged") { Edit-Bytes $f.FullName 5 } elseif ($how -eq "half") { Set-Content "$($f.FullName).half" "x" } else { Remove-Item $f.FullName }
+                }
+                $l = Start-Listed $n $n $gh
+                if ($gh) { Check-L ($l.Res -eq "exit:0" -and $l.Mods -eq "0.6.0" -and $l.Pl -and $l.Log -match "GitHub is next") "files $($how): fetched from GitHub instead" }
+                else { Check-L ($l.Res -eq "exit:1" -and $l.Mods -eq "" -and -not $l.Pl) "files $how and no GitHub: exit 1, nothing installed" }
+            }
+        }
+        # a release that is on GitHub only
+        New-List "l4" "v040" "0.4.0" 3 ([DateTime]::UtcNow.AddHours(-1)) | Out-Null; New-List "l5" "v040" "0.4.0" 4 ([DateTime]::UtcNow.AddHours(-25)) | Out-Null
+        $l = Start-Listed "g" "l4" "v050"; Check-L ($l.Mods -eq "0.4.0" -and @($l.Asked | Where-Object { $_ -like "*/api" }).Count -eq 0) "list compared with GitHub an hour ago: GitHub not asked"
+        $l = Start-Listed "g" "l5" "v050"; Check-L ($l.Mods -eq "0.4.0,0.5.0" -and $l.Log -match "GitHub has 0\.5\.0, the list 0\.4\.0: GitHub counts") "compared more than a day ago: GitHub's newer 0.5.0 installed"
+        $l = Start-Listed "h" "l5" ""; Check-L ($l.Res -eq "exit:0" -and $l.Mods -eq "0.4.0") "compared more than a day ago and no GitHub: the list counts"
+        # the launcher itself, from the list with GitHub gone
+        New-List "l6" "selfup" "0.1.0" 3 | Out-Null
+        $sup = Join-Path $ut "list-selfup"; New-Item -ItemType Directory -Force $sup | Out-Null
+        $sexe = Join-Path $sup "CoD2Online.exe"; Copy-Item $upack $sexe; Copy-Item ($upack -replace "exe$", "dat") (Join-Path $sup "CoD2Online.dat"); $len0 = (Get-Item $sexe).Length
+        $l = Start-Listed "s" "l6" "" $sexe
+        Check-L ($l.Res -eq "exit:0" -and (Get-Item $sexe).Length -eq $len0 + 4096 -and ([regex]::Matches($l.Log, "launcher: updated ")).Count -eq 1) "the launcher updates itself from the list with GitHub gone"
+        Remove-Item $sup -Recurse -Force -ErrorAction SilentlyContinue
         Check (@(Get-NewFiles $fakeBefore (Get-Snapshot $ufake)).Count -eq 0) "fake Steam folder unchanged"
     } finally {
         Set-Content "$feed\stop" "x"
@@ -1204,6 +1292,20 @@ if (Want "prelauncher") {
         Check ($body -notmatch "geheim" -and $body -notmatch "@everyone" -and $body -match '"allowed_mentions":\{"parse":\[\]\}') "Discord upload: passwords blanked, no mentions"
         Check ($body -notmatch [regex]::Escape($env:USERPROFILE)) "Discord upload: user profile path replaced"
         Check (Test-Path "$plhome\logs") "state lives in the home folder (Documents\My Games\CoD2-Online in real use)"
+        # the same from the signed update list (launcher\updatelist.h) while GitHub is gone
+        $ec = New-Object Security.Cryptography.ECDsaCng 256; $toHex = { param($b) -join ($b | ForEach-Object { $_.ToString("x2") }) }
+        $rd = "$feed\pl\u\r\cod2-online\0.9.0"; New-Item -ItemType Directory -Force $rd | Out-Null; Copy-Item "$feed\pl\files\*" $rd
+        $as = @(Get-ChildItem $rd -File | ForEach-Object { '{"name":"' + $_.Name + '","size":' + $_.Length + ',"sha256":"' + (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() + '"}' }) -join ","
+        $json = '{"format":1,"serial":2,"repos":{"cod2-online":{"latest":"0.9.0","checked":"' + [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") + '","more":false,"releases":[' +
+            '{"version":"0.9.0","tag":"v0.9.0","time":"2026-12-11T10:00:00Z","notes":"new","assets":[' + $as + ']},{"version":"0.8.0","tag":"v0.8.0","time":"2026-12-01T10:00:00Z","notes":"old"}]}}}'
+        $sig = & $toHex $ec.SignHash([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($json)))
+        [IO.File]::WriteAllText("$feed\pl\u\list.json", "updates 1 $sig`n$json")
+        $lsOut = Join-Path $pr "selftest-list.txt"
+        $r = Invoke-Hidden $pe "--selftest --out `"$lsOut`"" $pr @{ COD2ONLINE_HOME = "$pr\list-home"; COD2O_LOCAL_ROOT = "$pr\list-local"; COD2O_PRELAUNCHER_FEED = "http://127.0.0.1:$($fport + 7)/gone"
+            COD2O_TEST_UPDATES = "http://127.0.0.1:$fport/pl/u/"; COD2O_TEST_UPDATES_KEY = (& $toHex ($ec.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)[8..71])) }
+        $txt = if (Test-Path $lsOut) { Get-Content $lsOut -Raw } else { "" }
+        $txt -split "`r?`n" | Where-Object { $_ -match "release list|self-update" } | ForEach-Object { Write-Host "  | $_" }
+        Check ((Test-Path "$pr\list-local\prelauncher\9.0.0\CoD2Online-Prelauncher.exe") -and $txt -match "release list" -and $txt -notmatch "FAIL[^\r\n]*(release list|self-update)") "release list and self-update from the signed update list with GitHub gone"
         # hand-over: the original exe starts the newest installed copy (9.0.0) with --origin, waits until that copy is up
         # (WaitForInputIdle) and exits. Invoke-Hidden's job (kill-on-close) then ends the 9.0.0 copy too, so the proof is
         # the copy's own start line in the shared log, written before the original exits.

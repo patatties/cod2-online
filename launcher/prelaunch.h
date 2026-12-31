@@ -56,14 +56,14 @@ static ws DownloadPrelauncher(const ws& root, bool wantUi, const std::string& ha
     ws api = W(kApiUrl), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");
     if (!t.empty()) { api = t; bool h; ws pq; INTERNET_PORT po; UrlParts(t, h, testHost, po, pq); testHost = Lower(testHost); }
     std::string body; DWORD st = 0; Json j;
-    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st) || !JParse(body, j) || j.t != 5) { Log("prelauncher: release feed unavailable (http %lu)", st); *failed = true; return ws(); }
+    if (!GetFeed(api, "", body, st) || !JParse(body, j) || j.t != 5) { Log("prelauncher: release feed unavailable (http %lu)", st); *failed = true; return ws(); }
     const Json* assets = j.Get("assets"); if (!assets || assets->t != 4) { *failed = true; return ws(); }
     auto assetUrl = [&](const std::string& name) -> ws {
         for (auto& a : assets->a) if (a.Str("name") == name) { ws u = W(a.Str("browser_download_url")); if (AssetUrlOk(u, testHost)) return u; }
         return ws();
     };
     ws mu = assetUrl("manifest.json"); std::string mtext;
-    if (mu.empty() || !HttpGet(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("prelauncher: manifest unavailable (http %lu)", st); *failed = true; return ws(); }
+    if (mu.empty() || !GetAsset(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("prelauncher: manifest unavailable (http %lu)", st); *failed = true; return ws(); }
     Json m; if (!JParse(mtext, m) || m.t != 5) { *failed = true; return ws(); }
     const Json* p = m.Get("prelauncher"); if (!p || p->t != 5) { Log("prelauncher: the latest release has no prelauncher"); return ws(); }
     std::vector<int> v; std::string file = p->Str("file"), sha = p->Str("sha256"); const Json* sz = p->Get("size");
@@ -73,7 +73,7 @@ static ws DownloadPrelauncher(const ws& root, bool wantUi, const std::string& ha
     ws eu = assetUrl(file); if (eu.empty()) { Log("prelauncher: asset %s missing", file.c_str()); *failed = true; return ws(); }
     Ui ui; if (wantUi) { g_prog.done = 0; g_prog.total = (long long)sz->n; g_prog.SetStatus(L"Getting the CoD2 Online prelauncher " + W(ver) + L" ..."); ui.Start(); }
     Log("prelauncher: downloading %s (%lld bytes)", ver.c_str(), (long long)sz->n);
-    bool got = HttpGet(eu, (size_t)sz->n + 1, 60000, true, data, st);
+    bool got = GetAsset(eu, (size_t)sz->n + 1, 60000, true, data, st);
     ui.Stop(); bool cancelled = g_prog.cancel; g_prog.cancel = false; g_prog.done = 0; g_prog.total = 0;
     uint8_t d[32]; if (got) Sha256Buf(data.data(), data.size(), d);
     if (!got || data.size() != (size_t)sz->n || Hex(d, 32) != sha) { Log("prelauncher: download failed or hash mismatch (http %lu, %zu bytes%s)", st, data.size(), cancelled ? ", cancelled" : ""); *failed = true; return ws(); }

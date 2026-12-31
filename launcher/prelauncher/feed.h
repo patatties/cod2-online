@@ -1,4 +1,4 @@
-// CoD2 Online prelauncher: versions. Release list from the public GitHub feed, info about CoD2Online.exe
+// CoD2 Online prelauncher: versions. Release list from the signed update list or the public GitHub feed, info about CoD2Online.exe
 // (launcher version, the mod version inside it, installed mod updates) and the prelauncher's own self-update.
 #pragma once
 #include "common.h"
@@ -12,11 +12,18 @@ struct Release { std::string ver, tag, date, notes; bool pre = false; std::vecto
 
 static ws FeedUrl() { ws t = EnvVar(L"COD2O_PRELAUNCHER_FEED"); return t.empty() ? ws(kReleasesUrl) : t; }
 
+static updatelist::GetFn Getter(DWORD timeoutMs, HttpResult& last) {
+    return [timeoutMs, &last](const ws& url, size_t maxBytes, std::string& body) { last = HttpGet(url, maxBytes, timeoutMs); body = last.body; return last.ok && last.status == 200; };
+}
+static bool GetAsset(const ws& url, size_t maxBytes, HttpResult& r, DWORD timeoutMs = 5000) {
+    std::string body; bool ok = updatelist::Get(url, maxBytes, Getter(timeoutMs, r), Log, body); r.body = body; return ok;
+}
 // Newest first. Drafts never show up in the public API; pre-releases are listed but never used for auto-update.
 static bool FetchReleases(std::vector<Release>& out, std::string& err) {
-    HttpResult r = HttpGet(FeedUrl(), 4 << 20, 6000);
-    if (!r.ok || r.status != 200) { err = r.ok ? Fmt("GitHub answered %lu", r.status) : "could not reach GitHub"; return false; }
-    Json j; if (!JParse(r.body, j) || j.t != 4) { err = "unreadable answer from GitHub"; return false; }
+    HttpResult r; std::string body; updatelist::S() = updatelist::State();   // asked again at every refresh
+    bool got = updatelist::Feed(g_localRoot, true, "", Getter(6000, r), Log, [&](std::string& b) { return Getter(6000, r)(FeedUrl(), 4 << 20, b); }, body);
+    if (!got) { err = r.ok ? Fmt("GitHub answered %lu", r.status) : "could not reach GitHub"; return false; }
+    Json j; if (!JParse(body, j) || j.t != 4) { err = "unreadable answer from GitHub"; return false; }
     for (auto& e : j.a) {
         Release rel; std::vector<int> v;
         rel.tag = e.Str("tag_name"); if (!ParseVer(rel.tag, v)) continue;
@@ -122,7 +129,7 @@ static bool SelfUpdate(const std::vector<Release>& rels, std::string& newVer) {
     const Release* latest = nullptr; for (auto& r : rels) if (!r.pre) { latest = &r; break; }
     if (!latest) return false;
     const Asset* ma = FindAsset(*latest, "manifest.json"); if (!ma || !GithubUrlOk(ma->url)) return false;
-    HttpResult m = HttpGet(ma->url, 256 << 10); if (!m.ok || m.status != 200) { Log("self-update: manifest download failed (%lu)", m.status); return false; }
+    HttpResult m; if (!GetAsset(ma->url, 256 << 10, m)) { Log("self-update: manifest download failed (%lu)", m.status); return false; }
     Json j; if (!JParse(m.body, j) || j.t != 5) return false;
     const Json* p = j.Get("prelauncher"); if (!p || p->t != 5) return false;
     std::vector<int> v; if (!ParseVer(p->Str("version"), v)) return false;
@@ -134,8 +141,8 @@ static bool SelfUpdate(const std::vector<Release>& rels, std::string& newVer) {
     if (InstalledPrelauncherOk(dir, ver)) { newVer = ver; return true; }
     const Asset* ea = FindAsset(*latest, file); if (!ea || !GithubUrlOk(ea->url)) { Log("self-update: asset %s missing", file.c_str()); return false; }
     Log("self-update: downloading prelauncher %s", ver.c_str());
-    HttpResult d = HttpGet(ea->url, (size_t)sz->n + 1, 30000);
-    if (!d.ok || d.status != 200 || d.body.size() != (uint64_t)sz->n || Sha256Hex(d.body) != sha) { Log("self-update: download failed or hash mismatch (http %lu, %zu bytes)", d.status, d.body.size()); return false; }
+    HttpResult d; bool got = GetAsset(ea->url, (size_t)sz->n + 1, d, 30000);
+    if (!got || d.body.size() != (uint64_t)sz->n || Sha256Hex(d.body) != sha) { Log("self-update: download failed or hash mismatch (http %lu, %zu bytes)", d.status, d.body.size()); return false; }
     ws stage = PrelauncherRoot() + L"\\.stage-" + std::to_wstring(GetCurrentProcessId());
     RemoveTree(stage); MkDirs(stage);
     bool ok = WriteWhole(stage + L"\\" + kPrelauncherExe, d.body.data(), d.body.size()) && WriteWhole(stage + L"\\.sha256", sha.data(), sha.size());

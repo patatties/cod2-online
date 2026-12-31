@@ -87,14 +87,14 @@ static bool LauncherSelfUpdate(const Payload& p, bool wantUi, DWORD& exitCode, b
     ws api = W(kApiUrl), testHost; ws t = EnvVar(L"COD2O_TEST_UPDATE_URL");
     if (!t.empty()) { api = t; bool hs; ws pq; INTERNET_PORT po; UrlParts(t, hs, testHost, po, pq); testHost = Lower(testHost); }
     std::string body; DWORD st = 0; Json j;
-    if (!HttpGet(api, 1 << 20, kCheckBudgetMs, false, body, st) || !JParse(body, j) || j.t != 5) { Log("launcher: release feed unavailable (http %lu)", st); *failed = true; return false; }
+    if (!GetFeed(api, "", body, st) || !JParse(body, j) || j.t != 5) { Log("launcher: release feed unavailable (http %lu)", st); *failed = true; return false; }
     const Json* assets = j.Get("assets"); if (!assets || assets->t != 4) { *failed = true; return false; }
     auto assetUrl = [&](const std::string& name) -> ws {
         for (auto& a : assets->a) if (a.Str("name") == name) { ws u = W(a.Str("browser_download_url")); if (AssetUrlOk(u, testHost)) return u; }
         return ws();
     };
     ws mu = assetUrl("manifest.json"); std::string mtext;
-    if (mu.empty() || !HttpGet(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("launcher: manifest unavailable (http %lu)", st); *failed = true; return false; }
+    if (mu.empty() || !GetAsset(mu, 256 << 10, kCheckBudgetMs, false, mtext, st)) { Log("launcher: manifest unavailable (http %lu)", st); *failed = true; return false; }
     Json m; if (!JParse(mtext, m) || m.t != 5) { *failed = true; return false; }
     const Json* l = m.Get("launcher"); if (!l || l->t != 5) { Log("launcher: release has no launcher entry"); return false; }
     std::vector<int> v; std::string file = l->Str("file"), sha = l->Str("sha256"); const Json* sz = l->Get("size");
@@ -105,7 +105,7 @@ static bool LauncherSelfUpdate(const Payload& p, bool wantUi, DWORD& exitCode, b
 
     if (p.inExe) { Log("launcher: update %s skipped: the files next to the exe cannot be written", ver.c_str()); *failed = true; return false; }
     Ui ui; if (wantUi) { g_prog.done = 0; g_prog.total = (long long)sz->n; g_prog.SetStatus(ws(L"Updating CoD2 Online launcher ") + LAUNCHER_VERSION_W + L" -> " + W(ver) + L" ..."); ui.Start(); }
-    std::string stub; bool okDl = HttpGet(eu, (size_t)sz->n + 1, 60000, true, stub, st);
+    std::string stub; bool okDl = GetAsset(eu, (size_t)sz->n + 1, 60000, true, stub, st);
     uint8_t d[32]; if (okDl) Sha256Buf(stub.data(), stub.size(), d);
     if (!okDl || stub.size() != (size_t)sz->n || Hex(d, 32) != sha || stub.compare(0, 2, "MZ") != 0) {
         ui.Stop(); g_prog.cancel = false; Log("launcher: download failed or hash mismatch (http %lu, %zu bytes)", st, stub.size()); *failed = true; return false;

@@ -201,6 +201,8 @@ gfx_d3d_mp_x86_s.dll (preferred base 0x10000000, use module base + RVA):
 | `0x001CE80C` | dvar_t* r_aspectRatio (enum auto / standard / wide 16:10 / wide 16:9) |
 | `0x001D1BF8` | IDirect3DDevice9* (testmode.cpp back-buffer screenshot) |
 | `0x000114F0` | `R_BuildPresentParms(parms @ esi, GfxWindowParms @ ebx)`: fills `D3DPRESENT_PARAMETERS` (A8R8G8B8, 1 back buffer, MSAA from r_aaSamples, DISCARD, `Windowed = !fullscreen`, D24S8, Flags 0, RefreshInHz = fullscreen ? hz : 0, `PresentationInterval` = r_swapInterval != 0 ? ONE (1) : IMMEDIATE (0x80000000)) |
+| `0x00011480` | picks the samples and the quality level of the anti-aliasing from `r_aaSamples` and the driver (the highest level); type at `0x101D4814`, level at `0x101D4818`, also used for the depth buffer of the view |
+| `0x00024DB0`, `0x000250E1`, `0x000251C0`, `0x000253C0` | choose the flags of the first Clear of the view; patched, see FIXES 53 |
 | `0x00012730` | `R_CreateDevice`: `IDirect3D9::CreateDevice` (vtable `+0x40`), adapter `0x101D1BFC`, BehaviorFlags 0x40/0x44 (`D3DCREATE_MULTITHREADED` when `r_smp_backend_allowed`), 20 retries x Sleep(100), device stored at `0x101D1BF8` |
 | `0x00012910` | R_Init part 2 (after R_CreateWindow): registers `r_smp_backend_allowed`, builds present parms, calls `R_CreateDevice`, R_SetVidInfo, R_InitRenderState |
 | `0x00013800` | `R_ResetDevice`: same present parms, `IDirect3DDevice9::Reset` (vtable `+0x40`), called from R_RecoverLostDevice `0x13960` (`TestCooperativeLevel`; on `D3DERR_DEVICENOTRESET`) |

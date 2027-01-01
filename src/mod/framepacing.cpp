@@ -41,6 +41,7 @@
 #include "mod.h"
 #include "d3dguard.h"
 #include "../core/log.h"
+#include "../core/paths.h"
 #include "../game/cod2.h"
 #include "../game/hooks.h"
 
@@ -267,11 +268,12 @@ static D3dHook g_d3dHooks[8];
 static int g_numD3dHooks = 0;
 static int g_d3dDepth = 0;
 
-static const D3dHook* findD3dHook(IDirect3D9* d3d) {
+static const D3dHook* findD3dHook(IDirect3D9* d3d, bool exact = false) {
     if (!d3d) return NULL;
     void** vt = *(void***)d3d;
     for (int i = 0; i < g_numD3dHooks; i++)
         if (g_d3dHooks[i].vtable == vt) return &g_d3dHooks[i];
+    if (exact) return NULL;
     HMODULE d3d9 = GetModuleHandleA("d3d9.dll");
     for (int i = 0; i < g_numD3dHooks && d3d9; i++) {
         HMODULE owner = NULL;
@@ -371,6 +373,88 @@ static int displayRefreshNow() {
     dev.dmSize = sizeof(dev);
     if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dev) && dev.dmDisplayFrequency > 1) return (int)dev.dmDisplayFrequency;
     return 0;
+}
+
+// Snapshot BEFORE Com_Init can create config_mp.cfg. Never infer freshness from 85/off,
+// a missing r_mode or a missing mod marker. Allow only an absent/empty players tree or
+// active.txt plus one completely empty directory (a newly named profile). No file reads.
+static bool emptyPlayers(const char* dir, bool top) {
+    char path[MAX_PATH];
+    if (_snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\*", dir) < 0) return false;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(path, &fd);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    bool active = false, profile = false, ok = true;
+    do {
+        const char* name = fd.cFileName;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!top || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) { ok = false; break; }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (profile || _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\%s", dir, name) < 0 || !emptyPlayers(path, false)) {
+                ok = false; break;
+            }
+            profile = true;
+        } else if (!_stricmp(name, "active.txt")) active = true;
+        else { ok = false; break; }
+    } while (FindNextFileA(h, &fd));
+    ok = ok && GetLastError() == ERROR_NO_MORE_FILES && active == profile;
+    FindClose(h);
+    return ok;
+}
+
+static bool cleanRoot(const char* root) {
+    if (!root || !*root) return false;
+    const char* dirs[] = { "", "\\main" };
+    const char* files[] = { "config_mp.cfg", "autoexec.cfg", "autoexec_mp.cfg", "players" };
+    for (const char* dir : dirs) {
+        char path[MAX_PATH];
+        if (_snprintf_s(path, sizeof(path), _TRUNCATE, "%s%s", root, dir) < 0) return false;
+        DWORD parent = GetFileAttributesA(path);
+        if (parent == INVALID_FILE_ATTRIBUTES) return *dir && GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (!(parent & FILE_ATTRIBUTE_DIRECTORY) || (parent & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        for (const char* file : files) {
+            if (_snprintf_s(path, sizeof(path), _TRUNCATE, "%s%s\\%s", root, dir, file) < 0) return false;
+            DWORD attr = GetFileAttributesA(path);
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                if (GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+            } else if (strcmp(file, "players") || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
+                       (attr & FILE_ATTRIBUTE_REPARSE_POINT) || !emptyPlayers(path, true)) return false;
+        }
+    }
+    return true;
+}
+
+static bool cleanWindowsStart() {
+    if (runningUnderWine() || mod_renderer::twoflyMac() || GetEnvironmentVariableA("COD2O_TEST_MACVSYNC", NULL, 0) ||
+        GetEnvironmentVariableA("TWOFLY_COD2_SETTINGS", NULL, 0)) return false;
+    // Include explicit stock values, alternate config sources and indirect commands.
+    const char* veto[] = { "com_maxfps", "r_swapinterval", "fs_homepath", "fs_basepath", "fs_cdpath", "fs_game", "exec", "vstr" };
+    for (const char* p = strchr(GetCommandLineA(), '+'); p && *p; ++p)
+        for (const char* v : veto) if (!_strnicmp(p, v, strlen(v))) return false;
+    return cleanRoot(paths::home()) && cleanRoot(paths::exeDir());
+}
+
+static bool g_freshWindows = false;
+static void windowsDefaultsOnce(const D3DPRESENT_PARAMETERS* pp) {
+    if (!g_freshWindows) return;
+    g_freshWindows = false; // no retry on vid_restart or a change in the video menu
+    if (!pp || isDedicated() || _stricmp(dvarStr("fs_homepath"), paths::home()) ||
+        _stricmp(dvarStr("fs_basepath"), paths::exeDir())) return;
+    dvar_t* swap = Dvar_FindVar("r_swapInterval");
+    dvar_t* cap = Dvar_FindVar("com_maxfps");
+    if (!swap || swap->type != 0 || swap->current.boolean || swap->latched.boolean ||
+        !cap || cap->type != 5 || cap->current.integer != 85 || cap->latched.integer != 85) return;
+    // The engine waits floor(1000 / com_maxfps) whole milliseconds. At 144 Hz a
+    // literal 144 selects 6 ms (~167 fps); 142 selects the nearer 7 ms (~143 fps).
+    // Leave sync entirely to the player. There is no frame-loop timer here.
+    int hz = !pp->Windowed && pp->FullScreen_RefreshRateInHz > 1 ? (int)pp->FullScreen_RefreshRateInHz : g_displayHz;
+    if (hz < 2 || hz > 1000) return;
+    int frameMs = (1000 + hz / 2) / hz;
+    int limit = 1000 / frameMs;
+    if (limit > hz) limit = hz;
+    Dvar_SetInt(cap, limit);
+    if (cap->current.integer == limit)
+        log_info("framepacing: fresh Windows profile: %d Hz, vsync off, com_maxfps %d", hz, limit);
 }
 
 // Vsync on: the engine's own frame cap (default 85, or a value saved in the config) must not sit below the panel's
@@ -501,7 +585,7 @@ static void logVsyncHint(HWND hwnd, BOOL windowed, UINT interval) {
                  ww, wh);
 }
 
-static void logEffective(const char* what, IDirect3DDevice9* dev, HRESULT hr) {
+static void logEffective(const char* what, IDirect3DDevice9* dev, HRESULT hr, IDirect3D9* d3d = NULL, UINT adapter = 0) {
     D3DPRESENT_PARAMETERS eff = {};
     bool haveEff = false;
     IDirect3DSwapChain9* sc = NULL;
@@ -512,6 +596,7 @@ static void logEffective(const char* what, IDirect3DDevice9* dev, HRESULT hr) {
     if (haveEff) {
         g_effInterval = eff.PresentationInterval;
         g_effWindowed = eff.Windowed;
+        if (d3d) mod_renderer::logAA(d3d, adapter, eff.MultiSampleType, eff.MultiSampleQuality);
     }
     log_info("framepacing: %s effective: hr=0x%08X Windowed=%d PresentationInterval=0x%08X (%s) SwapEffect=%d BackBuffer=%ux%u "
              "fmt=%d count=%u%s",
@@ -522,14 +607,45 @@ static void logEffective(const char* what, IDirect3DDevice9* dev, HRESULT hr) {
 }
 
 // ================================================================ hooks
-static bool hookVtableSlot(void** vt, int slot, void* hook, void** original) {
-    if (vt[slot] == hook) return true;
-    DWORD old;
-    if (!VirtualProtect(&vt[slot], sizeof(void*), PAGE_READWRITE, &old)) return false;
-    *original = vt[slot];
-    vt[slot] = hook;
-    VirtualProtect(&vt[slot], sizeof(void*), old, &old);
-    return true;
+// Installation only. A new wrapper can have its own methods, but not a single slot
+// redirected to unrelated code. For a known table only accept the saved original.
+static HMODULE ownerOf(void* address) {
+    HMODULE owner = NULL;
+    if (address) GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                    (LPCSTR)address, &owner);
+    return owner;
+}
+static void* initialSlot(void** vt, int slot) {
+    void* fn = vt[slot];
+    HMODULE owner = ownerOf(fn);
+    return owner && (owner == GetModuleHandleA("d3d9.dll") || owner == ownerOf(vt) || owner == ownerOf(vt[0])) ? fn : NULL;
+}
+
+// Reset and Present are adjacent. Check and unprotect the whole pair before writing
+// either; on contention undo only our own writes, not an overlay's replacement.
+static bool replaceSlots(void** at, void* original, void* hook, void* original2 = NULL, void* hook2 = NULL) {
+    void* saved[] = {original, original2};
+    void* target[] = {hook, hook2};
+    int count = hook2 ? 2 : 1;
+    for (int i = 0; i < count; ++i)
+        if (!saved[i] || saved[i] == target[i] || (at[i] != saved[i] && at[i] != target[i])) return false;
+    if (at[0] == hook && (!hook2 || at[1] == hook2)) return true;
+    SIZE_T size = count * sizeof(void*);
+    MEMORY_BASIC_INFORMATION region;
+    if (!VirtualQuery(at, &region, sizeof(region)) || (BYTE*)at + size > (BYTE*)region.BaseAddress + region.RegionSize) return false;
+    DWORD old, tmp;
+    if (!VirtualProtect(at, size, PAGE_READWRITE, &old)) return false;
+    bool changed[2] = {};
+    int i = 0;
+    for (; i < count; ++i) {
+        void* seen = InterlockedCompareExchangePointer(at + i, target[i], saved[i]);
+        if (seen != saved[i] && seen != target[i]) break;
+        changed[i] = seen == saved[i];
+    }
+    if (i == count && VirtualProtect(at, size, old, &tmp)) return true;
+    while (i-- > 0) if (changed[i]) InterlockedCompareExchangePointer(at + i, saved[i], target[i]);
+    if (!VirtualProtect(at, size, old, &tmp)) log_error("framepacing: cannot restore vtable protection (%lu)", GetLastError());
+    return false;
 }
 
 static void hookDevice(IDirect3DDevice9* dev);
@@ -561,9 +677,10 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     d3dguard::step("CreateDevice: which Direct3D", [&] { g_mtld3d = drawnByMtld3d(d3d); });
     d3dguard::step("CreateDevice: vsync on a Mac", [&] { macVsyncOnce(d3d); });
     d3dguard::step("CreateDevice: display log", [&] {
-        logDvars("create");
         logDisplayAndWindow(d3d, adapter, hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL));
     });
+    d3dguard::step("CreateDevice: Windows profile", [&] { windowsDefaultsOnce(pp); });
+    d3dguard::step("CreateDevice: dvar log", [] { logDvars("create"); });
     d3dguard::step("CreateDevice: vsync fix", [&] {
         adjustMaxFps();
         fixPresentParms("device create", pp);
@@ -572,7 +689,7 @@ static HRESULT STDMETHODCALLTYPE hookCreateDevice(IDirect3D9* d3d, UINT adapter,
     g_d3dDepth--;
     log_info("framepacing: CreateDevice -> hr=0x%08X", (unsigned)hr);
     d3dguard::step("CreateDevice: result log", [&] {
-        logEffective("device create", (SUCCEEDED(hr) && out) ? *out : NULL, hr);
+        logEffective("device create", (SUCCEEDED(hr) && out) ? *out : NULL, hr, d3d, adapter);
         if (SUCCEEDED(hr) && out && *out)
             logVsyncHint(hwnd ? hwnd : (pp ? pp->hDeviceWindow : NULL), g_reqWindowed, g_reqInterval);
     });
@@ -635,30 +752,35 @@ static HRESULT STDMETHODCALLTYPE hookSwapPresent(IDirect3DSwapChain9* sc, const 
 
 static void hookDevice(IDirect3DDevice9* dev) {
     void** vt = *(void***)dev;
-    if (!findDeviceHook(vt)) {
-        if (g_numDevHooks == _countof(g_devHooks)) {
-            log_error("framepacing: too many device vtables, Present not hooked");
-            return;
-        }
-        DeviceHook* h = &g_devHooks[g_numDevHooks];
-        bool ok = hookVtableSlot(vt, 17 /* Present */, (void*)hookDevicePresent, (void**)&h->present) &&
-                  hookVtableSlot(vt, 16 /* Reset */, (void*)hookReset, (void**)&h->reset);
-        if (ok) { h->vtable = vt; g_numDevHooks++; }
-        log_info("framepacing: device vtable %p hooked (Present=%s Reset=%s)", (void*)vt, ok ? "ok" : "failed", ok ? "ok" : "failed");
+    const DeviceHook* known = findDeviceHook(vt);
+    if (!known && g_numDevHooks == _countof(g_devHooks)) {
+        log_error("framepacing: too many device vtables, Present not hooked");
+        return;
     }
+    void* reset = known ? (void*)known->reset : initialSlot(vt, 16);
+    void* present = known ? (void*)known->present : initialSlot(vt, 17);
+    if (!replaceSlots(vt + 16, reset, (void*)hookReset, present, (void*)hookDevicePresent)) {
+        log_error("framepacing: device vtable %p not hooked (unexpected slot or write failed)", (void*)vt);
+        return;
+    }
+    if (!known) g_devHooks[g_numDevHooks++] = {vt, (DevicePresentFn)present, (DeviceResetFn)reset};
+    g_firstPresentLogged = false;  // log a real first Present for this device too
+    g_haveLast = false;            // do not time the gap between two devices
+    log_info("framepacing: device vtable %p hooked (Present=ok Reset=ok)", (void*)vt);
     IDirect3DSwapChain9* sc = NULL;
     if (SUCCEEDED(dev->GetSwapChain(0, &sc)) && sc) {
         void** svt = *(void***)sc;
-        if (!findSwapHook(svt) && g_numSwapHooks < _countof(g_swapHooks)) {
-            SwapHook* h = &g_swapHooks[g_numSwapHooks];
-            if (hookVtableSlot(svt, 3 /* Present */, (void*)hookSwapPresent, (void**)&h->present)) {
-                h->vtable = svt;
-                g_numSwapHooks++;
-                log_info("framepacing: swap chain vtable %p hooked (Present ok)", (void*)svt);
-            } else {
-                log_error("framepacing: swap chain Present not hooked (%lu)", GetLastError());
-            }
-        }
+        const SwapHook* chain = findSwapHook(svt);
+        void* fn = chain ? (void*)chain->present : initialSlot(svt, 3);
+        bool restored = chain && svt[3] == fn;
+        // A later wrapper (e.g. cod2o_screenshot) can still forward to our hook.
+        // Leave it alone; the next actual Present, not the slot, proves forwarding.
+        if (chain && !restored && svt[3] != (void*)hookSwapPresent) {
+            log_info("framepacing: swap chain vtable %p changed by another hook, left intact", (void*)svt);
+        } else if ((chain || g_numSwapHooks < _countof(g_swapHooks)) && replaceSlots(svt + 3, fn, (void*)hookSwapPresent)) {
+            if (!chain) g_swapHooks[g_numSwapHooks++] = {svt, (SwapPresentFn)fn};
+            log_info("framepacing: swap chain vtable %p hooked (Present ok)%s", (void*)svt, restored ? " after reload" : "");
+        } else log_error("framepacing: swap chain Present not hooked (unexpected slot, capacity or write failed)");
         sc->Release();
     }
 }
@@ -699,21 +821,21 @@ static void cmdFps() {
 bool onDirect3D(IDirect3D9* d3d) {
     if (!d3d) return false;
     void** vt = *(void***)d3d;
-    // Vtable known from an earlier Direct3DCreate9. The slot can be the original again: vid_restart reloads d3d9.dll.
-    if (findD3dHook(d3d)) return vt[16] == (void*)hookCreateDevice;
-    if (g_numD3dHooks == _countof(g_d3dHooks)) {
+    // The fallback for CALLS through copied vtables must never supply an install target.
+    const D3dHook* known = findD3dHook(d3d, true);
+    if (!known && g_numD3dHooks == _countof(g_d3dHooks)) {
         log_error("framepacing: too many IDirect3D9 vtables, CreateDevice not hooked for %p", (void*)vt);
         return false;
     }
-    D3dHook* h = &g_d3dHooks[g_numD3dHooks];
-    if (hookVtableSlot(vt, 16 /* CreateDevice */, (void*)hookCreateDevice, (void**)&h->create)) {
-        h->vtable = vt;
-        g_numD3dHooks++;
-        log_info("framepacing: CreateDevice hooked on vtable %p", (void*)vt);
-        return true;
+    void* create = known ? (void*)known->create : initialSlot(vt, 16);
+    bool restored = known && vt[16] == create;
+    if (!replaceSlots(vt + 16, create, (void*)hookCreateDevice)) {
+        log_error("framepacing: CreateDevice not hooked (unexpected slot or write failed) on %p", (void*)vt);
+        return false;
     }
-    log_error("framepacing: CreateDevice not hooked (%lu)", GetLastError());
-    return false;
+    if (!known) g_d3dHooks[g_numD3dHooks++] = {vt, (CreateDeviceFn)create};
+    log_info("framepacing: CreateDevice hooked on vtable %p%s", (void*)vt, restored ? " after reload" : "");
+    return true;
 }
 
 void setFrameObserver(void (*fn)(double frameMs, double presentMs)) { g_frameObserver = fn; }
@@ -752,6 +874,7 @@ void selfTest() {
 
 void install() {
     g_modStart = GetTickCount();
+    g_freshWindows = cleanWindowsStart();
     hooks::onClInit([] { Cmd_AddCommand("cod2o_fps", cmdFps); });
     // After Com_Init the config has been executed: a saved com_maxfps (or the 85 default) is known here.
     hooks::onComInitDone([] { adjustMaxFps(); });

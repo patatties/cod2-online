@@ -31,6 +31,7 @@ namespace mod_testmenu    { void install(); void start(); }  // COD2O_TESTMENU=1
 namespace mod_connlog     { void install(); }  // connect/load log, connect timeout, watchdog, console_mp.log (connlog.cpp)
 namespace mod_lanlist     { void install(); }  // LAN server list waits for slow (Wi-Fi) hosts, broadcast sent again (fix 46)
 struct IDirect3D9;
+namespace mod_renderer { void logAA(IDirect3D9* d3d, unsigned adapter, unsigned type, unsigned quality); }
 namespace mod_framepacing { void install(); void selfTest(); bool onDirect3D(IDirect3D9* d3d); /* true: CreateDevice is hooked on this object */
     // Bench hook (src/mod/bench.cpp): called by the Present hooks once per presented frame, after Present returned.
     // frameMs = interval since the previous Present, presentMs = wall time inside this Present. No callback registered = no overhead.

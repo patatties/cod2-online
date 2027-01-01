@@ -457,6 +457,84 @@ static uintptr_t importSlotRva(HMODULE module, const char* dll, const char* func
     return 0;
 }
 
+// ================================================================ anti-aliasing: the world is gone (FIXES 53)
+// The view starts with a Clear. With soft smoke (r_zFeather) or shadows (sc_enable) on the renderer clears only the colour
+// when the quality level of the anti-aliasing is not 0: it takes the depth of an earlier pass to be there already. That pass
+// has its own depth buffer (no samples), so the multisampled one is never cleared, nothing passes the depth test, and the
+// glow makes the empty picture white. The renderer takes the highest level the driver has: 0 on NVIDIA now, 2 at 4x on AMD.
+// The four places below test that level. Now they always take the way of level 0: clear colour, depth and stencil. The
+// samples and the level itself stay as they were.
+struct ClearBranch { uintptr_t rva; uint8_t len; uint8_t from[5], to[5]; };
+static const ClearBranch CLEAR_BRANCHES[] = {
+    {0x00024DB8, 5, {0x85, 0xC0, 0x56, 0x74, 0x2E}, {0x85, 0xC0, 0x56, 0xEB, 0x2E}},  // test eax,eax / push esi / je -> jmp
+    {0x000250E6, 4, {0x85, 0xC0, 0x74, 0x26}, {0x85, 0xC0, 0xEB, 0x26}},              // test eax,eax / je -> jmp
+    {0x000251C8, 4, {0x85, 0xC0, 0x74, 0x26}, {0x85, 0xC0, 0xEB, 0x26}},
+    {0x000253C5, 4, {0x85, 0xC0, 0x74, 0x26}, {0x85, 0xC0, 0xEB, 0x26}},
+};
+static const char* g_aaWay = "";  // for the log line of the device
+
+static void fixAntiAliasing() {
+    char t[4] = "";  // test mode only: COD2O_TEST_AAFIX=0 leaves the renderer as it was, to show the fault
+    if (mod_testmode::active() && GetEnvironmentVariableA("COD2O_TEST_AAFIX", t, sizeof(t)) == 1 && t[0] == '0') {
+        g_aaWay = "the game's own (test)";
+        return;
+    }
+    // Before R_Init, on each load (including reloads at the same address). A partial match is not a known image.
+    g_aaWay = "NOT fixed";
+    bool original = true, installed = true;
+    for (const ClearBranch& b : CLEAR_BRANCHES) {
+        original &= patch::matches(g_gfx + b.rva, b.from, b.len);
+        installed &= patch::matches(g_gfx + b.rva, b.to, b.len);
+        if (patch::dryRun()) patch::bytes("depth clear with anti-aliasing", g_gfx + b.rva, b.from, b.to, b.len);
+    }
+    if (!original && !installed) {
+        log_error("aa: NOT fixed, unexpected or mixed renderer bytes; no changes made");
+        return;
+    }
+    if (patch::dryRun()) return;
+    if (!installed) {
+        // Make every site writable before changing any code. Unwind in reverse: three sites share a page.
+        DWORD old[_countof(CLEAR_BRANCHES)];
+        size_t n = 0;
+        for (const ClearBranch& b : CLEAR_BRANCHES) {
+            if (!VirtualProtect((void*)(g_gfx + b.rva), b.len, PAGE_EXECUTE_READWRITE, &old[n])) {
+                log_error("aa: NOT fixed, VirtualProtect at +0x%X failed (%lu); no changes made", (unsigned)b.rva, GetLastError());
+                break;
+            }
+            ++n;
+        }
+        installed = n == _countof(CLEAR_BRANCHES);
+        if (installed) {
+            for (const ClearBranch& b : CLEAR_BRANCHES) memcpy((void*)(g_gfx + b.rva), b.to, b.len);
+            if (!FlushInstructionCache(GetCurrentProcess(), NULL, 0)) {
+                log_error("aa: NOT fixed, FlushInstructionCache failed (%lu); reverting", GetLastError());
+                for (const ClearBranch& b : CLEAR_BRANCHES) memcpy((void*)(g_gfx + b.rva), b.from, b.len);
+                FlushInstructionCache(GetCurrentProcess(), NULL, 0);
+                installed = false;
+            }
+        }
+        while (n) {
+            const ClearBranch& b = CLEAR_BRANCHES[--n];
+            DWORD ignored;
+            if (!VirtualProtect((void*)(g_gfx + b.rva), b.len, old[n], &ignored))
+                log_error("aa: restoring page protection at +0x%X failed (%lu)", (unsigned)b.rva, GetLastError());
+        }
+    }
+    if (installed) g_aaWay = "full clear";
+}
+
+// Called by the guarded CreateDevice result log, not per frame. Never read renderer globals for diagnostics.
+void logAA(IDirect3D9* d3d, unsigned adapter, unsigned type, unsigned quality) {
+    D3DADAPTER_IDENTIFIER9 id = {};
+    HRESULT hr = d3d->GetAdapterIdentifier(adapter, 0, &id);
+    id.Description[sizeof(id.Description) - 1] = id.Driver[sizeof(id.Driver) - 1] = 0;
+    log_info("aa: GPU \"%s\" vendor 0x%04X device 0x%04X driver %s %u.%u.%u.%u (adapter %u, hr=0x%08X), anti-aliasing %ux "
+             "quality %u, depth clear: %s",
+             id.Description, (unsigned)id.VendorId, (unsigned)id.DeviceId, id.Driver, HIWORD(id.DriverVersion.HighPart),
+             LOWORD(id.DriverVersion.HighPart), HIWORD(id.DriverVersion.LowPart), LOWORD(id.DriverVersion.LowPart), adapter,
+             (unsigned)hr, type ? type : 1u, quality, g_aaWay);
+}
+
 static void onGfxLoaded(HMODULE module) {
     g_gfx = (uintptr_t)module;
 
@@ -468,6 +546,7 @@ static void onGfxLoaded(HMODULE module) {
                 g_gfx + gfx::RVA_FN_CREATEWINDOW);
     patch::call("R_RecoverLostDevice", g_gfx + gfx::RVA_CALL_RECOVERLOST, (void*)recoverLostDevice,
                 g_gfx + gfx::RVA_FN_RECOVERLOST);
+    fixAntiAliasing();
 
     uintptr_t slot = g_gfx + gfx::RVA_IAT_DIRECT3DCREATE9;
     if (patch::dryRun()) {  // self-test on an unbound image: check the import table instead

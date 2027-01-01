@@ -479,35 +479,60 @@ static void fixAntiAliasing() {
         g_aaWay = "the game's own (test)";
         return;
     }
-    bool ok = true;
-    for (const ClearBranch& b : CLEAR_BRANCHES)
-        ok = patch::bytes("depth clear with anti-aliasing", g_gfx + b.rva, b.from, b.to, b.len) && ok;
-    g_aaWay = ok ? "full clear" : "NOT fixed, the renderer has other bytes";  // patch::bytes logs which place
+    // Before R_Init, on each load (including reloads at the same address). A partial match is not a known image.
+    g_aaWay = "NOT fixed";
+    bool original = true, installed = true;
+    for (const ClearBranch& b : CLEAR_BRANCHES) {
+        original &= patch::matches(g_gfx + b.rva, b.from, b.len);
+        installed &= patch::matches(g_gfx + b.rva, b.to, b.len);
+        if (patch::dryRun()) patch::bytes("depth clear with anti-aliasing", g_gfx + b.rva, b.from, b.to, b.len);
+    }
+    if (!original && !installed) {
+        log_error("aa: NOT fixed, unexpected or mixed renderer bytes; no changes made");
+        return;
+    }
+    if (patch::dryRun()) return;
+    if (!installed) {
+        // Make every site writable before changing any code. Unwind in reverse: three sites share a page.
+        DWORD old[_countof(CLEAR_BRANCHES)];
+        size_t n = 0;
+        for (const ClearBranch& b : CLEAR_BRANCHES) {
+            if (!VirtualProtect((void*)(g_gfx + b.rva), b.len, PAGE_EXECUTE_READWRITE, &old[n])) {
+                log_error("aa: NOT fixed, VirtualProtect at +0x%X failed (%lu); no changes made", (unsigned)b.rva, GetLastError());
+                break;
+            }
+            ++n;
+        }
+        installed = n == _countof(CLEAR_BRANCHES);
+        if (installed) {
+            for (const ClearBranch& b : CLEAR_BRANCHES) memcpy((void*)(g_gfx + b.rva), b.to, b.len);
+            if (!FlushInstructionCache(GetCurrentProcess(), NULL, 0)) {
+                log_error("aa: NOT fixed, FlushInstructionCache failed (%lu); reverting", GetLastError());
+                for (const ClearBranch& b : CLEAR_BRANCHES) memcpy((void*)(g_gfx + b.rva), b.from, b.len);
+                FlushInstructionCache(GetCurrentProcess(), NULL, 0);
+                installed = false;
+            }
+        }
+        while (n) {
+            const ClearBranch& b = CLEAR_BRANCHES[--n];
+            DWORD ignored;
+            if (!VirtualProtect((void*)(g_gfx + b.rva), b.len, old[n], &ignored))
+                log_error("aa: restoring page protection at +0x%X failed (%lu)", (unsigned)b.rva, GetLastError());
+        }
+    }
+    if (installed) g_aaWay = "full clear";
 }
 
-// One line per device, and again when a vid_restart changes the anti-aliasing: which GPU draws and with what samples, so that
-// a report from a player can be read from the log alone. Looked at once per frame: a few reads and compares.
-static void logDevice() {
-    static IDirect3DDevice9* seen = NULL;
-    static DWORD seenType = 0, seenQuality = 0;
-    HMODULE module = *(HMODULE*)VAR_GFX_MODULE;
-    if (!module || (uintptr_t)module != g_gfx) return;
-    IDirect3DDevice9* dev = *(IDirect3DDevice9**)(g_gfx + gfx::RVA_VAR_DEVICE);
-    IDirect3D9* d3d = *(IDirect3D9**)(g_gfx + gfx::RVA_VAR_DIRECT3D);
-    DWORD type = *(DWORD*)(g_gfx + gfx::RVA_VAR_AA_TYPE), quality = *(DWORD*)(g_gfx + gfx::RVA_VAR_AA_QUALITY);
-    if (!dev || !d3d || (dev == seen && type == seenType && quality == seenQuality)) return;
-    seen = dev; seenType = type; seenQuality = quality;
-    d3dguard::step("GPU log", [&] {
-        D3DADAPTER_IDENTIFIER9 id = {};
-        UINT adapter = *(UINT*)(g_gfx + gfx::RVA_VAR_ADAPTER);
-        HRESULT hr = d3d->GetAdapterIdentifier(adapter, 0, &id);
-        id.Description[sizeof(id.Description) - 1] = id.Driver[sizeof(id.Driver) - 1] = 0;
-        log_info("aa: GPU \"%s\" vendor 0x%04X device 0x%04X driver %s %u.%u.%u.%u (adapter %u, hr=0x%08X), anti-aliasing %ux "
-                 "quality %u, depth clear: %s",
-                 id.Description, (unsigned)id.VendorId, (unsigned)id.DeviceId, id.Driver, HIWORD(id.DriverVersion.HighPart),
-                 LOWORD(id.DriverVersion.HighPart), HIWORD(id.DriverVersion.LowPart), LOWORD(id.DriverVersion.LowPart), adapter,
-                 (unsigned)hr, type ? (unsigned)type : 1u, (unsigned)quality, g_aaWay);
-    });
+// Called by the guarded CreateDevice result log, not per frame. Never read renderer globals for diagnostics.
+void logAA(IDirect3D9* d3d, unsigned adapter, unsigned type, unsigned quality) {
+    D3DADAPTER_IDENTIFIER9 id = {};
+    HRESULT hr = d3d->GetAdapterIdentifier(adapter, 0, &id);
+    id.Description[sizeof(id.Description) - 1] = id.Driver[sizeof(id.Driver) - 1] = 0;
+    log_info("aa: GPU \"%s\" vendor 0x%04X device 0x%04X driver %s %u.%u.%u.%u (adapter %u, hr=0x%08X), anti-aliasing %ux "
+             "quality %u, depth clear: %s",
+             id.Description, (unsigned)id.VendorId, (unsigned)id.DeviceId, id.Driver, HIWORD(id.DriverVersion.HighPart),
+             LOWORD(id.DriverVersion.HighPart), HIWORD(id.DriverVersion.LowPart), LOWORD(id.DriverVersion.LowPart), adapter,
+             (unsigned)hr, type ? type : 1u, quality, g_aaWay);
 }
 
 static void onGfxLoaded(HMODULE module) {
@@ -545,7 +570,6 @@ void install() {
         log_info("twofly: started by TwoFly on macOS (TWOFLY_MAC=1): a windowed game fills the current display, "
                  "borderless, whatever r_mode / r_customMode say");
     hooks::onGfxLoaded(onGfxLoaded);
-    hooks::onFrame(logDevice);
 }
 
 void selfTest(const char* gameDir) {

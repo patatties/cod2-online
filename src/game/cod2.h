@@ -153,11 +153,6 @@ constexpr uintptr_t RVA_FN_RECOVERLOST      = 0x00013960;
 constexpr uintptr_t RVA_R_FULLSCREEN_FLAGS  = 0x0000BA44;  // imm32 of "push 2040h" before registering r_fullscreen
 constexpr uintptr_t RVA_MAX_MODES_CHECK     = 0x00012460;  // "cmp eax,100h": mode table holds 256 entries
 constexpr int       MAX_DISPLAY_MODES       = 256;
-constexpr uintptr_t RVA_VAR_DIRECT3D        = 0x001D1BF4;  // IDirect3D9*
-constexpr uintptr_t RVA_VAR_DEVICE          = 0x001D1BF8;  // IDirect3DDevice9*
-constexpr uintptr_t RVA_VAR_ADAPTER         = 0x001D1BFC;  // UINT, the adapter the device was made on
-constexpr uintptr_t RVA_VAR_AA_TYPE         = 0x001D4814;  // D3DMULTISAMPLE_TYPE of the back buffer and its depth buffer
-constexpr uintptr_t RVA_VAR_AA_QUALITY      = 0x001D4818;  // the driver's highest quality level for it (levels - 1)
 
 // Window parameters passed in esi to R_CreateWindow.
 struct WindowParms {
